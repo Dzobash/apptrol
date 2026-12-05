@@ -132,8 +132,10 @@ idea for a missing case becomes a case in the same pull request as the run recor
    docs/testing/apply-fixture.sh --restore
    ```
 
-   It stops the test tones, removes the virtual microphone and the test log file, and
-   puts your `config.toml` and `state.json` back.
+   It attempts to stop the test tones, removes the virtual microphone, and puts your
+   `config.toml` and `state.json` back. A tone that exits on its own does not interrupt
+   the restore. The script removes regular test log files and reports unexpected
+   entries such as directories or symlinks on stderr, leaving those entries in place.
 2. Write the **summary** in the run record: how many cases passed, failed, were blocked,
    and every failed or blocked case with its issue or reason.
 3. Get the **owner's decision** and write it at the end of the record
