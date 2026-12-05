@@ -233,14 +233,12 @@ commit A → local cross-provider review on A → CHANGES → fix in commit B �
 
 ## 9. Project-Specific Rules & Active Gates
 
-> Fill in these project slots when adopting this template in a repository. Keep temporary construction gates short, dated, and strictly inside this section; delete them as soon as the owner closes the gate.
-
-- **Repository overview & docs index:** `[README.md](README.md)`, `[CONTRIBUTING.md](CONTRIBUTING.md)`, `[docs/adr/](docs/adr/)`
-- **License:** `<e.g., MIT / Apache-2.0 — cite ADR>`
+- **Repository overview & docs index:** [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [docs/README.md](docs/README.md), [docs/adr/](docs/adr/), [docs/requirements.md](docs/requirements.md), [docs/roadmap.md](docs/roadmap.md), [docs/testing.md](docs/testing.md), [docs/releasing.md](docs/releasing.md)
+- **License:** MIT ([ADR 0009](docs/adr/0009-mit-license.md))
 - **Verification & test commands (allowed in [Section 1](#1-boundaries)):**
   - Gate: `make check`
-  - Extra non-live targets: `<e.g., make test-install, make container-run RECIPE=<name> AGENT=<model>, make test-clean>`
-  - Required CI checks count/list: `<see CONTRIBUTING.md>`
-- **Live-setup / hardware targets (require live-setup lock in [Section 5](#5-set-up--delegation)):** `<none, or e.g., make test-audio, apply-fixture.sh>`
+  - Extra non-live targets: `make test-desktop`, `make test-systemd`, `make test-install`, `make test-clean`, `make container-run RECIPE=<name> AGENT=<model>`
+  - Required CI checks (8, listed in [CONTRIBUTING.md](CONTRIBUTING.md#branches-and-pull-requests)): Lint, Test (Go minimum), Test (Go stable), Fuzz, Vulnerability check, Build, Packaging, Systemd in containers
+- **Live-setup / hardware targets (require live-setup lock in [Section 5](#5-set-up--delegation)):** `make test-audio`, `make test-launcher`, `docs/testing/apply-fixture.sh`
 - **Off-limits reference paths (never read, edit, or stage unless named in chat):** `design/` *(if present)*
 - **Active temporary gates:** `None.`
