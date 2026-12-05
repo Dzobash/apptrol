@@ -179,7 +179,7 @@ func TestIntegration_MEDIA01_PlayersAreFoundAndFollowed(t *testing.T) {
 	// Found at connect, with their properties.
 	snap := h.snapshot()
 	got, ok := find(snap.Players, spotify.name)
-	want := mixer.Player{BusName: spotify.name, Identity: "Spotify", DesktopEntry: "spotify", Status: "Playing"}
+	want := mixer.Player{BusName: spotify.name, Connection: spotify.conn.Names()[0], Identity: "Spotify", DesktopEntry: "spotify", Status: "Playing"}
 	if !ok || got != want {
 		t.Fatalf("snapshot %v, want it to contain %+v", snap.Players, want)
 	}
@@ -192,7 +192,7 @@ func TestIntegration_MEDIA01_PlayersAreFoundAndFollowed(t *testing.T) {
 
 	// A player that appears later, without DesktopEntry (like Chrome).
 	chrome := newPlayer(t, "apptroltest_chromium.instance42", "Chrome", "", "Stopped")
-	want = mixer.Player{BusName: chrome.name, Identity: "Chrome", Status: "Stopped"}
+	want = mixer.Player{BusName: chrome.name, Connection: chrome.conn.Names()[0], Identity: "Chrome", Status: "Stopped"}
 	if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 		t.Fatalf("new player: %v, want PlayerAdded %+v", ev, want)
 	}
@@ -215,9 +215,10 @@ func TestIntegration_MEDIA01_PlayersAreFoundAndFollowed(t *testing.T) {
 func TestIntegration_MEDIA01_OneConnectionWithTwoPlayerNames(t *testing.T) {
 	requireBus(t)
 	first := newPlayer(t, "apptroltest_multi_a", "Multi", "", "Paused")
+	owner := first.conn.Names()[0]
 	h := runBus(t, "")
-	if _, ok := find(h.snapshot().Players, first.name); !ok {
-		t.Fatalf("snapshot lacks %s; log:\n%s", first.name, h.log.String())
+	if got, ok := find(h.snapshot().Players, first.name); !ok || got.Connection != owner {
+		t.Fatalf("snapshot %s: found=%v got=%+v want Connection %q; log:\n%s", first.name, ok, got, owner, h.log.String())
 	}
 
 	// A second name on the same connection.
@@ -225,7 +226,7 @@ func TestIntegration_MEDIA01_OneConnectionWithTwoPlayerNames(t *testing.T) {
 	if reply, err := first.conn.RequestName(second, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("RequestName(%s) = %v, %v", second, reply, err)
 	}
-	want := mixer.Player{BusName: second, Identity: "Multi", Status: "Paused"}
+	want := mixer.Player{BusName: second, Connection: owner, Identity: "Multi", Status: "Paused"}
 	if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 		t.Fatalf("second name: %v, want PlayerAdded %+v", ev, want)
 	}
@@ -296,7 +297,7 @@ func TestIntegration_MEDIA01_ASilentPlayerDoesNotHideOthers(t *testing.T) {
 	if _, ok := find(snap.Players, silent); ok {
 		t.Errorf("snapshot %v contains the silent player", snap.Players)
 	}
-	want := mixer.Player{BusName: healthy.name, Identity: "Healthy", Status: "Paused"}
+	want := mixer.Player{BusName: healthy.name, Connection: healthy.conn.Names()[0], Identity: "Healthy", Status: "Paused"}
 	if got, ok := find(snap.Players, healthy.name); !ok || got != want {
 		t.Fatalf("snapshot %v, want it to contain %+v; log:\n%s", snap.Players, want, h.log.String())
 	}
@@ -531,7 +532,7 @@ func TestIntegration_MEDIA01_APlayerExportingItsObjectLateIsFound(t *testing.T) 
 			h.waitForLog("media player not ready; retrying", name)
 
 			p := exportPlayer(t, conn, name, "Late", "", "Paused")
-			want := mixer.Player{BusName: name, Identity: "Late", Status: "Paused"}
+			want := mixer.Player{BusName: name, Connection: conn.Names()[0], Identity: "Late", Status: "Paused"}
 			if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 				t.Fatalf("late player: %v, want PlayerAdded %+v; log:\n%s", ev, want, h.log.String())
 			}
@@ -704,7 +705,7 @@ func TestIntegration_MEDIA01_AHandoverWhileWaitingAddsTheNewOwner(t *testing.T) 
 	exportPlayer(t, second, name, "Ready", "", "Playing")
 	requestName(t, second, name, dbus.NameFlagReplaceExisting)
 	letGo()
-	want := mixer.Player{BusName: name, Identity: "Ready", Status: "Playing"}
+	want := mixer.Player{BusName: name, Connection: second.Names()[0], Identity: "Ready", Status: "Playing"}
 	if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 		t.Fatalf("after the handover: %v, want PlayerAdded %+v; log:\n%s", ev, want, h.log.String())
 	}

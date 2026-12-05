@@ -14,19 +14,19 @@ import (
 // mprisPrefix starts every media player's bus name.
 const mprisPrefix = "org.mpris.MediaPlayer2."
 
-// playerInfo is a player and the app target it belongs to ("" if none).
-type playerInfo struct {
-	Player
-	target    string
-	control   Control // the target's control when it was matched
-	matchedBy string  // bus_name, identity or desktop_entry
-	// lastPlaying orders players by when they last started playing while
-	// Apptrol ran (MEDIA-07); 0 = not since Apptrol started.
+// playerState is the playback state of one program. Several MPRIS bus names
+// owned by one D-Bus connection share /org/mpris/MediaPlayer2 and therefore
+// one playerState (MEDIA-01, MEDIA-09, ADR 0018, ADR 0033, #278). Names
+// without a Connection each get their own playerState.
+type playerState struct {
+	status string // PlaybackStatus: Playing, Paused or Stopped
+	// lastPlaying orders programs by when they last started playing while
+	// Apptrol ran (MEDIA-06, MEDIA-07); 0 = not since Apptrol started.
 	lastPlaying int
-	// ledPlaying is what R and ▶ show: the player plays. It follows Status,
+	// ledPlaying is what R and ▶ show: the program plays. It follows status,
 	// except that a pause stays unshown while holding is set, so the short
 	// pauses a browser makes while you seek do not blink the LEDs (MEDIA-09,
-	// ADR 0033). Buttons always act on Status.
+	// ADR 0033). Buttons always act on status.
 	ledPlaying bool
 	holding    bool // Paused, LEDs still lit, waiting for PlayerPauseSettled
 	// holdSeq names the running hold. It comes from a counter of the whole
@@ -34,8 +34,17 @@ type playerInfo struct {
 	// the same bus name must not match the timer of its predecessor.
 	holdSeq int
 	// pauseCommanded is set when Apptrol itself sent Pause: that pause is
-	// real and shows at once (ADR 0033).
+	// real and shows at once for every name of this program (ADR 0033, #278).
 	pauseCommanded bool
+}
+
+// playerInfo is a player name and the target it belongs to ("" if none).
+type playerInfo struct {
+	Player
+	state     *playerState // shared by every name on the same non-empty Connection
+	target    string
+	control   Control // the target's control when it was matched
+	matchedBy string  // bus_name, identity or desktop_entry
 }
 
 // StatusPlaying and StatusPaused are MPRIS PlaybackStatus values.
@@ -110,42 +119,119 @@ func playerAttrs(p Player) []any {
 	return attrs
 }
 
-// placePlayer matches a player and logs the decision with its reason
-// (LOG-15). With quiet set, a player whose target did not change is not
-// logged again (configuration reloads).
-func (m *Mixer) placePlayer(a *actions, p Player, quiet bool) {
-	before, known := m.players[p.BusName]
-	info := &playerInfo{Player: p}
-	info.ledPlaying = p.Status == StatusPlaying
-	if known {
-		info.lastPlaying = before.lastPlaying
-		if before.Status == p.Status { // a configuration reload must not end a hold early
-			info.ledPlaying, info.holding = before.ledPlaying, before.holding
-			info.holdSeq, info.pauseCommanded = before.holdSeq, before.pauseCommanded
+type placeMode int
+
+const (
+	placeAdded    placeMode = iota // PlayerAdded
+	placeSnapshot                  // PlayerSnapshot (replaces all players)
+	placeRematch                   // ConfigChanged (re-matches existing players quietly)
+)
+
+// peerState returns the shared state of another player on the same D-Bus
+// connection, or nil when conn is empty or no other name of conn is known.
+func (m *Mixer) peerState(busName, conn string) *playerState {
+	if conn == "" {
+		return nil
+	}
+	for _, p := range m.players {
+		if p.BusName != busName && p.Connection == conn {
+			return p.state
 		}
 	}
-	if p.Status == StatusPlaying && (!known || before.Status != StatusPlaying) {
-		info.lastPlaying = m.nextPlaySeq()
+	return nil
+}
+
+// setPlayerStatus updates st's status and keeps every name sharing st in sync.
+func (m *Mixer) setPlayerStatus(st *playerState, status string) {
+	st.status = status
+	for _, p := range m.players {
+		if p.state == st {
+			p.Status = status
+		}
+	}
+}
+
+// holdSubject returns a non-ignored player sharing st to name in HoldPauseLED
+// and its debug logs: preferred if it still belongs to st and is not ignored,
+// else the first non-ignored name sharing st by bus name, or nil when every
+// name of st is ignored (MEDIA-02, MEDIA-09, ADR 0033, #278).
+func (m *Mixer) holdSubject(st *playerState, preferred *playerInfo) *playerInfo {
+	if preferred != nil && preferred.state == st && ignoredReason(preferred.BusName) == "" {
+		return preferred
+	}
+	var best *playerInfo
+	for _, p := range m.players {
+		if p.state != st || ignoredReason(p.BusName) != "" {
+			continue
+		}
+		if best == nil || p.BusName < best.BusName {
+			best = p
+		}
+	}
+	return best
+}
+
+// dropUnusedHold clears a running pause hold once no non-ignored name remains
+// on st, so its timer cannot log an LED message for an ignored player.
+func (m *Mixer) dropUnusedHold(st *playerState) {
+	if st.holding && m.holdSubject(st, nil) == nil {
+		st.holding, st.ledPlaying = false, false
+	}
+}
+
+// placePlayer matches a player and logs the decision with its reason
+// (LOG-15). In placeRematch, a player whose target did not change is not
+// logged again (configuration reloads).
+func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
+	before, known := m.players[p.BusName]
+	var st *playerState
+	hadState := false
+	if known && before.Connection == p.Connection {
+		st, hadState = before.state, true
+	} else if peer := m.peerState(p.BusName, p.Connection); peer != nil {
+		st, hadState = peer, true
+	} else {
+		st = &playerState{status: p.Status, ledPlaying: p.Status == StatusPlaying}
+		if p.Status == StatusPlaying {
+			st.lastPlaying = m.nextPlaySeq()
+		}
+	}
+	info := &playerInfo{Player: p, state: st}
+	if hadState {
+		info.Status = st.status // reconciled below if p.Status differs
 	}
 	if reason := ignoredReason(p.BusName); reason != "" {
 		m.players[p.BusName] = info
-		if !quiet || !known {
+		if mode != placeRematch || !known {
 			a.notice(slog.LevelDebug, "media player ignored", append(playerAttrs(p), logattr.KeyPlayerIgnoredReason, reason)...)
 		}
-		return
+	} else {
+		info.target, info.matchedBy = m.matchPlayer(p)
+		info.control = m.controlOf[info.target]
+		m.players[p.BusName] = info
+		if mode != placeRematch || !known || before.target != info.target || before.control != info.control {
+			if info.target == "" {
+				a.notice(slog.LevelDebug, "media player not matched", playerAttrs(p)...)
+			} else {
+				a.notice(slog.LevelInfo, "media player matched",
+					m.aboutTarget(info.target, append(playerAttrs(p), logattr.KeyPlayerMatchedBy, info.matchedBy)...)...)
+			}
+		}
 	}
-	info.target, info.matchedBy = m.matchPlayer(p)
-	info.control = m.controlOf[info.target]
-	m.players[p.BusName] = info
-	if quiet && known && before.target == info.target && before.control == info.control {
-		return
+	if known && before.state != st {
+		m.dropUnusedHold(before.state)
 	}
-	if info.target == "" {
-		a.notice(slog.LevelDebug, "media player not matched", playerAttrs(p)...)
-		return
+	if hadState && p.Status != st.status {
+		if mode == placeSnapshot {
+			m.setPlayerStatus(st, p.Status)
+			st.ledPlaying = p.Status == StatusPlaying
+			if p.Status == StatusPlaying && st.lastPlaying == 0 {
+				st.lastPlaying = m.nextPlaySeq()
+			}
+		} else {
+			m.statusChanged(a, info, p.Status)
+		}
 	}
-	a.notice(slog.LevelInfo, "media player matched",
-		m.aboutTarget(info.target, append(playerAttrs(p), logattr.KeyPlayerMatchedBy, info.matchedBy)...)...)
 }
 
 // playersChanged applies a player event.
@@ -154,55 +240,79 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 	case PlayerSnapshot:
 		m.players = map[string]*playerInfo{}
 		for _, p := range e.Players {
-			m.placePlayer(a, p, false)
+			m.placePlayer(a, p, placeSnapshot)
 		}
 	case PlayerAdded:
-		m.placePlayer(a, e.Player, false)
+		m.placePlayer(a, e.Player, placeAdded)
 	case PlayerRemoved:
-		delete(m.players, e.BusName)
+		if removed, ok := m.players[e.BusName]; ok {
+			delete(m.players, e.BusName)
+			m.dropUnusedHold(removed.state)
+		}
 	case PlayerStatusChanged:
 		if p, ok := m.players[e.BusName]; ok {
 			m.statusChanged(a, p, e.Status)
 		}
 	case PlayerPauseSettled:
-		if p, ok := m.players[e.BusName]; ok && p.holding && p.holdSeq == e.Seq {
-			p.holding, p.ledPlaying = false, false
-			a.notice(slog.LevelDebug, "pause shown on the LEDs", playerAttrs(p.Player)...)
-		}
+		m.pauseSettled(a, e)
 	}
 	m.syncLEDs(a, false) // a player playing, pausing or going changes the R LED (MEDIA-09)
 }
 
-// statusChanged applies a player's new status and decides what the LEDs show.
-// Playing lights them at once. A pause that Apptrol did not ask for keeps
-// them lit and starts the pause delay; any other status, or a pause Apptrol
-// asked for, darkens them at once (MEDIA-09, ADR 0033). An ignored player's
-// pause also darkens at once, without a delay: no LED ever follows an ignored
-// player (MEDIA-02), so there is nothing to hold and nothing to log (LOG-15).
+// pauseSettled ends a running pause hold once its timer fires (MEDIA-09,
+// ADR 0033). It matches by holdSeq across all players so a hold started under
+// one bus name of a multi-name connection still settles its remaining names
+// if that first name was removed meanwhile (#278).
+func (m *Mixer) pauseSettled(a *actions, e PlayerPauseSettled) {
+	var st *playerState
+	for _, p := range m.players {
+		if p.state.holding && p.state.holdSeq == e.Seq {
+			st = p.state
+			break
+		}
+	}
+	if st == nil {
+		return
+	}
+	st.holding, st.ledPlaying = false, false
+	if subject := m.holdSubject(st, m.players[e.BusName]); subject != nil {
+		a.notice(slog.LevelDebug, "pause shown on the LEDs", playerAttrs(subject.Player)...)
+	}
+}
+
+// statusChanged applies a program's new status across all names on its D-Bus
+// connection and decides what the LEDs show. Playing lights them at once. A
+// pause that Apptrol did not ask for keeps them lit and starts one pause
+// delay for the program; any other status, or a pause Apptrol asked for,
+// darkens them at once (MEDIA-09, ADR 0033, #278). A program whose names are
+// all ignored also darkens at once, without a delay: no LED ever follows an
+// ignored player (MEDIA-02), so there is nothing to hold and nothing to log
+// (LOG-15).
 func (m *Mixer) statusChanged(a *actions, p *playerInfo, status string) {
-	before := p.Status
+	st := p.state
+	before := st.status
 	if status == before {
 		return
 	}
 	if status == StatusPlaying {
-		p.lastPlaying = m.nextPlaySeq()
+		st.lastPlaying = m.nextPlaySeq()
 	}
-	p.Status = status
-	commanded := p.pauseCommanded
-	p.pauseCommanded = false
-	ignored := ignoredReason(p.BusName) != ""
+	m.setPlayerStatus(st, status)
+	commanded := st.pauseCommanded
+	st.pauseCommanded = false
+	subject := m.holdSubject(st, p)
 	switch {
 	case status == StatusPlaying:
-		if p.holding {
-			a.notice(slog.LevelDebug, "short pause not shown on the LEDs", playerAttrs(p.Player)...)
+		if st.holding && subject != nil {
+			a.notice(slog.LevelDebug, "short pause not shown on the LEDs", playerAttrs(subject.Player)...)
 		}
-		p.holding, p.ledPlaying = false, true
-	case status == StatusPaused && before == StatusPlaying && p.ledPlaying && !commanded && !ignored:
+		st.holding, st.ledPlaying = false, true
+	case status == StatusPaused && before == StatusPlaying && st.ledPlaying && !commanded && subject != nil:
 		m.holdSeq++
-		p.holding, p.holdSeq = true, m.holdSeq
-		a.add(HoldPauseLED{BusName: p.BusName, Seq: p.holdSeq})
+		st.holding, st.holdSeq = true, m.holdSeq
+		a.add(HoldPauseLED{BusName: subject.BusName, Seq: st.holdSeq})
 	default:
-		p.holding, p.ledPlaying = false, false
+		st.holding, st.ledPlaying = false, false
 	}
 }
 
@@ -282,15 +392,20 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 	}
 	var resume *playerInfo
 	paused := false
+	seen := map[*playerState]bool{}
 	for _, p := range players {
-		switch p.Status {
+		if seen[p.state] {
+			continue
+		}
+		seen[p.state] = true
+		switch p.state.status {
 		case StatusPlaying:
 			a.add(PlayerCommand{BusName: p.BusName, Command: CommandPause})
-			p.pauseCommanded = true // its Paused shows at once (ADR 0033)
+			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 			a.notice(slog.LevelInfo, "paused", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, p.BusName)...)
 			paused = true
 		case StatusPaused:
-			if resume == nil || p.lastPlaying > resume.lastPlaying {
+			if resume == nil || p.state.lastPlaying > resume.state.lastPlaying {
 				resume = p
 			}
 		}
@@ -318,7 +433,7 @@ func (m *Mixer) rLit(col int, id string) bool {
 		return false
 	}
 	for _, p := range m.appPlayers(id) {
-		if p.ledPlaying {
+		if p.state.ledPlaying {
 			return true
 		}
 	}
@@ -334,6 +449,6 @@ func (m *Mixer) rematchPlayers(a *actions) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		m.placePlayer(a, m.players[n].Player, true)
+		m.placePlayer(a, m.players[n].Player, placeRematch)
 	}
 }

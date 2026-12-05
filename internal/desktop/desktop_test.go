@@ -95,7 +95,7 @@ func TestMEDIA01_TheEarliestWaitingPlayerIsReadFirst(t *testing.T) {
 func TestMEDIA01_AnAddedPlayerThatWaitsAgainIsStillRemoved(t *testing.T) {
 	const owner, name = ":1.7", mprisPrefix + "example"
 	tr := newTracker(context.Background(), New(slog.New(slog.DiscardHandler), ""), nil)
-	tr.players[name] = mixer.Player{BusName: name}
+	tr.players[name] = mixer.Player{BusName: name, Connection: owner}
 	tr.owners[owner] = map[string]struct{}{name: {}}
 	tr.pending[name] = waiting{owner: owner, reads: 1, due: time.Now()}
 

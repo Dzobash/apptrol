@@ -320,3 +320,246 @@ func TestMEDIA09_LOG15_AnIgnoredPlayersPauseLogsNoLEDMessage(t *testing.T) {
 	w.pauseDelayOver(spotifyPlayer.BusName)
 	w.wantNotice(slog.LevelDebug, "pause shown on the LEDs")
 }
+
+// ---- one program with several MPRIS names on one D-Bus connection (#278) ----
+
+func withConn(p Player, conn string) Player { p.Connection = conn; return p }
+
+// Symptom (a) of #278: when Apptrol pauses a program that owns several player
+// names on one D-Bus connection, the pause of the other name must not start
+// the 500 ms pause delay, so R and ▶ go dark at once (MEDIA-09, ADR 0033).
+func TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce(t *testing.T) {
+	t.Run("media key pauses name a while name b is on R", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("alpha", "Alpha", ""), ":1.7")       // unmatched, sorts first -> chosen by ▶
+		b := withConn(player("firefox.b", "Firefox", ""), ":1.7") // matched to slider2 (R2)
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		w.wantLEDs(2, false, false, true)
+		w.wantPlayLED(true)
+
+		w.key(Play)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.holds) != 0 {
+			t.Errorf("pause delays asked for = %v, want none", w.holds)
+		}
+	})
+
+	t.Run("media key pauses a multi-name app and darkens R and Play at once", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+		b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		w.wantLEDs(2, false, false, true)
+		w.wantPlayLED(true)
+
+		w.key(Play)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.holds) != 0 {
+			t.Errorf("pause delays asked for = %v, want none", w.holds)
+		}
+	})
+
+	t.Run("R pauses a multi-name app once and darkens R and Play at once", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+		b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		w.wantLEDs(2, false, false, true)
+		w.wantPlayLED(true)
+
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.holds) != 0 {
+			t.Errorf("pause delays asked for = %v, want none", w.holds)
+		}
+	})
+
+	t.Run("R pauses name b while unmatched name a drives Play", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("alpha", "Alpha", ""), ":1.7")
+		b := withConn(player("firefox.b", "Firefox", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: b.BusName, Command: CommandPause})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.holds) != 0 {
+			t.Errorf("pause delays asked for = %v, want none", w.holds)
+		}
+	})
+}
+
+// Symptom (b) of #278: when a multi-name program is paused from outside
+// Apptrol, a press of R or ▶ landing between the two names' updates must see
+// the program as paused and send Play rather than Pause (MEDIA-07, MEDIA-09).
+func TestMEDIA09_RAndPlayDecideFromTheProgramAsAWholeBetweenUpdates(t *testing.T) {
+	w := started(t)
+	a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+	b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+	w.do(PlayerSnapshot{Players: []Player{a, b}})
+
+	// Player paused from outside: only name a's update has been handled so far.
+	w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+
+	// R lands before name b's update: the program is already paused -> Play.
+	w.press(ButtonR, 2)
+	w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPlay})
+
+	// ▶ also sees the program as paused -> Play.
+	w.key(Play)
+	w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPlay})
+
+	// Name b's Paused arrives afterwards: already paused, so no extra hold.
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+	if len(w.holds) != 1 {
+		t.Errorf("pause delays asked for = %v, want 1", w.holds)
+	}
+}
+
+// An outside pause of a multi-name program runs one pause delay, logs once,
+// and still settles its remaining names if the first name is removed mid-hold
+// (MEDIA-09, ADR 0033, #278).
+func TestMEDIA09_OneProgramRunsOnePauseDelayAndSettlesIfFirstNameLeaves(t *testing.T) {
+	w := started(t)
+	a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+	b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+	w.do(PlayerSnapshot{Players: []Player{a, b}})
+	w.notices = nil
+
+	// Short pause: one hold, one debug log on resume.
+	w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+	if len(w.holds) != 1 {
+		t.Fatalf("pause delays asked for = %v, want 1", w.holds)
+	}
+	w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPlaying})
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPlaying})
+	if got := w.noticesNamed("short pause not shown on the LEDs"); len(got) != 1 {
+		t.Errorf("short pause notices = %d, want 1: %v", len(got), got)
+	}
+
+	// Lasting pause where name a leaves before the delay ends: name b must
+	// still darken when the hold settles.
+	w.holds = nil
+	w.notices = nil
+	w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+	if len(w.holds) != 1 {
+		t.Fatalf("pause delays asked for = %v, want 1", w.holds)
+	}
+	h := w.holds[0]
+	w.do(PlayerRemoved{BusName: a.BusName})
+	w.wantLEDs(2, false, false, true) // still holding for b
+	w.wantPlayLED(true)
+
+	w.do(PlayerPauseSettled(h))
+	w.wantLEDs(2, false, false, false)
+	w.wantPlayLED(false)
+	if got := w.noticesNamed("pause shown on the LEDs"); len(got) != 1 {
+		t.Errorf("pause shown notices = %d, want 1: %v", len(got), got)
+	}
+}
+
+// Names on different connections, or without a connection, stay independent
+// players (MEDIA-07, MEDIA-09, #278).
+func TestMEDIA09_SeparateConnectionsAndEmptyConnectionsStayIndependent(t *testing.T) {
+	for name, conns := range map[string][2]string{
+		"different connections": {":1.7", ":1.8"},
+		"empty connections":     {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := started(t)
+			a := withConn(player("firefox.a", "Firefox", ""), conns[0])
+			b := withConn(player("firefox.b", "Firefox", ""), conns[1])
+			w.do(PlayerSnapshot{Players: []Player{a, b}})
+
+			// Outside pause on a leaves b playing -> R2 pauses b.
+			w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+			w.press(ButtonR, 2)
+			w.wantCommands(PlayerCommand{BusName: b.BusName, Command: CommandPause})
+
+			// Both playing again -> R2 pauses both separate players.
+			w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPlaying})
+			w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPlaying})
+			w.press(ButtonR, 2)
+			w.wantCommands(
+				PlayerCommand{BusName: a.BusName, Command: CommandPause},
+				PlayerCommand{BusName: b.BusName, Command: CommandPause})
+		})
+	}
+}
+
+// A second name added on the same connection joins the program's running state
+// (pauseCommanded, pause hold); a handover to another connection starts fresh
+// (MEDIA-09, ADR 0033, #278).
+func TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches(t *testing.T) {
+	t.Run("added before commanded pause arrives", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+		b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{a}})
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+
+		// Second name arrives already reporting Paused before a's signal arrives.
+		w.do(PlayerAdded{Player: withStatus(b, StatusPaused)})
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.holds) != 0 {
+			t.Errorf("pause delays asked for = %v, want none", w.holds)
+		}
+		// Queued Paused for a is now a no-op.
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		if len(w.holds) != 0 {
+			t.Errorf("pause delays after queued a Paused = %v, want none", w.holds)
+		}
+	})
+
+	t.Run("added during an outside pause hold", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+		b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{a}})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		w.do(PlayerAdded{Player: withStatus(b, StatusPaused)})
+		// Even if a leaves, b joined the running hold and settles with it.
+		w.do(PlayerRemoved{BusName: a.BusName})
+		w.wantLEDs(2, false, false, true)
+		w.pauseDelayOver(a.BusName)
+		w.wantLEDs(2, false, false, false)
+	})
+
+	t.Run("handover to a new connection detaches from old state", func(t *testing.T) {
+		w := started(t)
+		a := withConn(player("firefox.a", "Multi", ""), ":1.7")
+		b := withConn(player("firefox.b", "Multi", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		// Name a is handed over to a new connection :1.9 that is Playing.
+		w.do(PlayerAdded{Player: withConn(player("firefox.a", "Other", ""), ":1.9")})
+		// Settling :1.7's hold must darken b without touching a on :1.9.
+		w.pauseDelayOver(a.BusName)
+		w.wantLEDs(2, false, false, true) // a on :1.9 is still playing
+		w.do(PlayerRemoved{BusName: a.BusName})
+		w.wantLEDs(2, false, false, false) // b on :1.7 already settled dark
+	})
+}

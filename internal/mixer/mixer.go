@@ -135,7 +135,7 @@ func (m *Mixer) SoloStatus() (column int, name string, playing bool) {
 		}
 	}
 	for _, p := range m.players {
-		if p.target == id && p.Status == StatusPlaying {
+		if p.target == id && p.state.status == StatusPlaying {
 			return m.solo, name, true
 		}
 	}

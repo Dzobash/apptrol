@@ -400,7 +400,7 @@ func (t *tracker) owner(name string) (string, error) {
 // #254).
 func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	delete(t.pending, name)
-	p := mixer.Player{BusName: name}
+	p := mixer.Player{BusName: name, Connection: owner}
 	obj := t.conn.Object(name, mprisPath)
 	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
 	defer cancel()
