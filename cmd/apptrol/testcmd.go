@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -93,7 +94,11 @@ func cmdTest(ctx context.Context, port string, stdout io.Writer, log *slog.Logge
 		case <-ctx.Done():
 			setAll(false)
 			stopDevice()
-			<-done
+			// Wait for the device loop to end. It returns its context's
+			// error, so only an unexpected one is reported.
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				return err
+			}
 			fmt.Fprintln(stdout, "\nStopped.")
 			return nil
 		case ev := <-events:
