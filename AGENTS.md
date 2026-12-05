@@ -87,7 +87,7 @@ Allowed without asking:
 ## 2. Instruction & Memory Hygiene
 
 - **Single source of rules:** `AGENTS.md` is the only home of project rules. Tool instruction files (`CLAUDE.md`, etc.) either only import `AGENTS.md` or are absent when the tool reads `AGENTS.md` natively.
-- **Automatic agent memory is OFF:** Do not use Claude memory, Codex memories, or tool-local notes to store project rules, workflow preferences, or ongoing task status unless an accepted ADR explicitly enables it. Status belongs in git, issues/PRs, or an owner-requested `.tmp/handoffs/<branch>.md` file.
+- **Automatic agent memory is OFF:** Do not use Claude memory, Codex memories, or tool-local notes to store project rules, workflow preferences, or ongoing task status unless an accepted ADR explicitly enables it. Status belongs in git, issues/PRs, or an owner-requested `.tmp/handoffs/<branch-slug>.md` file.
 - **Tool configuration files:** Keep shared command rules synchronized across the repo's tool configs (e.g., `.claude/settings.json`, `.codex/rules/*.rules`, `.vibe/config.toml`, `opencode.jsonc`) when the repo uses them. Remember cross-tool reads (Grok reads `CLAUDE.md` and `.claude/settings.json`; OpenCode has a Claude fallback; Antigravity auto-loads `.agents/rules/`). Never edit global/personal user settings or folder-trust files; check current tool docs and get owner approval before changing project tool configs.
 
 ---
@@ -135,7 +135,7 @@ The owner wants to learn and make architectural choices while working, not recei
 
 - **Never commit on `main`.** One task = one named branch = one named owner agent writing to that branch at a time.
 - **Worktree isolation:**
-  - Any agent that edits files uses its own branch/worktree (`isolation: "worktree"` in T3 Code; `.t3/worktrees/<repo>/`, `.claude/worktrees/`, or `.worktrees/`). Never let two agents edit the same files or branch simultaneously.
+  - Any agent that edits files uses its own branch/worktree (`isolation: "worktree"` in T3 Code; `~/.t3/worktrees/<repo>/`, `.claude/worktrees/`, or `.worktrees/`). Never let two agents edit the same files or branch simultaneously.
   - Read-only explorers and reviewers use `isolation: "shared"` (or inspect a fixed commit SHA without editing).
 - **Delegating in T3 Code:**
   - **Worker/child agents do not spawn sub-agents** unless their prompt explicitly assigns them a coordinator role.
@@ -148,7 +148,7 @@ The owner wants to learn and make architectural choices while working, not recei
 
 - **Clean architecture & small diffs:** Keep changes focused. Validate inputs at boundaries and separate pure policy/domain logic from I/O adapters.
 - **Tests & traceability:** Every bug fix includes a check that fails without the fix. Where the repo tracks requirement IDs (`docs/requirements.md`) or ADRs, name tests after the requirement ID and explain *why* in doc/decision comments citing `(REQ-ID, ADR NNNN)`.
-- **Commits:** Use **Conventional Commits** (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`). Every AI-authored commit ends with a `Co-Authored-By:` trailer naming the exact model that wrote it (exact trailer strings in [`.agents/routing.md`](.agents/routing.md)).
+- **Commits:** Use **Conventional Commits** (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `ci:`, `chore:`). Every AI-authored commit ends with a `Co-Authored-By:` trailer naming the exact model that wrote it (exact trailer strings in [`.agents/routing.md`](.agents/routing.md)).
 - **Verification gate (`make check`):** `make check` is the local, hook, and CI gate — never skip or weaken it. Report any unavailable check explicitly as **`NOT RUN`** (with why), never as passed. Never claim a live container, deployment, restore, or hardware result from a static check or fake-engine test.
 - **Docs & diagrams:** Update affected docs, `CHANGELOG.md` (`Unreleased`), architecture docs, and manual test cases alongside code changes. Use clear ASCII/text diagrams wherever flows, states, or settings benefit from a visual.
 - **Metadata cleanup:** Run only after explicit owner approval; keep originals in `.tmp/metadata-backup/`.
@@ -237,7 +237,7 @@ commit A → local cross-provider review on A → CHANGES → fix in commit B �
 - **License:** MIT ([ADR 0009](docs/adr/0009-mit-license.md))
 - **Verification & test commands (allowed in [Section 1](#1-boundaries)):**
   - Gate: `make check`
-  - Extra non-live targets: `make test-desktop`, `make test-systemd`, `make test-install`, `make test-clean`, `make container-run RECIPE=<name> AGENT=<model>`
+  - Extra non-live targets: `make test-systemd`, `make test-install`, `make test-clean`, `make container-run RECIPE=<name> AGENT=<model>`
   - Required CI checks (8, listed in [CONTRIBUTING.md](CONTRIBUTING.md#branches-and-pull-requests)): Lint, Test (Go minimum), Test (Go stable), Fuzz, Vulnerability check, Build, Packaging, Systemd in containers
 - **Live-setup / hardware targets (require live-setup lock in [Section 5](#5-set-up--delegation)):** `make test-audio`, `make test-launcher`, `docs/testing/apply-fixture.sh`
 - **Off-limits reference paths (never read, edit, or stage unless named in chat):** `design/` *(if present)*

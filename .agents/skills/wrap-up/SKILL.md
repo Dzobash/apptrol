@@ -48,23 +48,15 @@ git tag --sort=-creatordate | head -3            # releases and candidates
   [passed](../../../docs/testing/how-to-run-release-tests.md#what-passed-means) run record
   in `docs/testing/runs/` on `origin/main`: the test run is still open.
 
-## 4. Memory
+## 4. Rules & Hygiene
 
-- **Rules for every agent** belong in `AGENTS.md`, in the repository, never only in one
-  agent's own notes: Claude's memory and Codex's memories are not shared in both
-  directions. A new rule from today that is not there yet: suggest the PR.
-- **Facts about the owner, their machine and how you work together** go in your own
-  notes (Claude: its memory directory; Codex: its memories), the one place outside the
-  repository and its worktrees you may read and write (AGENTS.md › Boundaries). Save what you learned
-  today.
+- **Rules for every agent** belong in `AGENTS.md`, in the repository, never in tool-local notes or auto-memory (AGENTS.md › Instruction & Memory Hygiene). A new rule from today that is not there yet: suggest the PR.
+- **Automatic agent memory is OFF** (AGENTS.md › Instruction & Memory Hygiene). Do not read or write tool-local memory directories outside the repository and its worktrees (AGENTS.md › Boundaries).
 - Nothing private in the repository (AGENTS.md › Boundaries).
 
 ## 5. Handover
 
-- The state of open work goes where every agent finds it (AGENTS.md › Start): its PR, its issue, or the handed-over task. If an open item has none
-  of these, suggest one (ask before opening a PR or an issue).
-- Your own notes only point there: what is released, which PR or issue is next. The
-  next session still looks the state up first; the note only says where to look.
+- The state of open work goes where every agent finds it (AGENTS.md › Start): git, its PR, its issue, or an owner-requested `.tmp/handoffs/<branch-slug>.md` file (AGENTS.md › Done Report & Thread Handoffs). If an open item has none of these, suggest one (ask before opening a PR or an issue).
 
 ## The report
 
@@ -72,6 +64,6 @@ git tag --sort=-creatordate | head -3            # releases and candidates
 ✓ Agents    nothing running
 ✓ Code      main clean, equal to origin/main; no other branches or worktrees
 ✓ GitHub    no open PRs; CI on main green; v0.2.2 released
-✓ Memory    notes updated; no new rule missing from AGENTS.md
+✓ Hygiene   no new rule missing from AGENTS.md; no private data or stale handoffs
 → Next      0.3.0: an ADR for #86 first
 ```
