@@ -396,6 +396,46 @@ func TestQA16_SharedLockRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck closes the gap the test
+// above cannot see: the check and the open are two steps, and a process with
+// this user's rights can replace the file in between. A link that takes the
+// lock's place after the check must be refused, and its target must be neither
+// created nor truncated (QA-16, ADR 0034, #184).
+func TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck(t *testing.T) {
+	root := containerFixture(t)
+	target := filepath.Join(root, "lock-target")
+	if err := os.WriteFile(target, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One extra line in the fixture's runner copy plays the hostile process: it
+	// replaces the lock with a link right after the preflight check, at the
+	// exact moment between check and open (#184).
+	runner := filepath.Join(root, "test/container/runner.sh")
+	data, err := os.ReadFile(runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const check = `[[ ! -L $lock && ( ! -e $lock || -f $lock ) ]] || { echo 'Refusing unsafe shared lock'; exit 1; }`
+	if !strings.Contains(string(data), check) {
+		t.Fatal("runner.sh no longer checks the lock path before opening it; update this test")
+	}
+	quoted := "'" + strings.ReplaceAll(target, "'", "'\"'\"'") + "'"
+	swap := check + "\nln -sfn " + quoted + " \"$lock\""
+	if err := os.WriteFile(runner, []byte(strings.Replace(string(data), check, swap, 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runContainerMake(t, root, "sample"); err == nil {
+		t.Fatalf("opened the lock after a link took its place: %s", out)
+	}
+	kept, err := os.ReadFile(target)
+	if err != nil || string(kept) != "untouched" {
+		t.Fatalf("lock run created or truncated the link's target: %q (%v)", kept, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "calls")); !os.IsNotExist(err) {
+		t.Fatal("a swapped-in lock link reached Podman")
+	}
+}
+
 // TestQA16_SymlinkRecipeRefused prevents an otherwise valid name from selecting
 // files outside the recipe directory (QA-16, ADR 0034).
 func TestQA16_SymlinkRecipeRefused(t *testing.T) {

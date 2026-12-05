@@ -42,7 +42,15 @@ fi
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 lock="$common/apptrol-containers.lock"
 [[ ! -L $lock && ( ! -e $lock || -f $lock ) ]] || { echo 'Refusing unsafe shared lock'; exit 1; }
-exec 9>"$lock"
+# The check above and the open below are two steps, and a process with this
+# user's rights can replace the file in between (#184). No open below can then
+# create or truncate another host file: noclobber creates a missing lock with
+# O_EXCL (a link at the path is never opened), the lock itself is opened
+# read-only, and the run is refused unless the open file is still the one at
+# the lock path (QA-16, ADR 0034).
+( set -o noclobber; : > "$lock" ) 2>/dev/null || :
+exec 9<"$lock" || { echo 'Refusing unsafe shared lock'; exit 1; }
+[[ $(stat -Lc '%d:%i' /proc/self/fd/9) == $(stat -c '%d:%i' "$lock") ]] || { echo 'Refusing unsafe shared lock'; exit 1; }
 flock 9
 available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 jobs=$(( (available - 4194304) / 524288 ))
