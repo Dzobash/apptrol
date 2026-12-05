@@ -100,11 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A media player that takes its name a moment before it is ready is found: Apptrol
   asks it again for about a second (`media player not ready; retrying` at debug).
   Before, R and the media keys ignored it until it restarted (MEDIA-01, #254).
-- A program with several media player names on one D-Bus connection is now treated
-  as one player in the mixer: pausing it with R or ▶ darkens R and ▶ at once instead
-  of letting a second name's `Paused` run the 500 ms pause delay, and a press of R or
-  ▶ that lands between the two names' updates acts on the program's new status rather
-  than sending `Pause` again (MEDIA-09,
+- R and ▶ go dark at once when Apptrol pauses a program that has several media player
+  names, and R or ▶ pressed between the names' updates sends `Play`. Before, a second
+  name's `Paused` ran the 500 ms delay, and such a press sent `Pause` (MEDIA-09,
   [ADR 0033](docs/adr/0033-r-and-play-ignore-short-pauses.md), #278).
 
 ## [0.3.0] - 2026-11-02

@@ -78,3 +78,18 @@ LED new: ●●●●●●●●●●●●●○○○○○○○○○○�
 - 2026-11-03: Ignored players (MEDIA-02) are excluded from the delay: no LED ever
   follows one, so its pause darkens at once, runs no timer and logs neither line
   (MEDIA-09, LOG-15, #224).
+- 2026-12-05: Player names on one D-Bus connection are **one program** (ADR 0018's
+  #254 note): they share one status, one hold and one `Pause`. A pause Apptrol asked
+  for through any name darkens the LEDs at once, and R or ▶ decides from the
+  program's status, also between the names' updates. The hold belongs to the program,
+  so `PlayerPauseSettled` is matched by `Seq` alone, not by bus name (point 4); the
+  bus name in the action and the log is the name that paused, or, if that one is
+  ignored, the first name of the program that is not (by bus name). The
+  2026-11-03 rule above applies when **every** name of the program is ignored
+  (MEDIA-09, MEDIA-02, #278).
+
+  ```text
+  one program, names a and b    before                       after
+  R → Pause through a           a: dark at once              a, b: dark at once
+                                b: Paused → 500 ms hold      b's Paused changes nothing
+  ```
