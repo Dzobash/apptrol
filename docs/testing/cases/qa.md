@@ -9,7 +9,7 @@ without changing the installed service. Real systemd checks use the fixture in
 Covers: QA-16 · Phase 1.6
 Config: none (developer tool check)
 Type: Automated
-Test: `TestQA16_RecipeMountsEnvironmentAndFlags`, `TestQA16_BadRecipesRefused`, `TestQA16_SymlinkRecipeRefused`
+Test: `TestQA16_RecipeMountsEnvironmentAndFlags`, `TestQA16_BadRecipesRefused`, `TestQA16_SymlinkRecipeRefused`, `TestQA16_SharedLockRefusesSymlinks`, `TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck`
 
 ### TC-QA-002 — Agent configurations block typed container commands
 

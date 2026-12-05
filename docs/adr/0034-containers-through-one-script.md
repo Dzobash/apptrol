@@ -560,6 +560,25 @@ before it merged. A green CI run counts for both distros: the job has no
 `continue-on-error` and fails when either distro fails. The package-install recipes
 (`install-*`) are not part of this gate and have no CI job yet.
 
+### Opening the shared lock — 2026-12-05
+
+The lock used to be checked ("not a symlink") and then opened for writing, two steps a
+process with the owner's rights could race by swapping in a link (#184). The runner
+stays pure bash, which cannot pass `O_NOFOLLOW`, so the open itself is made harmless:
+
+```text
+check "not a symlink"
+  → create only if missing (noclobber: O_EXCL, never through a link)
+  → open read-only (fd 9)          cannot create or truncate anything
+  → fd 9 and the path the same inode?   no → "Refusing unsafe shared lock"
+  → flock 9
+```
+
+A swap after the inode check, or an unlinked lock, can still leave two runners on
+different locks, as before. Both need a hostile process already running as the owner,
+which can do more than that directly. Tests: `TestQA16_SharedLockRefusesSymlinks`,
+`TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck` (TC-QA-001).
+
 ### Effects
 
 - Agents run containers without prompts, and the owner can see afterwards what ran
