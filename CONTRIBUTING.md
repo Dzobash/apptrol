@@ -105,9 +105,9 @@ Repository settings that support this (**Settings → General → Pull Requests*
 green CI (QA-02).
 
 Coding agents follow [AGENTS.md](AGENTS.md) on top of these steps: local reviews before pushing
-([Review](AGENTS.md#review)), asking before a push and draft pull requests
+([Review](AGENTS.md#7-review)), asking before a push and draft pull requests
 ([Publish](AGENTS.md#publish)), and deleting a merged branch, also in a worktree
-([Clean up](AGENTS.md#clean-up)).
+([Clean up](AGENTS.md#ready--clean-up)).
 
 ## Commits and pull requests
 
@@ -116,7 +116,7 @@ Coding agents follow [AGENTS.md](AGENTS.md) on top of these steps: local reviews
 - Reference requirement IDs where they apply, e.g. `feat: exclusive solo toggle (SOLO-04, SOLO-05)`.
 - A commit written with an AI agent names its model in a `Co-Authored-By:` line, e.g.
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; see
-  [AGENTS.md › Build](AGENTS.md#build).
+  [AGENTS.md › Build](AGENTS.md#6-build-dependencies--forge-security).
 - Add an entry under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
 - **Whenever a new feature or behaviour change is added, also add or update its test
   cases and fixtures in [docs/testing/](docs/testing/cases/README.md)** (same format), in
