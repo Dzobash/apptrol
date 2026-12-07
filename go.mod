@@ -4,8 +4,8 @@ go 1.26.0
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/charmbracelet/log v1.0.0
-	github.com/coreos/go-systemd/v22 v22.7.0
+	github.com/charmbracelet/log v1.0.1
+	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/jfreymuth/pulse v0.1.3
 	github.com/muesli/termenv v0.16.0
