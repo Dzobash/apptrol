@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
+
+	"github.com/Dzobash/apptrol/internal/logattr"
 )
 
 // R on app columns (MEDIA-04, MEDIA-07 to MEDIA-09). Spotify is on slider1,
@@ -561,5 +563,124 @@ func TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches(t *testing.
 		w.wantLEDs(2, false, false, true) // a on :1.9 is still playing
 		w.do(PlayerRemoved{BusName: a.BusName})
 		w.wantLEDs(2, false, false, false) // b on :1.7 already settled dark
+	})
+}
+
+// When a program owns both an ignored name (MEDIA-02) and a matched name on
+// one D-Bus connection, an outside pause arriving on the ignored name first
+// starts one hold naming the matched player, never the ignored one, and logs
+// the matched player (MEDIA-02, MEDIA-09, ADR 0033, #278).
+func TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold(t *testing.T) {
+	w := started(t)
+	ignored := withConn(player("kdeconnect.mpris_x", "Remote", ""), ":1.7")
+	matched := withConn(player("firefox.a", "Firefox", ""), ":1.7")
+	w.do(PlayerSnapshot{Players: []Player{ignored, matched}})
+	w.wantLEDs(2, false, false, true)
+	w.wantPlayLED(true)
+	w.notices = nil
+
+	// Outside pause arrives on the ignored name first, then on the matched name.
+	w.do(PlayerStatusChanged{BusName: ignored.BusName, Status: StatusPaused})
+	w.do(PlayerStatusChanged{BusName: matched.BusName, Status: StatusPaused})
+	if len(w.holds) != 1 || w.holds[0].BusName != matched.BusName {
+		t.Fatalf("pause delays asked for = %v, want 1 for %s", w.holds, matched.BusName)
+	}
+	w.wantLEDs(2, false, false, true)
+	w.wantPlayLED(true)
+
+	// After the settle, R and ▶ go dark and the debug log names the matched player.
+	w.do(PlayerPauseSettled(w.holds[0]))
+	w.wantLEDs(2, false, false, false)
+	w.wantPlayLED(false)
+	got := w.noticesNamed("pause shown on the LEDs")
+	if len(got) != 1 {
+		t.Fatalf("pause shown notices = %d, want 1: %v", len(got), got)
+	}
+	if got[0].Level != slog.LevelDebug || attrs(got[0])[logattr.KeyPlayerBusName] != matched.BusName ||
+		attrs(got[0])[logattr.KeyPlayerIdentity] != matched.Identity {
+		t.Errorf("pause shown notice = %v, want debug for %s", got[0], matched.BusName)
+	}
+
+	// A short pause ended by the ignored name's Playing also logs the matched player.
+	w.do(PlayerStatusChanged{BusName: matched.BusName, Status: StatusPlaying})
+	w.holds = nil
+	w.notices = nil
+	w.do(PlayerStatusChanged{BusName: ignored.BusName, Status: StatusPaused})
+	if len(w.holds) != 1 || w.holds[0].BusName != matched.BusName {
+		t.Fatalf("short pause delays asked for = %v, want 1 for %s", w.holds, matched.BusName)
+	}
+	w.do(PlayerStatusChanged{BusName: ignored.BusName, Status: StatusPlaying})
+	short := w.noticesNamed("short pause not shown on the LEDs")
+	if len(short) != 1 || short[0].Level != slog.LevelDebug ||
+		attrs(short[0])[logattr.KeyPlayerBusName] != matched.BusName {
+		t.Errorf("short pause notice = %v, want 1 debug notice for %s", short, matched.BusName)
+	}
+}
+
+// When the matched name of a multi-name program is removed mid-hold while an
+// ignored name stays on the same D-Bus connection, the hold is cleared at once
+// so LEDs are dark and a later PlayerPauseSettled does nothing and logs no
+// "pause shown on the LEDs" line (MEDIA-02, MEDIA-09, ADR 0033, #278).
+func TestMEDIA02_MEDIA09_RemovingMatchedNameClearsHoldWhileIgnoredStays(t *testing.T) {
+	t.Run("ignored name stays alone after removal", func(t *testing.T) {
+		w := started(t)
+		ignored := withConn(player("kdeconnect.mpris_x", "Remote", ""), ":1.7")
+		matched := withConn(player("firefox.a", "Firefox", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{ignored, matched}})
+		w.do(PlayerStatusChanged{BusName: matched.BusName, Status: StatusPaused})
+		if len(w.holds) != 1 {
+			t.Fatalf("pause delays asked for = %v, want 1", w.holds)
+		}
+		h := w.holds[0]
+		w.notices = nil
+
+		w.do(PlayerRemoved{BusName: matched.BusName})
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if st := w.m.players[ignored.BusName].state; st.holding || st.ledPlaying {
+			t.Errorf("hold still active after matched name left: holding=%v ledPlaying=%v", st.holding, st.ledPlaying)
+		}
+
+		w.do(PlayerPauseSettled(h))
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.last) != 0 {
+			t.Errorf("settling cleared hold produced %v, want nothing", w.last)
+		}
+		if got := w.noticesNamed("pause shown on the LEDs"); len(got) != 0 {
+			t.Errorf("cleared hold logged pause shown: %v", got)
+		}
+	})
+
+	t.Run("later paused matched name does not inherit cleared hold", func(t *testing.T) {
+		w := started(t)
+		ignored := withConn(player("kdeconnect.mpris_x", "Remote", ""), ":1.7")
+		matched := withConn(player("firefox.a", "Firefox", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{ignored, matched}})
+		w.do(PlayerStatusChanged{BusName: matched.BusName, Status: StatusPaused})
+		if len(w.holds) != 1 {
+			t.Fatalf("pause delays asked for = %v, want 1", w.holds)
+		}
+		h := w.holds[0]
+
+		w.do(PlayerRemoved{BusName: matched.BusName})
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+
+		replacement := withStatus(withConn(player("firefox.b", "Firefox", ""), ":1.7"), StatusPaused)
+		w.do(PlayerAdded{Player: replacement})
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+
+		w.notices = nil
+		w.do(PlayerPauseSettled(h))
+		w.wantLEDs(2, false, false, false)
+		w.wantPlayLED(false)
+		if len(w.last) != 0 {
+			t.Errorf("settling cleared hold produced %v, want nothing", w.last)
+		}
+		if got := w.noticesNamed("pause shown on the LEDs"); len(got) != 0 {
+			t.Errorf("cleared hold logged pause shown: %v", got)
+		}
 	})
 }
