@@ -719,3 +719,27 @@ func TestIntegration_MEDIA01_AHandoverWhileWaitingAddsTheNewOwner(t *testing.T) 
 		t.Errorf("the handed-over name is warned about:\n%s", h.log.String())
 	}
 }
+
+// A name can move to another connection between its NameOwnerChanged and the
+// read of its properties. The read goes to the owner the event named, so the
+// new owner's status never lands in the old connection's player (MEDIA-01,
+// ADR 0018, #278).
+func TestIntegration_MEDIA01_PropertiesAreReadFromTheOwnerNamedInTheEvent(t *testing.T) {
+	requireBus(t)
+	name := mprisPrefix + "apptroltest_moved"
+	first := connect(t)
+	exportPlayer(t, first, name, "First", "", "Playing")
+	requestName(t, first, name, dbus.NameFlagAllowReplacement)
+	second := connect(t)
+	exportPlayer(t, second, name, "Second", "", "Paused")
+	requestName(t, second, name, dbus.NameFlagReplaceExisting)
+
+	// The tracker handles first's queued acquisition only now, after the move.
+	b := New(slog.New(slog.NewTextHandler(&syncBuffer{}, nil)), "")
+	tr := newTracker(context.Background(), b, connect(t))
+	p, ok := tr.add(name, first.Names()[0], 0)
+	want := mixer.Player{BusName: name, Connection: first.Names()[0], Identity: "First", Status: "Playing"}
+	if !ok || p != want {
+		t.Errorf("add(%s, first owner) = %+v, %v; want %+v", name, p, ok, want)
+	}
+}

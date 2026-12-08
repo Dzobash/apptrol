@@ -667,7 +667,9 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   and their properties for each). Every player's read (its `Identity`, `DesktopEntry` and
   `PlaybackStatus` together) and every `GetNameOwner` has its own 2-second timeout, so a
   player that does not answer is left out (a warning) without using up the time of the
-  players after it (MEDIA-01, #119).
+  players after it (MEDIA-01, #119). The read goes to the owner's unique name, not the
+  player name, so a name that moved to another program before the read cannot bring
+  that program's status (MEDIA-01, #278).
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it

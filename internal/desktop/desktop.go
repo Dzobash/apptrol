@@ -393,15 +393,23 @@ func (t *tracker) owner(name string) (string, error) {
 	return owner, err
 }
 
-// add reads a player's properties and remembers it; reads counts the reads
-// before this one. A player whose object is not exported yet waits in pending
+// add reads a player's properties from owner, the unique name of the
+// connection that owns name, and remembers it; reads counts the reads before
+// this one. A player whose object is not exported yet waits in pending
 // and is read again after notReadyRetry; one that still does not answer, or
 // does not answer at all, is logged and left out (MEDIA-01, ADR 0018, #119,
 // #254).
 func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	delete(t.pending, name)
 	p := mixer.Player{BusName: name, Connection: owner}
-	obj := t.conn.Object(name, mprisPath)
+	// Read through the owner's unique name: the well-known name can move to
+	// another program before this read, whose status would then land in this
+	// connection's player (MEDIA-01, ADR 0018, #278).
+	dest := owner
+	if dest == "" {
+		dest = name
+	}
+	obj := t.conn.Object(dest, mprisPath)
 	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
 	defer cancel()
 	get := func(iface, prop string) (string, error) {
