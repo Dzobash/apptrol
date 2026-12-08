@@ -221,7 +221,9 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 	if known && before.state != st {
 		m.dropUnusedHold(before.state)
 	}
-	if hadState && p.Status != st.status {
+	// An empty status means the desktop adapter could not read PlaybackStatus:
+	// unknown never replaces what another name of the program reported (#278).
+	if hadState && p.Status != "" && p.Status != st.status {
 		if mode == placeSnapshot {
 			m.setPlayerStatus(st, p.Status)
 			st.ledPlaying = p.Status == StatusPlaying

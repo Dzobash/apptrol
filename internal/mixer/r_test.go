@@ -684,3 +684,26 @@ func TestMEDIA02_MEDIA09_RemovingMatchedNameClearsHoldWhileIgnoredStays(t *testi
 		}
 	})
 }
+
+// A name whose PlaybackStatus the desktop adapter could not read arrives with
+// an empty status. Joining a program whose other name already reported a
+// status must not wipe it: R and ▶ stay lit and R still pauses the program,
+// both for a name added later and for a snapshot (MEDIA-07, MEDIA-09, #278).
+func TestMEDIA09_ANameWithUnknownStatusKeepsTheProgramsStatus(t *testing.T) {
+	a := withConn(player("firefox.a", "Multi", ""), ":1.7")                 // Playing
+	b := withStatus(withConn(player("firefox.b", "Multi", ""), ":1.7"), "") // unreadable
+	for name, events := range map[string][]Event{
+		"added":    {PlayerSnapshot{Players: []Player{a}}, PlayerAdded{Player: b}},
+		"snapshot": {PlayerSnapshot{Players: []Player{a, b}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := started(t)
+			w.do(events...)
+			w.wantLEDs(2, false, false, true)
+			w.wantPlayLED(true)
+
+			w.press(ButtonR, 2)
+			w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		})
+	}
+}
