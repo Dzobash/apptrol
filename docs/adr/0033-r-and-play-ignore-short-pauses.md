@@ -82,11 +82,15 @@ LED new: ●●●●●●●●●●●●●○○○○○○○○○○�
   #254 note): they share one status, one hold and one `Pause`. A pause Apptrol asked
   for through any name darkens the LEDs at once, and R or ▶ decides from the
   program's status, also between the names' updates. The hold belongs to the program,
-  so `PlayerPauseSettled` is matched by `Seq` alone, not by bus name (point 4); the
-  bus name in the action and the log is the name that paused, or, if that one is
-  ignored, the first name of the program that is not (by bus name). The
-  2026-11-03 rule above applies when **every** name of the program is ignored
-  (MEDIA-09, MEDIA-02, #278).
+  so `PlayerPauseSettled` is matched by `Seq` alone, not by bus name (point 4). The
+  action and both debug lines name a name of the program that is not ignored, the one
+  that paused when they can, and never an ignored one: a short pause is logged under
+  the name whose `Playing` ended it, and a hold that settles after its name left or
+  changed owner under a name that remains. The 2026-11-03 rule above applies when
+  **every** name of the program is ignored. A name whose status could not be read
+  (empty) never replaces the program's known status, and the adapter reads a new
+  name's properties through its owner's unique name, so a name that moved on before
+  the read cannot bring another program's status (MEDIA-09, MEDIA-02, MEDIA-01, #278).
 
   ```text
   one program, names a and b    before                       after
