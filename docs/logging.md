@@ -16,7 +16,8 @@ journalctl --user -u apptrol --since today
 
 If you turned on the file output, the log is also in `~/.local/state/apptrol/apptrol.log`
 (JSON by default). Started by hand in a terminal (`apptrol`), Apptrol prints the same
-lines, in colour and with timestamps.
+lines, in colour and with timestamps. To turn the colour off, set `NO_COLOR=1`
+(`CLICOLOR=0` has no effect).
 
 If the log file is deleted, or its folder, Apptrol starts a new one at the next rotation
 (or takes the file created in its place) and keeps the old files; until then, lines go
