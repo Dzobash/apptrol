@@ -25,6 +25,19 @@ differ: some read `journalctl`, some want a separate file or JSON for log toolin
 
 ## Notes
 
+- 2026-12-11: The library moved to `charm.land/log/v2` because the old module
+  path is deprecated upstream and gets no further updates. The decision is unchanged.
+  Text output now uses full level names: `DEBUG` and `ERROR`. Older examples in
+  ADRs 0018 and 0023 and test-run records keep `DEBU` and `ERRO` because they
+  record what the log showed then. `github.com/muesli/termenv` is replaced by
+  `github.com/charmbracelet/colorprofile`.
+
+  The latest log release is v2.0.1 (2026-09-03); v2.0.0 was released on
+  2026-03-09. Tags and commits are GPG-signed and verified on GitHub. The
+  repository is not archived, and the module requires Go 1.25.8. The latest
+  colorprofile release is v0.4.3 (2026-03-09); its repository is not archived.
+  TODO-coordinator: OSV/CVE: none known at the time of writing — checked by
+  govulncheck in make check. Confirm this for both modules before removing this TODO.
 - 2026-09-30: What each log record contains (message, attribute names, component, errors)
   is decided in [ADR 0016](0016-log-records-follow-opentelemetry.md).
 - 2026-11-21: A failed rotation no longer ends file logging (LOG-07, LOG-08, #250).

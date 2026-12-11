@@ -88,8 +88,8 @@ A line about an error has two more attributes: `error.type`, a fixed word for th
 error, and `exception.message`, the details.
 
 ```text
-ERRO the changed configuration is invalid; keeping the current settings apptrol.component=config file.path=/home/you/.config/apptrol/config.toml apptrol.app.id=mic error.type=config_invalid exception.message="inputs.mic: the same id is defined in two tables ([apps] and [inputs])"
-ERRO the changed configuration is invalid; keeping the current settings apptrol.component=config file.path=/home/you/.config/apptrol/config.toml error.type=config_invalid exception.message="apps.z.match: missing; list at least one name fragment"
+ERROR the changed configuration is invalid; keeping the current settings apptrol.component=config file.path=/home/you/.config/apptrol/config.toml apptrol.app.id=mic error.type=config_invalid exception.message="inputs.mic: the same id is defined in two tables ([apps] and [inputs])"
+ERROR the changed configuration is invalid; keeping the current settings apptrol.component=config file.path=/home/you/.config/apptrol/config.toml error.type=config_invalid exception.message="apps.z.match: missing; list at least one name fragment"
 ```
 
 A configuration with several problems gives one line per problem. A problem about one
@@ -100,7 +100,7 @@ belongs in: `outputs` for `type = "output"`, `inputs` for anything else (CFG-19,
 CFG-20):
 
 ```text
-ERRO the changed configuration is invalid; keeping the current settings apptrol.component=config file.path=/home/you/.config/apptrol/config.toml apptrol.app.id=speakers apptrol.config.table=outputs error.type=config_invalid exception.message="apps.speakers.type: \"output\" is not valid; [apps] holds only apps, and outputs go in [outputs.speakers]"
+ERROR the changed configuration is invalid; keeping the current settings apptrol.component=config file.path=/home/you/.config/apptrol/config.toml apptrol.app.id=speakers apptrol.config.table=outputs error.type=config_invalid exception.message="apps.speakers.type: \"output\" is not valid; [apps] holds only apps, and outputs go in [outputs.speakers]"
 ```
 
 Every `error.type` is listed in [Log attributes](log-attributes.md#errors).
@@ -114,9 +114,9 @@ INFO solo on apptrol.component=mixer apptrol.layout=default apptrol.control=slid
 INFO solo moved apptrol.component=mixer apptrol.layout=default apptrol.control=slider2 apptrol.app.id=browser apptrol.app.name=Browser apptrol.app.type=app apptrol.button=S2 apptrol.solo.previous_control=slider1 apptrol.solo.previous_app=Spotify
 INFO solo off apptrol.component=mixer apptrol.layout=default apptrol.control=slider2 apptrol.app.id=browser apptrol.app.name=Browser apptrol.app.type=app apptrol.button=S2
 INFO muted apptrol.component=mixer apptrol.layout=default apptrol.control=slider8 apptrol.app.id=mic apptrol.app.name=Microphone apptrol.app.type=input apptrol.button=M8
-DEBU button has no function: solo needs an app on this column apptrol.component=mixer apptrol.layout=default apptrol.control=slider8 apptrol.app.id=mic apptrol.app.name=Microphone apptrol.app.type=input apptrol.button=S8
-DEBU button has no function: no app on this column apptrol.component=mixer apptrol.layout=default apptrol.control=slider5 apptrol.button=M5
-DEBU button has no function yet apptrol.component=mixer apptrol.button=cycle
+DEBUG button has no function: solo needs an app on this column apptrol.component=mixer apptrol.layout=default apptrol.control=slider8 apptrol.app.id=mic apptrol.app.name=Microphone apptrol.app.type=input apptrol.button=S8
+DEBUG button has no function: no app on this column apptrol.component=mixer apptrol.layout=default apptrol.control=slider5 apptrol.button=M5
+DEBUG button has no function yet apptrol.component=mixer apptrol.button=cycle
 ```
 
 Muted or unmuted somewhere else, e.g. in the desktop's volume applet (Apptrol follows):
@@ -133,14 +133,14 @@ INFO stream matched apptrol.component=mixer apptrol.layout=default apptrol.contr
 ```
 
 The computer sleeps and wakes up; the controller lost power, so every LED is sent again,
-and repeated three times while the controller starts up (the `DEBU` lines at `debug`):
+and repeated three times while the controller starts up (the `DEBUG` lines at `debug`):
 
 ```text
-DEBU system going to sleep apptrol.component=session
+DEBUG system going to sleep apptrol.component=session
 INFO system resumed; sending LEDs again apptrol.component=session
-DEBU LEDs sent again after waking up apptrol.component=session apptrol.session.resend=1
-DEBU LEDs sent again after waking up apptrol.component=session apptrol.session.resend=2
-DEBU LEDs sent again after waking up apptrol.component=session apptrol.session.resend=3
+DEBUG LEDs sent again after waking up apptrol.component=session apptrol.session.resend=1
+DEBUG LEDs sent again after waking up apptrol.component=session apptrol.session.resend=2
+DEBUG LEDs sent again after waking up apptrol.component=session apptrol.session.resend=3
 ```
 
 Someone uses the controller while the screen is locked. Every button press is a warning,
@@ -160,10 +160,10 @@ for pauses shorter than 500 ms, and the debug log says so; a longer pause (buffe
 the browser's own pause button) darkens them (MEDIA-09, ADR 0033):
 
 ```text
-DEBU playback status changed apptrol.component=desktop apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.status=Paused
-DEBU playback status changed apptrol.component=desktop apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.status=Playing
-DEBU short pause not shown on the LEDs apptrol.component=mixer apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.identity=Chrome
-DEBU pause shown on the LEDs apptrol.component=mixer apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.identity=Chrome
+DEBUG playback status changed apptrol.component=desktop apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.status=Paused
+DEBUG playback status changed apptrol.component=desktop apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.status=Playing
+DEBUG short pause not shown on the LEDs apptrol.component=mixer apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.identity=Chrome
+DEBUG pause shown on the LEDs apptrol.component=mixer apptrol.player.bus_name=org.mpris.MediaPlayer2.chromium.instance<pid> apptrol.player.identity=Chrome
 ```
 
 After *Switch user*, with the login screen in front and `at_login_screen = "keep"`, the
@@ -243,7 +243,7 @@ and target like every mixer record, with `apptrol.app.type=output`:
 
 ```text
 INFO output matched apptrol.component=mixer apptrol.layout=default apptrol.control=slider7 apptrol.app.id=speakers apptrol.app.name=Speakers apptrol.app.type=output apptrol.device.name=alsa_output.pci-<card>.analog-stereo apptrol.device.description="Built-in Audio Analog Stereo" apptrol.device.selected_by=match
-DEBU volume changed apptrol.component=mixer apptrol.layout=default apptrol.control=slider7 apptrol.app.id=speakers apptrol.app.name=Speakers apptrol.app.type=output apptrol.volume_percent=40
+DEBUG volume changed apptrol.component=mixer apptrol.layout=default apptrol.control=slider7 apptrol.app.id=speakers apptrol.app.name=Speakers apptrol.app.type=output apptrol.volume_percent=40
 WARN output match ignored: an earlier control owns the device apptrol.component=mixer apptrol.layout=default apptrol.control=knob7 apptrol.app.id=also apptrol.app.name=Also apptrol.app.type=output apptrol.device.name=alsa_output.pci-<card>.analog-stereo apptrol.device.controls="slider7, knob7"
 INFO output device gone; the control does nothing until a device matches apptrol.component=mixer apptrol.layout=default apptrol.control=knob7 apptrol.app.id=headphones apptrol.app.name=Headphones apptrol.app.type=output apptrol.device.name=alsa_output.usb-<headset>.analog-stereo
 ```
@@ -265,23 +265,23 @@ M press and a blocked volume movement explain why they do not change the device:
 ```text
 INFO muted apptrol.component=mixer … apptrol.control=slider7 … apptrol.button=M7
 INFO unmuted outside Apptrol apptrol.component=mixer … apptrol.control=slider7 … apptrol.device.name=<output>
-DEBU output mute request completed apptrol.component=audio apptrol.device.name=<output> apptrol.muted=true apptrol.audio.result=success
-DEBU output mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=<output> apptrol.muted=true
-DEBU button ignored: output belongs to an earlier control apptrol.component=mixer … apptrol.control=slider8 … apptrol.button=M8 apptrol.device.name=<output>
-DEBU position saved without changing volume: output belongs to an earlier control apptrol.component=mixer … apptrol.control=slider8 … apptrol.device.name=<output>
+DEBUG output mute request completed apptrol.component=audio apptrol.device.name=<output> apptrol.muted=true apptrol.audio.result=success
+DEBUG output mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=<output> apptrol.muted=true
+DEBUG button ignored: output belongs to an earlier control apptrol.component=mixer … apptrol.control=slider8 … apptrol.button=M8 apptrol.device.name=<output>
+DEBUG position saved without changing volume: output belongs to an earlier control apptrol.component=mixer … apptrol.control=slider8 … apptrol.device.name=<output>
 ```
 
 The new-input guard logs a mute change that matches Apptrol's write as an echo
 (INPUT-09, MUTE-07, [ADR 0038](adr/0038-default-output-follows-the-server.md)):
 
 ```text
-DEBU input mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=<input> apptrol.muted=true
+DEBUG input mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=<input> apptrol.muted=true
 ```
 
 Outputs have no solo (ADR 0036). A press on S says so at debug:
 
 ```text
-DEBU button has no function on an output column apptrol.component=mixer apptrol.layout=default apptrol.control=slider7 apptrol.app.id=speakers apptrol.app.name=Speakers apptrol.app.type=output apptrol.button=S7
+DEBUG button has no function on an output column apptrol.component=mixer apptrol.layout=default apptrol.control=slider7 apptrol.app.id=speakers apptrol.app.name=Speakers apptrol.app.type=output apptrol.button=S7
 ```
 
 For three seconds after an output appears, the audio adapter sets its volume again
@@ -289,7 +289,7 @@ if the audio server restores a remembered one over Apptrol's (OUT-05), as for st
 and inputs:
 
 ```text
-DEBU audio server changed the volume of a new output; setting it again apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.volume_percent=100 apptrol.wanted_percent=40
+DEBUG audio server changed the volume of a new output; setting it again apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.volume_percent=100 apptrol.wanted_percent=40
 ```
 
 At debug, the audio adapter also logs each read of an output device, with what the
@@ -303,11 +303,11 @@ waiting, which only happens when the adapter is stuck, the read is dropped and l
 as `output read again skipped; too many waiting`:
 
 ```text
-DEBU output volume request completed apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.audio.channels=2 apptrol.wanted_percent=40 apptrol.audio.result=success
-DEBU output read again after a write apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo
-DEBU output device read apptrol.component=audio apptrol.device.index=<index> apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.device.description="USB Headset" apptrol.audio.channels=2 apptrol.volume_percent=100 apptrol.audio.guard.state=restore_volume apptrol.audio.guard.remaining_ms=2972 apptrol.wanted_percent=40
-DEBU output device read apptrol.component=audio apptrol.device.index=<index> apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.device.description="USB Headset Pro" apptrol.audio.channels=2 apptrol.volume_percent=100 apptrol.audio.guard.state=identity_changed apptrol.audio.guard.remaining_ms=2540 apptrol.wanted_percent=40
-DEBU output kept by a control; checking the volume and mute last read apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.volume_percent=100 apptrol.muted=false apptrol.audio.guard.state=restore_volume
+DEBUG output volume request completed apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.audio.channels=2 apptrol.wanted_percent=40 apptrol.audio.result=success
+DEBUG output read again after a write apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo
+DEBUG output device read apptrol.component=audio apptrol.device.index=<index> apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.device.description="USB Headset" apptrol.audio.channels=2 apptrol.volume_percent=100 apptrol.audio.guard.state=restore_volume apptrol.audio.guard.remaining_ms=2972 apptrol.wanted_percent=40
+DEBUG output device read apptrol.component=audio apptrol.device.index=<index> apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.device.description="USB Headset Pro" apptrol.audio.channels=2 apptrol.volume_percent=100 apptrol.audio.guard.state=identity_changed apptrol.audio.guard.remaining_ms=2540 apptrol.wanted_percent=40
+DEBUG output kept by a control; checking the volume and mute last read apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.volume_percent=100 apptrol.muted=false apptrol.audio.guard.state=restore_volume
 ```
 
 While the newest reported identity has no ownership answer, later volume notifications
@@ -321,7 +321,7 @@ rename ─► identity 3 ─► rename ─► identity 4 ─► KeepOutput(3): i
 ```
 
 ```text
-DEBU output ownership answer ignored; a newer identity was reported apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.action=KeepOutput apptrol.audio.ownership.answer_generation=3 apptrol.audio.ownership.generation=4
+DEBUG output ownership answer ignored; a newer identity was reported apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.action=KeepOutput apptrol.audio.ownership.answer_generation=3 apptrol.audio.ownership.generation=4
 ```
 
 A volume Apptrol set and the server accepted counts as the last read, so
@@ -348,10 +348,10 @@ appears ─ write muted ─ echo ─ server: unmuted ─► not taken over; mute
 ```
 
 ```text
-DEBU output mute request completed apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=true apptrol.audio.result=success
-DEBU output mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=true
-DEBU audio server changed the mute of a new output; setting it again apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=false apptrol.wanted_muted=true
-DEBU output mute change not taken over: the new-output guard holds the mute apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=false apptrol.audio.guard.state=restore_mute apptrol.audio.guard.remaining_ms=2890
+DEBUG output mute request completed apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=true apptrol.audio.result=success
+DEBUG output mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=true
+DEBUG audio server changed the mute of a new output; setting it again apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=false apptrol.wanted_muted=true
+DEBUG output mute change not taken over: the new-output guard holds the mute apptrol.component=audio apptrol.device.name=alsa_output.usb-<headset>.analog-stereo apptrol.muted=false apptrol.audio.guard.state=restore_mute apptrol.audio.guard.remaining_ms=2890
 ```
 
 `apptrol.audio.guard.state=ownership_pending` on the last line means the device was
@@ -368,14 +368,14 @@ journalctl --user -u apptrol | grep -E 'apptrol.app.type=output|output (matched|
 A slider moves (level `debug`):
 
 ```text
-DEBU volume changed apptrol.component=mixer apptrol.layout=default apptrol.control=slider1 apptrol.app.id=spotify apptrol.app.name=Spotify apptrol.app.type=app apptrol.volume_percent=71
+DEBUG volume changed apptrol.component=mixer apptrol.layout=default apptrol.control=slider1 apptrol.app.id=spotify apptrol.app.name=Spotify apptrol.app.type=app apptrol.volume_percent=71
 ```
 
 Problems with the controller and PipeWire:
 
 ```text
 WARN controller not found; waiting for it to be plugged in apptrol.component=controller apptrol.controller.port=nanoKONTROL2 apptrol.controller.sound_cards="PCH, Mixer"
-ERRO cannot connect to the audio server; retrying apptrol.component=audio error.type=audio_server_unreachable exception.message="connecting to the audio server: dial unix /run/user/<uid>/pulse/native: connect: no such file or directory"
+ERROR cannot connect to the audio server; retrying apptrol.component=audio error.type=audio_server_unreachable exception.message="connecting to the audio server: dial unix /run/user/<uid>/pulse/native: connect: no such file or directory"
 ```
 
 ## Finding lines

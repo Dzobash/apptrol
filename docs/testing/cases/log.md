@@ -82,7 +82,7 @@ Type: Manual
 - [ ] Move slider 1 a little, then run `grep "volume changed" apptrol-test.log | tail -n 1` → a line with the time of that move
 - [ ] Run `systemctl --user show -p InvocationID --value apptrol` → the same ID as noted: Apptrol was not restarted
 - [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E "Apptrol starting|configuration reloaded"` → no output: no start and no reload since the log was deleted
-- [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E ': (WARN|ERRO) '` → no output: no warning or error since the log was deleted; a line about something else (e.g. the controller) does not fail the case, note it (no `-p warning` here: with `--after-cursor`, some systemd versions skip the first match)
+- [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E ': (WARN|ERROR) '` → no output: no warning or error since the log was deleted; a line about something else (e.g. the controller) does not fail the case, note it (no `-p warning` here: with `--after-cursor`, some systemd versions skip the first match)
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

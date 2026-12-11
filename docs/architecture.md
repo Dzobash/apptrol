@@ -215,7 +215,7 @@ attributes so far (CFG-18, ADR 0026 point 7):
 
 ```
 apptrol check   - inputs.mic: the same id is defined in two tables ([apps] and [inputs])
-log             ERRO the changed configuration is invalid; keeping the current settings … apptrol.app.id=mic error.type=config_invalid exception.message="inputs.mic: the same id …"
+log             ERROR the changed configuration is invalid; keeping the current settings … apptrol.app.id=mic error.type=config_invalid exception.message="inputs.mic: the same id …"
 ```
 
 ## Default input and microphone ownership
