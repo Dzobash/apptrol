@@ -26,7 +26,7 @@ Default ("normal"):
   start → plan → [owner OK] → set up → build → local review rounds → [owner OK] → push + draft PR + CI → ready → clean up → done
 
 Explicit "full-auto" (only when owner writes "full-auto" in the prompt):
-  start → plan (record choices) → set up → build → local review rounds → STOP before push / forge / host actions
+  start → plan (pause for undelegated architectural decisions) → set up → build → local review rounds → STOP before push / forge / host actions
 
 Every change or later fix:
   commit A → independent local review on A → findings → commit B → local review on B (APPROVE) → push → CI → ready
@@ -128,10 +128,10 @@ Match the plan to the decisions the work needs.
 ### Execution Modes (`normal` vs. `full-auto`)
 - **Default (`normal`):** Present the plan and **wait for the owner's OK** before editing files or launching child agents. Once the owner approves a plan that names its builders/reviewers, the coordinator may run those planned child tasks and local review rounds without asking at every sub-step, then **wait for the owner's OK** before pushing or writing to the forge. *(If the owner specifies `strict`, ask before every individual sub-agent and non-trivial step.)*
 - **`full-auto` (active ONLY when the owner explicitly writes `full-auto` in the prompt for that task):**
-  - Proceed with recommended choices within the authorized scope. Record meaningful choices, alternatives, and reasons in the plan and final report or requested handoff. Record architectural decisions in the Proposed ADR.
-  - Pause affected work on a new architectural choice until the owner decides, unless the owner expressly delegated that choice. Approved independent work may proceed.
+  - Proceed within the approved scope on non-architectural choices and architectural decisions the owner expressly delegated. Record meaningful choices, alternatives, and reasons in the plan and final report or requested handoff. Record architectural decisions in the Proposed ADR.
+  - At planning time and throughout implementation, pause affected work for any unresolved architectural decision the owner has not delegated. Record the options in a Proposed ADR and wait for the owner to decide. Approved independent work may proceed.
   - Build or launch the planned worktree builders and run local review rounds per [`.agents/routing.md`](.agents/routing.md). Resolve findings under [Section 7](#7-review) and pass `make check` before asking to publish.
-  - **Hard ceiling (still stops and waits even in `full-auto`):** `git push`, opening/updating PRs or issues, forge/production changes, host installs, gated container runs, deleting unmerged branches, metadata cleanup, or crossing any file/privacy boundary.
+  - **Hard ceiling (still stops and waits even in `full-auto`):** undelegated architectural decisions, `git push`, opening/updating PRs or issues, forge/production changes, host installs, gated container runs, deleting unmerged branches, metadata cleanup, or crossing any file/privacy boundary.
 
 ---
 
@@ -145,7 +145,7 @@ Match the plan to the decisions the work needs.
   - **Worker/child agents do not spawn sub-agents** unless their prompt explicitly assigns them a coordinator role.
   - **Whenever you act as Coordinator** (splitting parallel tasks, picking a builder/helper, retrying after a rate limit, or launching a reviewer), **read [`.agents/routing.md`](.agents/routing.md) first** and follow its exact `providerInstanceId`, `model`, effort options, stand-in rules, and self-contained task template.
   - **Apptrol task briefs:** List `design/`, `.tmp/handoffs/`, paths outside the repository and its worktrees, and any sibling-task files as off limits. Name the allowed commands under [Section 1](#1-boundaries) and [Section 9](#9-project-specific-rules--active-gates), including `make check` for changes. State any task-specific approvals and gates.
-  - **Owner-requested parallelism:** After any required approval, launch ready independent assignments concurrently across eligible subscriptions before waiting. Show concurrent model and subscription counts, including the coordinator, the work assigned, and the capacity reserved for review. Explain eligibility constraints, unavoidable imbalance, and serial dependencies. Start exact-SHA reviews as builders finish. Keep writes isolated, including edits to shared docs.
+  - **Parallel work:** When the owner requests parallelism, split independent work wherever feasible. In every parallel round, after any required approval, launch ready independent assignments concurrently across eligible subscriptions before waiting. Show concurrent model and subscription counts, including the coordinator, the work assigned, and the capacity reserved for review. Explain eligibility constraints, unavoidable imbalance, and serial dependencies. Start exact-SHA reviews as builders finish. Keep writes isolated, including edits to shared docs.
 - **Shared live setup lock:** Worktrees isolate files, not the host's live services or hardware (see [Section 9](#9-project-specific-rules--active-gates)). Before running any test or fixture that touches a live user service, audio daemon, or hardware controller, ask the owner for the live setup (`"Requesting live setup for <command> on <branch/#issue>"`), wait for yes, restore state afterwards, and announce `"live setup released"`.
 
 ---
@@ -181,7 +181,8 @@ commit A → independent local review on A → CHANGES → fix in commit B → l
 ```
 
 - **Maker independence:** Select an eligible reviewer per [`.agents/routing.md`](.agents/routing.md) from a **different model maker** than the author, regardless of hosting or subscription. If the author's maker is the only eligible maker available, use a fresh session with zero chat history and document the reason and route in the review and PR.
-- **Risk sets review depth:** Use the low-risk route for routine mechanical edits and the normal route for ordinary changes. Use a premium reviewer for high-risk changes, including architecture, concurrency, lifecycle, permissions, and agent rules. Critical changes require a premium main reviewer and a targeted independent second opinion. Use the same exact-SHA and independence rules for every review, including documentation changes.
+- **Risk sets review depth:** Apply the highest applicable level to each exact SHA, including documentation changes. Use low risk for mechanical edits and normal for ordinary behaviour changes. Architecture, concurrency, lifecycle, permissions, and agent rules require at least high-risk review by a premium model.
+- **Critical changes** require a premium main review and a targeted independent second opinion. Use this level when a failure could cause irreversible data loss or when changing a security control. For security changes, including changes to access enforcement, the privacy hook, or container isolation, select the **Security main review** route and retain the second opinion.
 - **Independent second opinion:** When running a parallel second-opinion review or audit, pass only the task, target files, and objective context — never the first reviewer's findings. Merge both lists afterward, marking what both caught vs. what one caught (verify single-reviewer claims against the files).
 - **Finding disposition:** Resolve every blocking finding before approval. Record whether each non-blocking finding was fixed, rejected with evidence, or deferred with justification. A documented rejection or deferral closes the finding for the current PR. Any fix that changes the SHA needs a new review round.
 - **One commit per round & history rules:**

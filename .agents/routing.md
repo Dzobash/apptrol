@@ -24,7 +24,7 @@ Use the exact `target.providerInstanceId`, `target.model`, and `target.options` 
 | `glm-flash` | `acpRegistry_mistral_vibe` | `zai-glm-5-3-flash` | Z.ai | `thinking` | `low`, `high` | `GLM-5.3-Flash <noreply@z.ai>` |
 | `deepseek` | `acpRegistry_mistral_vibe` | `deepseek-v4-1-flash-1017` | DeepSeek | `thinking` | `low`, `high`, `max` with justification | `DeepSeek V4.1 Flash <noreply@deepseek.com>` |
 
-**Luxury routes require an explicit owner request.** Confirm availability, the applicable effort value, and any required credits for that request. These routes have no automatic assignment or fallback role.
+**Luxury routes require an explicit owner request.** Verify route availability and confirm the effort and any required credit use with the owner. These routes have no automatic assignment or fallback role.
 
 | `providerInstanceId` | `model` | Maker | Effort option | `Co-Authored-By:` trailer |
 |---|---|---|---|---|
@@ -55,14 +55,14 @@ Actively assign Vibe work when its scope is bounded and the result is immediatel
 
 ### Hosting and usage limits
 
-Use confirmed subscription groupings to distribute load. Use the maker column to establish review independence.
+Use confirmed subscription groupings to distribute load. Do not infer remaining quota from model availability. Use the maker column to establish review independence.
 
 | Route group | `providerInstanceId` | Routes and limits |
 |---|---|---|
 | Claude subscription | `claudeAgent` | `opus`, `sonnet`, `haiku` |
 | Codex subscription | `codex` | `sol`, `terra` |
 | Antigravity Gemini subscription | `antigravity` | `neon`, `hydrogen`, `ag-orch-neon` |
-| Antigravity hosted Claude | `antigravity` | `hosted-opus`, `hosted-sonnet`. Metering is unknown. Assume neither allowance equivalent to native Claude nor shared Gemini limits. |
+| Antigravity hosted Claude | `antigravity` | `hosted-opus`, `hosted-sonnet`. Metering is unknown. Do not assume native Claude capacity or that limits are shared with or independent of Gemini. Do not count this host as a guaranteed extra subscription. |
 | Mistral Vibe subscription | `acpRegistry_mistral_vibe` | `large4`, `glm`, `glm-flash`, `deepseek` share one subscription across makers. |
 | Cursor | `cursor` | `grok` can take current or social-information work only. |
 
@@ -99,7 +99,7 @@ Use the first eligible route. Use alternates for parallel work, unavailability, 
 ## 4. Scheduling and Delegation
 
 1. **Plan and get approval.** Apply the plan depth, execution mode, and gates in the receiving repository's `AGENTS.md`. A capable coordinator can do routine work and check the evidence.
-2. **Distribute eligible work.** For owner-requested parallelism, list ready independent assignments with the work, model, effort, isolation, and concurrent count per subscription, including the coordinator. Spread suitable work across eligible subscriptions before assigning more work to one of them. Reserve eligible reviewer capacity. Hard task and privacy rules, maker independence, and actual dependencies take priority over an even count. Explain unavoidable imbalance or serialization.
+2. **Distribute eligible work.** For every parallel round, list ready independent assignments with the work, model, effort, isolation, and concurrent count per subscription, including the coordinator. Spread suitable work across eligible subscriptions before assigning more work to one of them. Reserve eligible reviewer capacity. Hard task and privacy rules, maker independence, and actual dependencies take priority over an even count. Explain unavoidable imbalance or serialization.
 3. **Launch before waiting.** Launch the ready independent assignments concurrently after any required approval, then wait. Start exact-SHA reviews as builders finish. Show how reviews fit alongside the remaining work.
 4. **Isolate writes.** Use `isolation: "worktree"` for edits and `isolation: "shared"` for read-only exploration, research, and reviews. Give each branch and each file one writer at a time, including shared docs. Assign shared files to one builder or schedule their updates serially.
 5. **Write a self-contained task.** Children receive zero parent chat history. Worker agents may only delegate when expressly assigned a coordinator role. Keep secrets and personal data out of prompts. Fill in the actual boundaries, allowed commands, and gates from the receiving repository's `AGENTS.md`:
@@ -133,7 +133,10 @@ Reserve eligible review capacity when planning the round. For example, a workhor
 
 ## 5. Exact-SHA Reviews
 
-- **Select by risk and maker.** Use the main-review route in Section 3 for the risk level in the receiving repository's `AGENTS.md`. Critical changes also need a targeted second opinion. Vibe can provide a bounded second opinion. Keep main reviews on the listed workhorse or premium routes.
+- **Select by risk and maker.** Follow the receiving repository's `AGENTS.md` and use Section 3 for the main review. Where the repository leaves risk levels unspecified, use the highest applicable default below. Keep main reviews on the listed workhorse or premium routes. Vibe can provide a bounded second opinion.
+  - **Low** for mechanical edits and **normal** for ordinary behaviour changes.
+  - **High** for architecture, concurrency, lifecycle, permissions, or agent rules.
+  - **Critical** for changes to security controls or where a failure could cause irreversible data loss. Critical changes always need a targeted independent second opinion. For security changes such as altering access enforcement or isolation, use **Security main review** plus the second opinion.
 - **Establish independence.** Every reviewer must be from a different eligible maker than the author, regardless of hosting. Native and hosted Claude are both Anthropic. Vibe hosts models from Mistral, Z.ai, and DeepSeek. If the author's maker is the only eligible maker available, use a fresh session with zero chat history and document the reason and route in the review and PR. Prefer a second-opinion maker distinct from both the author and main reviewer when available. Give the second reviewer the task, files, and objective context, and keep the first reviewer's findings blind.
 - **Review one exact commit.** Freeze the branch during review or point reviewers at an immutable SHA. Any change, including a docs-only fix, starts a new round for the new SHA.
 - **Report and close findings.** Follow the receiving repository's review format in `AGENTS.md`, including the route, finding severity, and checks run or `NOT RUN`. `APPROVE` requires zero blocking findings. Record each non-blocking finding as fixed, rejected with evidence, or deferred with justification before marking the PR ready.
@@ -142,7 +145,7 @@ Reserve eligible review capacity when planning the round. For example, a workhor
 
 These apply before tiers, alternates, or retries.
 
-- **Irreversible or external actions** (pushes, PRs or issues, deploys, payments, emails, production data, deleting unmerged resources) require explicit owner approval under `AGENTS.md` and may be executed only through `opus@high`, `neon@high`, or `sol@xhigh`. Hosted Claude alternatives do not inherit this permission.
+- **Irreversible or external actions** (pushes, PRs or issues, deploys, payments, emails, production data, deleting unmerged resources) require explicit owner approval under `AGENTS.md` and may be executed only through `opus@high`, `neon@high`, or `sol@xhigh`. Hosted Claude alternatives do not inherit this permission. A coordinator outside these routes must hand off only the authorized action to an approved eligible agent, preserving the exact reviewed SHA and all applicable gates. If none is approved, pause for the owner.
 - **Vibe work stays bounded and immediately verifiable.** Vibe has no long autonomous runs, browser or computer use, or external actions.
 - **Grok is Cursor-only for current or social information.** Use `grok@medium` for that purpose. Grok has no coding, review, browser, or computer-use role.
 - **Data boundaries:** Apply the receiving repository's `AGENTS.md` to every route. Keep secrets out of all models and prompts. Permanent personal or customer data may go only to a local model running on the owner's machine and only if the repository permits it.
