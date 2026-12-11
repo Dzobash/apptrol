@@ -58,6 +58,19 @@ Models in the same row can replace each other. Use them to run parallel tasks ac
 
 `glm` vs. `large4`: near-equal coders (coding-agent score 48.9 vs. 48). `glm` has a security focus; `large4` costs about ¼ as much per coding task and is the default inside Vibe, where T3 runs it. When one is busy or out of limits, use the other.
 
+### Subscriptions
+
+Load is balanced per **subscription**, because each has its own usage limit. Models inside Mistral Vibe share one subscription, whoever made them.
+
+| Subscription | `providerInstanceId` | Models |
+|---|---|---|
+| Claude | `claudeAgent` | `opus`, `sonnet`, `haiku` |
+| Codex | `codex` | `sol`, `terra` |
+| Antigravity | `antigravity` | `neon`, `hydrogen`, `ag-orch-neon` |
+| Mistral Vibe | `acpRegistry_mistral_vibe` | `large4`, `glm`, `glm-flash`, `deepseek` |
+
+`grok` is not counted: it never codes or reviews.
+
 ---
 
 ## 4. Routing Table
@@ -96,8 +109,9 @@ Pick the **first** option. Use the **alternates** (in order) for extra parallel 
 
 1. **Plan first** with a premium model (`opus@high`, `neon@high`, or `sol@xhigh`). Split the work into independent tasks with **no shared files**.
    - **Approval gate (`AGENTS.md` §4):** In `normal` mode, show the plan (naming each child's model, `@effort`, and isolation) and wait for the owner's OK before spawning builders. In `full-auto` mode (only when the owner wrote `full-auto`), proceed immediately with recommended choices and stop before any `git push` or forge write.
+   - **Load check before showing the plan:** Count the children that run at the same time, per subscription (Section 3, Subscriptions), counting the coordinator's own subscription as one. No subscription may take more than its share: *children + 1, divided by the number of subscriptions available, rounded up*. If one is over, move a task to the next alternate in its row. Show the count in the plan, for example: `Claude 1+coord · Codex 2 · Antigravity 2 · Vibe 2`. Reviews that run at the same time get the same check in their own round.
    - **Coordinator placement:** Run the coordinator on a premium model, preferably from a provider that is **not** doing most of the child work and is **not** closest to exhausting its subscription limit.
-2. **Spread tasks across providers.** Each subscription has separate limits. Never stack all parallel children onto one provider; step across the alternates column.
+2. **Spread tasks across subscriptions.** Each subscription has separate limits. Step across the alternates column until the load check in step 1 passes. Give Mistral Vibe only small, immediately verifiable tasks (Section 6).
 3. **Keep premium models for the top of the pipeline:** planning, hard problems, main local review, and final check. Send everyday and bulk work to workhorse, overflow, and light models.
 4. **Isolation:**
    - Child edits files → `isolation: "worktree"`.
