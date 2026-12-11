@@ -89,8 +89,9 @@ Other observations:
 
 - The first `create` took 61 s (image pull), the second 4 s.
 - A sandbox stops by itself when idle; `sbx exec` starts it again.
-- Inside the VM `ip -br link` works (unlike in Codex's sandbox) and shows `lo`, an
-  `eth0` veth and the VM's own `docker0`; none of them exist on the host.
+- Inside the VM `ip -br link` works (unlike in Codex's sandbox). It showed the guest's
+  own interfaces: `lo`, an `eth0` veth and a `docker0` bridge. The host's sampled
+  interface names did not change.
 - With forwarding off, `SSH_AUTH_SOCK` was empty and `ssh-add -l` failed inside the VM.
 - `sbx diagnose` accepted `/dev/kvm` through the desktop session's ACL; the docs ask for
   the `kvm` group. Over SSH, without a seat session, this may fail (not tried).
@@ -106,9 +107,9 @@ Proposed, for the owner to accept or change:
    golangci-lint, and has no systemd for the checks that need it.
 
 2. **ADR 0034's network objection does not seem to apply to `sbx`.** The trial saw no
-   NetworkManager event and no new host interface in its samples. `sbx` does not need the host's Docker Engine.
-   AGENTS.md's "never Docker" stays as written for `docker` commands; `sbx` is a
-   separate tool and is not on any agent command list.
+   NetworkManager event and no new host interface in its samples. `sbx` does not need
+   the host's Docker Engine. AGENTS.md's "never Docker" stays as written for `docker`
+   commands; `sbx` is a separate tool and is not on any agent command list.
 
 3. **Direction, not yet a rule: child agents in a sandbox for `full-auto`.** A child
    agent (Codex or Claude Code) inside a microVM would not see the owner's home folder,
@@ -132,7 +133,11 @@ Proposed, for the owner to accept or change:
      host: sbx cp <vm>:<sandbox-home>/out.bundle .tmp/<run>/
            git bundle verify .tmp/<run>/out.bundle
            git fetch .tmp/<run>/out.bundle <task-branch>:sandbox/<task-branch>
-           → checks below, then make check, cross-provider review, push with the owner's OK
+           git rev-parse sandbox/<task-branch>           → <sha>, the SHA under review
+           → checks below (nothing from the bundle runs yet)
+           git worktree add .worktrees/<review> <sha>    clean checkout at exactly <sha>
+           make check in .worktrees/<review>, cross-provider review of <sha>,
+           push with the owner's OK
      ```
 
      **This conflicts with AGENTS.md today.** A clone inside the VM has no privacy hook,
@@ -142,15 +147,24 @@ Proposed, for the owner to accept or change:
      sandbox are made by the owner, or under an exception the owner gives in the chat
      for that one trial.
 
-     Fetching runs no hooks, so the host checks before it accepts anything, and before
-     it runs any code from the bundle (`make check` runs that code on the host):
+     Fetching skips the repository's `pre-commit` and `pre-push` privacy checks, so the
+     host checks before it accepts anything. `make check` runs `go test`, so **every**
+     changed Go file, test included, runs on the host; nothing from the bundle runs
+     before these checks pass:
 
-     - the bundle's base is the expected `origin/main` commit, and it carries only the
-       expected ref;
+     - the bundle's base is the expected `origin/main` commit, it carries only the
+       expected ref, and the fetched ref is the `<sha>` that is reviewed;
      - every new commit, including author, committer and message, passes the privacy
-       check, and its diff is read for unexpected files (hooks, CI, `Makefile`,
-       scripts);
-     - only then `make check` and the cross-provider review (AGENTS.md §7).
+       check;
+     - the whole diff is read as code that will execute, not only for unexpected
+       files: Go source and tests, `go.mod` and `go.sum` (new or changed
+       dependencies, checked under STD-32), `Makefile`, scripts, hooks and CI;
+     - only then `make check` in a clean worktree at `<sha>` and the cross-provider
+       review of that same `<sha>` (AGENTS.md §7).
+
+     The second trial should also try running `make check` **inside** the sandbox
+     first, with the Go template. Then the host runs code from the bundle only after a
+     sandbox run passed and the diff was read.
 
      Work that builds on unpushed local commits goes in the other way: a `git bundle`
      made on the host and copied in with `sbx cp` (history only, no hooks, config or
