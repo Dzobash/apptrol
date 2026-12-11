@@ -88,15 +88,41 @@ together.
 
 ### Spotify resets its volume when the track changes
 
-*A bug in the Spotify client ([#67](https://github.com/Dzobash/apptrol/issues/67)).*
+*Spotify's default audio output ([#67](https://github.com/Dzobash/apptrol/issues/67)).*
 
-On Linux with PipeWire, Spotify does not keep its own volume setting in sync with its audio
-stream. A change from outside (by Apptrol, or by the desktop's volume settings) is heard at
-once, but as soon as the next track starts, Spotify applies the volume stored in its own
-settings again.
+On Linux with PipeWire, Spotify's default audio output does not keep its own volume setting
+in sync with its audio stream. A change from outside (by Apptrol, or by the desktop's volume
+settings) is heard at once, but as soon as the next track starts, Spotify applies the volume
+stored in its own settings again.
 
-**Workaround:** touch Spotify's slider after a track change. Apptrol does not reset it on
-its own: a change another program makes stays until you touch that app's control.
+**Workaround:** start Spotify with `--audio-api=pulseaudio`. It then plays through
+PipeWire's PulseAudio service, and the volume Apptrol sets stays after a track change:
+
+```sh
+spotify --audio-api=pulseaudio
+```
+
+To use it every time you start Spotify from the menu, copy its launcher file to your own
+folder and add the option to the `Exec=` line:
+
+```sh
+cp /usr/share/applications/spotify.desktop ~/.local/share/applications/
+```
+
+```ini
+Exec=spotify --audio-api=pulseaudio %U
+```
+
+Your copy takes the place of the system's file and stays when Spotify is updated. If an
+Apptrol button starts Spotify, add the option to its `command` too (see
+[Launchers](config.md#launchers)).
+
+Tested with the deb package from Spotify's own repository. The Flatpak and Snap may accept
+the same option (`flatpak run com.spotify.Client --audio-api=pulseaudio`), but this is not
+tested.
+
+Without the option: touch Spotify's slider after a track change. Apptrol does not reset it
+on its own: a change another program makes stays until you touch that app's control.
 
 ### Apps go silent after PipeWire is restarted
 

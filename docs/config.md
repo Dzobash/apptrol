@@ -701,7 +701,9 @@ similar wrappers, and inside `sh -c "…"` text:
 | Root in a terminal | `sudo …`, `su …`, `doas …` | They ask for the password in a terminal, which a launcher does not have. Use `pkexec` (it asks in a dialog) or the app's desktop ID |
 
 Everything else is allowed, e.g. `rm -rf /tmp/cache`, `pkexec synaptic` or
-`["sh", "-c", "pgrep spotify || spotify"]`. The error names the group:
+`["sh", "-c", "pgrep spotify || spotify --audio-api=pulseaudio"]` (the option keeps
+Spotify's volume after a track change, see [Known issues](known-issues.md#spotify-resets-its-volume-when-the-track-changes)).
+The error names the group:
 
 ```text
 layouts.default.buttons.r4.command: blocked: deletes all your files ("rm -rf /" or "rm -rf ~"); see "Blocked commands" in docs/config.md
