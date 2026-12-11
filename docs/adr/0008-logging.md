@@ -33,11 +33,12 @@ differ: some read `journalctl`, some want a separate file or JSON for log toolin
   `github.com/charmbracelet/colorprofile`.
 
   The latest log release is v2.0.1 (2026-09-03); v2.0.0 was released on
-  2026-03-09. Tags and commits are GPG-signed and verified on GitHub. The
-  repository is not archived, and the module requires Go 1.25.8. The latest
-  colorprofile release is v0.4.3 (2026-03-09); its repository is not archived.
-  TODO-coordinator: OSV/CVE: none known at the time of writing — checked by
-  govulncheck in make check. Confirm this for both modules before removing this TODO.
+  2026-03-09. The v2.0.0 tag and the v2.0.1 release commit are GPG-signed and
+  verified on GitHub. The repository is not archived, and the module requires Go
+  1.25.8. The latest colorprofile release is v0.4.3 (2026-03-09); its repository
+  is not archived. OSV lists no advisory for `charm.land/log/v2`,
+  `github.com/charmbracelet/colorprofile` or `charm.land/lipgloss/v2` (checked
+  2026-12-11); CI's vulnerability check (govulncheck) covers the exact versions built.
 - 2026-09-30: What each log record contains (message, attribute names, component, errors)
   is decided in [ADR 0016](0016-log-records-follow-opentelemetry.md).
 - 2026-11-21: A failed rotation no longer ends file logging (LOG-07, LOG-08, #250).
