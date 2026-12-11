@@ -106,6 +106,7 @@ To use it every time you start Spotify from the menu, copy its launcher file to 
 folder and add the option to the `Exec=` line:
 
 ```sh
+mkdir -p ~/.local/share/applications
 cp /usr/share/applications/spotify.desktop ~/.local/share/applications/
 ```
 
@@ -113,9 +114,9 @@ cp /usr/share/applications/spotify.desktop ~/.local/share/applications/
 Exec=spotify --audio-api=pulseaudio %U
 ```
 
-Your copy takes the place of the system's file and stays when Spotify is updated. If an
-Apptrol button starts Spotify, add the option to its `command` too (see
-[Launchers](config.md#launchers)).
+Your copy takes the place of the system's file and stays when Spotify is updated. An
+Apptrol button with `app = "spotify"` uses your copy too. A button with its own `command`
+needs the option added there (see [Launchers](config.md#launchers)).
 
 Tested with the deb package from Spotify's own repository. The Flatpak and Snap may accept
 the same option (`flatpak run com.spotify.Client --audio-api=pulseaudio`), but this is not
