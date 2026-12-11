@@ -12,8 +12,8 @@ import (
 	"sync"
 	"syscall"
 
-	charm "github.com/charmbracelet/log"
-	"github.com/muesli/termenv"
+	charm "charm.land/log/v2"
+	"github.com/charmbracelet/colorprofile"
 )
 
 // timeFormat is RFC 3339 with milliseconds, so that events within one second
@@ -44,7 +44,9 @@ func newCharm(w io.Writer, format string, timestamps, color bool) (*charm.Logger
 		TimeFormat:      timeFormat,
 	})
 	if !color {
-		l.SetColorProfile(termenv.Ascii)
+		// NoTTY strips all ANSI escape sequences (including bold/faint);
+		// ASCII only strips colors and still emits SGR styling.
+		l.SetColorProfile(colorprofile.NoTTY)
 	}
 	return l, nil
 }
@@ -54,7 +56,10 @@ func newCharm(w io.Writer, format string, timestamps, color bool) (*charm.Logger
 func newTerminalHandler(w io.Writer, format string) (slog.Handler, error) {
 	color := false
 	if f, ok := w.(*os.File); ok {
-		color = termenv.NewOutput(f).Profile != termenv.Ascii
+		switch colorprofile.Detect(f, os.Environ()) {
+		case colorprofile.ANSI, colorprofile.ANSI256, colorprofile.TrueColor:
+			color = true
+		}
 	}
 	return newCharm(w, format, true, color)
 }
