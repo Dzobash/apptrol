@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 - Roadmap: new Phase 1.9, *Put Your Foot Down* (multiple devices and foot pedals,
   0.6.0); layouts move to 0.7.0, setup and tray to 0.8.0 (#245).
+- Known issues: start Spotify with `--audio-api=pulseaudio` so it keeps the volume
+  Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
 - Blocked-command validation for launcher `command` entries now skips wrapper options

@@ -124,7 +124,8 @@ why.
 ## Known issues
 
 - **Spotify resets its volume when the track changes** ([#67](https://github.com/Dzobash/apptrol/issues/67)).
-  Touch its slider to set it back.
+  Start Spotify with `spotify --audio-api=pulseaudio` to avoid it; see
+  [Known issues](docs/known-issues.md#spotify-resets-its-volume-when-the-track-changes).
 - **R pauses only one browser tab**, the one whose player you used last ([#68](https://github.com/Dzobash/apptrol/issues/68)).
 - **In 0.2.1, a second user's Apptrol may log one false "no permission" error** when they
   log in through *Switch user*; ignore it if `controller connected` follows
