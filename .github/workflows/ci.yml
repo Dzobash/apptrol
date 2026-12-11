@@ -141,7 +141,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.14
+          version: v2.15
       # The metadata software centers show for the packages (ADR 0013, notes).
       - name: AppStream metadata
         run: |
