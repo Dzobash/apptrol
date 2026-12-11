@@ -222,7 +222,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 
 | ID | Requirement | Level |
 |---|---|---|
-| LOG-01 | Apptrol MUST use structured logging (charmbracelet/log). | MUST |
+| LOG-01 | Apptrol MUST use structured logging (charmbracelet's log library, module `charm.land/log/v2`). | MUST |
 | LOG-02 | The log level MUST be configurable: `debug`, `info`, `warn`, `error`; the default MUST be `warn`. *(Until 0.1.x: `info`.)* | MUST |
 | LOG-03 | Two outputs MUST be available, usable separately or together: **journald** and **file**. | MUST |
 | LOG-04 | Each output MUST have its own format: journald `text` or `logfmt`; file `text`, `json` or `logfmt`. Timestamps MUST have millisecond precision. | MUST |

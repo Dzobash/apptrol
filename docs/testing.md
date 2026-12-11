@@ -642,7 +642,7 @@ read all users' logs in one timeline (as a member of the `adm` group, as the fir
 Ubuntu is):
 
 ```bash
-journalctl _SYSTEMD_USER_UNIT=apptrol.service --since "18:00" | grep -E "front|releas|taking|stays with|controller (connected|released)|still held|ERRO"
+journalctl _SYSTEMD_USER_UNIT=apptrol.service --since "18:00" | grep -E "front|releas|taking|stays with|controller (connected|released)|still held|ERROR"
 ```
 
 ### Phase 1
