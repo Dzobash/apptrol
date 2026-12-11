@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones (#227).
 
 ### Changed
+- Text logs now use full level names: `DEBUG` and `ERROR` replace `DEBU` and
+  `ERRO`. If you grep logs for `ERRO`, grep for `ERROR` instead. Filtering with
+  `journalctl -p` is unchanged.
+- Logging moved to `charm.land/log/v2` because the old module is deprecated.
 - Building from source now needs Go 1.26 or newer, because `golang.org/x/sys` 0.49.0
   requires it; Ubuntu 26.04 ships it as `golang-go`. Release packages and binaries are
   unaffected (#222).
