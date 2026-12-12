@@ -86,3 +86,20 @@ Type: Manual
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-LOG-004 — File logging protects the configuration and saved state
+
+Covers: CFG-07, CFG-11, LOG-06, LOG-07, STATE-06 · Phase 1.7
+Config: temporary files written by the tests
+Type: Automated
+
+Tests: `TestLOG06_CheckLogPath` in `cmd/apptrol/check_log_test.go` and
+`TestLOG06_ServiceRejectsLogPathCollisions` in `internal/service/log_path_test.go`.
+
+A path to the selected configuration or saved-state file, including aliases,
+is rejected before the logger can append to or rotate either file. The diagnostic
+names the conflict. A separate log path is accepted and continues receiving
+records after a rejected reload, with the previous layout still in use.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

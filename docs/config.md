@@ -96,6 +96,11 @@ Every attribute and error type is in [Log attributes](log-attributes.md).
 | `max_size` | string | `"10MB"` | Rotate when the file reaches this size (`KB`, `MB`, `GB`). |
 | `max_files` | integer | `5` | Number of rotated files to keep. |
 
+When file output is enabled, choose a path separate from your configuration file
+(including any path selected with `--config`) and `$XDG_STATE_HOME/apptrol/state.json`
+(default `~/.local/state/apptrol/state.json`). A link to either file also conflicts.
+`apptrol check` reports the conflict, and a rejected reload keeps the previous settings.
+
 **Logging to `/var/log`.** Apptrol runs as your user, and normal users cannot write to
 `/var/log`. To use it, create a directory owned by your user once:
 
