@@ -92,6 +92,56 @@ func TestCFG06_WatchFileCreatedLater(t *testing.T) {
 	}
 }
 
+// The caller reads the file and later starts Watch; an editor can save in
+// between. The new contents then sit on disk under the stamp Watch remembers
+// as already seen, so a watcher that trusts its first stamp never reads them.
+// The first tick must deliver the save once, without another one (CFG-06,
+// ADR 0025, #294).
+func TestCFG06_WatchReportsSaveBeforeStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	// "a" was read at startup; "bb" was saved before Watch began.
+	if err := os.WriteFile(path, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte("a"))
+	if c := nextChange(t, out); string(c.Data) != "bb" || c.Removed || c.Err != nil {
+		t.Errorf("got %+v, want the saved contents", c)
+	}
+	// Once: later ticks see the stamp they recorded.
+	noChange(t, out)
+}
+
+// An invalid configuration read at start and corrected before Watch begins
+// must be loaded without another save, or the service keeps waiting for a
+// valid file that is already there (CFG-07, CFG-06, ADR 0025, #294).
+func TestCFG07_WatchReportsValidSaveAfterInvalidStart(t *testing.T) {
+	const invalid = "[layouts.default]\nslider1 = \"missing\"\n"
+	if _, _, err := Parse("config.toml", []byte(invalid)); err == nil {
+		t.Fatal("the configuration meant to be invalid parses")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(minimal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte(invalid))
+	if c := nextChange(t, out); string(c.Data) != minimal {
+		t.Errorf("got %+v, want the valid configuration", c)
+	}
+	noChange(t, out)
+}
+
+// The file can also be gone before Watch begins: with the old contents
+// supplied and nothing on disk, the watcher must report the removal, so the
+// service stops treating those contents as current (CFG-06, ADR 0025, #294).
+func TestCFG06_WatchReportsRemovalBeforeStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	out := startWatch(t, path, []byte("a"))
+	if c := nextChange(t, out); !c.Removed {
+		t.Errorf("got %+v, want Removed", c)
+	}
+	noChange(t, out)
+}
+
 func TestCFG06_WatchUnreadableFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read every file")

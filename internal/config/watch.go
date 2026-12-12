@@ -46,6 +46,12 @@ func metadataStamp(fi os.FileInfo) stamp {
 // file has stayed the same for settle, so a half-written file is not read.
 // Saving without changing the contents is not reported.
 //
+// The first tick reads the file even when its stamp did not change: current was
+// read before this call, so a save made in between is on disk under the stamp
+// Watch records, and trusting that stamp alone would never read it. The new
+// contents are reported once, and only if they differ from current (CFG-06,
+// CFG-07, ADR 0025, #294).
+//
 // After a failed read it reads the file again on every tick, even if the
 // stamp stays the same, because fixing the permissions (chmod, an ACL, the
 // directory) changes none of its fields. The error is reported once; the
@@ -64,6 +70,11 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 	// read without reporting it again: fixing the permissions changes no
 	// stamp field (CFG-06, CFG-07, ADR 0025, #120).
 	unreadable := current == nil && last.exists
+	// current was read before this call, so a save made in between sits on
+	// disk under the stamp last just took. The first tick reads the file
+	// whether or not the stamp changed, and reports the new contents once if
+	// they differ (CFG-06, CFG-07, ADR 0025, #294).
+	verifyStart := true
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
@@ -74,9 +85,10 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 		}
 		now := statFile(path)
 		changed := now != last
-		if !changed && !unreadable {
+		if !changed && !unreadable && !verifyStart {
 			continue
 		}
+		verifyStart = false
 		// Wait until the editor is done. A retry of an unreadable file that
 		// did not change needs no wait.
 		if changed {
