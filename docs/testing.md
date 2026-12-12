@@ -265,7 +265,12 @@ the run). Inside, the check:
 - installs it with `apt-get install --no-install-recommends` or
   `dnf install --disablerepo='*'`, which also runs the package's maintainer script;
 - checks that the package manager owns `/usr/bin/apptrol` and the unit
-  (`dpkg -S`, `rpm -qf`), and that the package's version equals `apptrol --version`;
+  (`dpkg -S`, `rpm -qf`), that the package's version equals `apptrol --version`,
+  and that the binary's embedded `(commit <rev>, built ...)` revision is at least
+  7 hexadecimal digits and matches the start of this checkout's full commit
+  (proving a 7-hex-digit / 28-bit prefix match, since `internal/version/version.go`
+  abbreviates `Commit` to 7 characters, and rejecting missing or unusable revision
+  evidence);
 - then runs the Status checks of `status.sh`, with the unit from the package.
 
 The maintainer script runs as root, but only inside the container: root there is your
