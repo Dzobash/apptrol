@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- An enabled file log can no longer overwrite, rename or remove Apptrol's own files.
+  `log.file.path` is rejected when it is the configuration file or the saved state
+  file, also through a link or another spelling, or when rotation could rename or
+  remove either one: a file in the log's folder named like its numbered files
+  (`apptrol.log.1` to `apptrol.log.100`), a folder with such a name on the way, or a
+  link to one. `apptrol check` reports the conflict, and a rejected reload keeps the
+  previous settings (LOG-06, LOG-07, STATE-06, #298).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
   `systemd-run --user` and `--`) before checking the wrapped program, while leaning

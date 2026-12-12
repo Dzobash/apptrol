@@ -227,7 +227,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | LOG-03 | Two outputs MUST be available, usable separately or together: **journald** and **file**. | MUST |
 | LOG-04 | Each output MUST have its own format: journald `text` or `logfmt`; file `text`, `json` or `logfmt`. Timestamps MUST have millisecond precision. | MUST |
 | LOG-05 | When running under systemd, the journald output MUST mark each line with its severity so that `journalctl -p` filtering works. When started from a terminal, it MUST print coloured text to the terminal instead. | MUST |
-| LOG-06 | The file output MUST default to `$XDG_STATE_HOME/apptrol/apptrol.log`; the path MUST be configurable (e.g. to `/var/log/apptrol/` if the user has prepared that directory). | MUST |
+| LOG-06 | The file output MUST default to `$XDG_STATE_HOME/apptrol/apptrol.log`; the path MUST be configurable (e.g. to `/var/log/apptrol/` if the user has prepared that directory). If file output is enabled, configuration validation MUST reject a log path that refers to the selected configuration file or saved-state file, including path aliases. | MUST |
 | LOG-07 | The file output MUST rotate by size, keeping a configurable number of old files. | MUST |
 | LOG-08 | Log level and outputs MUST be updated on config reload without restarting. | MUST |
 | LOG-09 | Events MUST be logged at these levels: **info** — start/stop, config loaded/reloaded, controller connected/disconnected, stream matched to a control, mute/solo changes; **warn** — config entry that matches nothing, controller not found, state file unreadable; **error** — invalid config, lost connection to the audio server; **debug** — every volume change, raw MIDI message and button press without a function. | MUST |
