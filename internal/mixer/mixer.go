@@ -357,7 +357,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.defaultInputChanged(&a, e.Name)
 	case ConfigChanged:
 		m.configChanged(&a, e.Setup)
-	case PlayerSnapshot, PlayerAdded, PlayerRemoved, PlayerStatusChanged, PlayerPauseSettled:
+	case PlayerSnapshot, DesktopDisconnected, PlayerAdded, PlayerRemoved, PlayerStatusChanged, PlayerPauseSettled:
 		m.playersChanged(&a, e)
 	}
 	return a
