@@ -1282,6 +1282,10 @@ func TestSVC13_StatusLineFollowsTheController(t *testing.T) {
 	e.send(mixer.ControllerConnected{})
 	e.send(slider(1, 64)) // a later event, to know the connect was handled
 	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: 64.0 / 127})
+	// The status is set after the whole batch. An event sent only now lands
+	// in a later batch, so once it is applied, that status is set.
+	e.send(slider(1, 65))
+	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: 65.0 / 127})
 	if got := e.status.last(); got != statusLine("controller not found") {
 		t.Errorf("status after a stale connect = %q, want controller not found", got)
 	}
