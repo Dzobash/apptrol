@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unaffected (#222).
 
 ### Documentation
+- The README, the configuration reference and the example configuration now say which
+  features are in the latest release (v0.3.0) and which only in the development
+  version, so nobody looks for an unreleased setting in a released package (#300).
 - Roadmap: new Phase 1.9, *Put Your Foot Down* (multiple devices and foot pedals,
   0.6.0); layouts move to 0.7.0, setup and tray to 0.8.0 (#245).
 - Known issues: start Spotify with `--audio-api=pulseaudio` so it keeps the volume
@@ -47,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next one, and a broken file fixed in that moment left Apptrol waiting. When a save
   changes the file while Apptrol reads it, Apptrol drops that read and reads the
   file again once the save is done (CFG-06, CFG-07, ADR 0025, #294).
+- An enabled file log can no longer overwrite, rename or remove Apptrol's own files.
+  `log.file.path` is rejected when it is the configuration file or the saved state
+  file, also through a link or another spelling, or when rotation could rename or
+  remove either one: a file in the log's folder named like its numbered files
+  (`apptrol.log.1` to `apptrol.log.100`), a folder with such a name on the way, or a
+  link to one. `apptrol check` reports the conflict, and a rejected reload keeps the
+  previous settings (LOG-06, LOG-07, STATE-06, #298).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
   `systemd-run --user` and `--`) before checking the wrapped program, while leaning

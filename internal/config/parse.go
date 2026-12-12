@@ -605,8 +605,8 @@ func parseLog(raw *rawConfig, l *Log, errs *problems) {
 	l.File.MaxFiles = defaultMaxFiles
 	if n := raw.Log.File.MaxFiles; n != nil {
 		l.File.MaxFiles = *n
-		if *n < 0 || *n > 100 {
-			errs.add("log.file.max_files: %d is out of range (0–100)", *n)
+		if *n < 0 || *n > MaxLogArchives {
+			errs.add("log.file.max_files: %d is out of range (0–%d)", *n, MaxLogArchives)
 		}
 	}
 }
