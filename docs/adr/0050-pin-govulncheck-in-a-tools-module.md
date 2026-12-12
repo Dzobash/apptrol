@@ -54,16 +54,19 @@ direct).
    tidy` treats all build tags as enabled, so the tools-tagged import keeps the
    requirement.
 3. Makefile: `vulncheck` runs
-   `GOWORK=off go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...`.
-   No version suffix and no `|| true`: a non-zero scanner exit — findings or
-   errors — fails the target.
+   `GOWORK=off GOFLAGS= go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...`,
+   clearing inherited GOFLAGS so a caller's environment cannot skip the scan or
+   swap the manifest and checksum file. No version suffix and no `|| true`: a
+   non-zero scanner exit — findings or errors — fails the target.
 4. `.github/workflows/ci.yml`: the `vulncheck` job (required check
    "Vulnerability check", stable Go) runs `make vulncheck`, the same target as
    a developer's machine.
 5. `.github/dependabot.yml`: a second gomod entry with `directory: /tools`,
    weekly, so scanner updates arrive as reviewable `chore(deps)` pull requests.
-6. `.github/workflows/vulncheck-schedule.yml`: runs `make vulncheck` on `main`
-   every Tuesday 06:17 UTC and on demand.
+6. `.github/workflows/vulncheck-schedule.yml`: runs `make vulncheck` every
+   Tuesday 06:17 UTC and on demand. The weekly schedule scans the default
+   branch (`main`); a manual `workflow_dispatch` run scans the branch or tag
+   selected when starting it.
 
 `go -C tools run pkg` (no version suffix) selects the version and verifies
 checksums from the tools module's go.mod and go.sum; govulncheck's `-C ..`
@@ -84,8 +87,9 @@ boundary, so `tools/` is not part of the app's vet, test or lint runs.
   [security policy page](https://go.dev/doc/security/policy); no public advisory against
   golang.org/x/vuln found in the sources checked (GitHub security advisories,
   pkg.go.dev/vuln/list). Active maintenance by Go team members.
-- The vulnerability database (https://vuln.go.dev) is downloaded fresh on every
-  run, so a scanner version a few weeks old still sees new advisories.
+- govulncheck queries the live vulnerability database at vuln.go.dev
+  (https://vuln.go.dev) on every run, so a scanner version a few weeks old
+  still sees new advisories.
 
 ## Consequences
 
@@ -100,7 +104,8 @@ boundary, so `tools/` is not part of the app's vet, test or lint runs.
 - Dependabot security updates for `/tools` need the dependency graph, alerts
   and security updates enabled; docs/releasing.md records them as enabled.
 - The app is scanned weekly even without changes; a few-week-old scanner still
-  sees new advisories because the database is fetched on every run.
+  sees new advisories because govulncheck queries the live database at
+  vuln.go.dev on every run.
 - `tools/` adds a nested module: nothing in the app's build, vet, test or lint
   reads it, and `make check`'s format check covers its one file.
 - Exit cost is low: delete `tools/`, the Dependabot `/tools` entry and the
