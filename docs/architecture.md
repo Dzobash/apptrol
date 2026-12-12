@@ -121,8 +121,9 @@ could not read, the watcher reads it again every second until it can: fixing the
 permissions changes none of those (#120). Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
-metadata changes while the file is read, that read is dropped and the file settles and
-is read again, so a half-written file is never loaded (#294). On SIGTERM or Ctrl+C the loop saves the state (including the solo, which the next
+metadata changes while the file is read, that read is dropped, and the file is read again
+after it settles, even if the metadata is back. A write that keeps size and modification
+time, within one coarse timestamp step, is not seen this way (#294). On SIGTERM or Ctrl+C the loop saves the state (including the solo, which the next
 start restores), ends solo and turns the LEDs off before the adapters are stopped (SVC-05,
 STATE-04, SVC-07, LED-08).
 

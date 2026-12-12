@@ -206,6 +206,30 @@ func TestCFG06_WatchDropsAReadDuringASave(t *testing.T) {
 	noChange(t, out)
 }
 
+// The file can be away when a read is checked and back before the next tick
+// under the stamp the watcher took. The dropped read must stay pending, or a
+// save made before Watch began is never loaded (CFG-06, CFG-07, #294).
+func TestCFG06_WatchRereadsAFileBackUnderTheSameStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	statAfterRead = func(name string) stamp {
+		checks++
+		if checks == 1 {
+			return stamp{} // renamed away for this check, back unchanged later
+		}
+		return statFile(name)
+	}
+	t.Cleanup(func() { statAfterRead = statFile })
+	out := startWatch(t, path, []byte("a"))
+	if c := nextChange(t, out); string(c.Data) != "bb" {
+		t.Errorf("got %+v, want the saved contents", c)
+	}
+	noChange(t, out)
+}
+
 func TestCFG06_WatchUnreadableFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read every file")
