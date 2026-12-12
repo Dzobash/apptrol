@@ -51,3 +51,4 @@ Copy [`template.md`](template.md) and use the next free number.
 | [0040](0040-where-agent-rules-live.md) | Where agent rules live: one home per rule; AGENTS.md in the order of a task | Accepted |
 | [0045](0045-a-player-list-on-outputs.md) | A player list on outputs: R plays and pauses a client that plays into its own output | Accepted; supersedes 0027 point 8 and 0036's "R stays off" for outputs with `player` |
 | [0048](0048-docker-sandboxes.md) | Docker Sandboxes (sbx): what a trial showed, and where it could fit | Proposed |
+| [0049](0049-confirm-input-mute.md) | Confirm microphone mute writes and retry refusals | Accepted |

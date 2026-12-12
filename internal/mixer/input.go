@@ -80,6 +80,7 @@ func (m *Mixer) chooseDevices(a *actions, why chooseReason) {
 		if !ok || dev == m.deviceFor[id] {
 			continue
 		}
+		m.dropDeviceMuteFailure(a, dev) // a new owner makes its own request
 		if m.setup.Targets[id].FollowsDefault {
 			a.notice(slog.LevelInfo, "default input keeps its volume until the control is moved",
 				m.aboutTarget(id, logattr.KeyDeviceName, dev)...)
@@ -90,8 +91,9 @@ func (m *Mixer) chooseDevices(a *actions, why chooseReason) {
 	}
 	for _, dev := range names {
 		if contains(m.deviceFor, dev) && !contains(chosen, dev) {
+			m.dropDeviceMuteFailure(a, dev)
 			m.applyDeviceMute(a, dev, false)
-			delete(m.deviceMuteSent, dev)
+			m.forgetDeviceMute(a, dev)
 			a.add(ReleaseDevice{Device: dev, Generation: m.devices[dev].Generation})
 			a.notice(slog.LevelInfo, "input released; no control holds the device", logattr.KeyDeviceName, dev)
 		}
@@ -109,6 +111,93 @@ func (m *Mixer) chooseDevices(a *actions, why chooseReason) {
 	if why != chooseReload {
 		m.applyChange(a, before, Control{})
 	}
+}
+
+// inputMuteModes are the two buttons that can change an input's mute on reload.
+func (m *Mixer) inputMuteModes(col int) [2]Mode {
+	return [2]Mode{m.mode(LED{Button: ButtonM, Column: col}), m.mode(LED{Button: ButtonS, Column: col})}
+}
+
+type inputMuteFailure struct {
+	muted      bool
+	awaitAudio bool
+}
+
+func (m *Mixer) applyDeviceMute(a *actions, dev string, want bool) {
+	if sent, ok := m.deviceMuteSent[dev]; ok && sent == want {
+		return
+	}
+	if failed, ok := m.deviceMuteFailed[dev]; ok && failed.muted == want {
+		return // unrelated mixer events must not bypass backoff (ADR 0049)
+	}
+	m.sendDeviceMute(a, dev, want)
+}
+
+func (m *Mixer) sendDeviceMute(a *actions, dev string, want bool) {
+	m.deviceMuteSent[dev] = want
+	m.deviceMutePending[dev] = want
+	a.add(SetDeviceMute{Device: dev, Muted: want})
+}
+
+func (m *Mixer) deviceMuteResult(a *actions, e DeviceMuteResult) {
+	if pending, ok := m.deviceMutePending[e.Device]; !ok || pending != e.Muted {
+		return // a newer wish or ownership change superseded this write
+	}
+	delete(m.deviceMutePending, e.Device)
+	if e.Err == nil {
+		m.confirmDeviceMute(a, e.Device, e.Muted)
+	} else {
+		delete(m.deviceMuteSent, e.Device)
+		if _, failed := m.deviceMuteFailed[e.Device]; !failed {
+			a.notice(slog.LevelWarn, "microphone mute unconfirmed",
+				logattr.KeyDeviceName, e.Device, logattr.KeyMuted, e.Muted,
+				logattr.Error(logattr.ErrAudioApply, e.Err))
+		}
+		m.deviceMuteFailed[e.Device] = inputMuteFailure{muted: e.Muted, awaitAudio: e.AwaitAudio}
+		if e.AwaitAudio {
+			a.add(CancelDeviceMuteRetry{Device: e.Device})
+		} else {
+			a.add(ScheduleDeviceMuteRetry{Device: e.Device})
+		}
+	}
+	m.syncLEDs(a, false)
+}
+
+func (m *Mixer) retryDeviceMute(a *actions, dev string) {
+	if failed, ok := m.deviceMuteFailed[dev]; !ok || failed.awaitAudio {
+		return
+	}
+	for _, id := range m.inputTargets() {
+		if m.deviceFor[id] == dev {
+			want := m.effectiveMute(id)
+			a.notice(slog.LevelDebug, "retrying microphone mute", logattr.KeyDeviceName, dev, logattr.KeyMuted, want)
+			m.sendDeviceMute(a, dev, want)
+			return
+		}
+	}
+	m.forgetDeviceMute(a, dev)
+}
+
+func (m *Mixer) confirmDeviceMute(a *actions, dev string, muted bool) bool {
+	if _, failed := m.deviceMuteFailed[dev]; !failed {
+		return false
+	}
+	m.dropDeviceMuteFailure(a, dev)
+	a.notice(slog.LevelInfo, "microphone mute confirmed", logattr.KeyDeviceName, dev, logattr.KeyMuted, muted)
+	return true
+}
+
+func (m *Mixer) dropDeviceMuteFailure(a *actions, dev string) {
+	if _, failed := m.deviceMuteFailed[dev]; failed {
+		delete(m.deviceMuteFailed, dev)
+		a.add(CancelDeviceMuteRetry{Device: dev})
+	}
+}
+
+func (m *Mixer) forgetDeviceMute(a *actions, dev string) {
+	delete(m.deviceMuteSent, dev)
+	delete(m.deviceMutePending, dev)
+	m.dropDeviceMuteFailure(a, dev)
 }
 
 // applyInputVolume leaves an unknown position alone (PRIO-04, INPUT-09, ADR 0038).

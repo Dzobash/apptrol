@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Dzobash/apptrol/examples"
+	"github.com/Dzobash/apptrol/internal/audio/pulse"
 	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -26,6 +28,7 @@ import (
 // devices and records what it was asked to do.
 type fakeAudio struct {
 	snapshot mixer.AudioSnapshot
+	apply    func(mixer.Action) error
 
 	mu      sync.Mutex
 	applied []mixer.Action
@@ -41,6 +44,9 @@ func (f *fakeAudio) Apply(a mixer.Action) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, a)
+	if f.apply != nil {
+		return f.apply(a)
+	}
 	return nil
 }
 
@@ -858,6 +864,153 @@ func TestSVC05_SVC07_Shutdown(t *testing.T) {
 		if !strings.Contains(e.out.String(), want) {
 			t.Errorf("log lacks %q", want)
 		}
+	}
+}
+
+func holdToTalkService(t *testing.T) (s *service, events chan mixer.Event, audio *fakeAudio, logs *syncBuf) {
+	t.Helper()
+	device := mixer.Device{Name: "test-mic"}
+	setup := mixer.Setup{
+		Assignments: map[mixer.Control]string{{Kind: mixer.Slider, Column: 8}: "mic"},
+		Targets:     map[string]mixer.Target{"mic": {Kind: mixer.Input, Match: []string{device.Name}}},
+		Buttons:     map[mixer.LED]mixer.Button{{Button: mixer.ButtonM, Column: 8}: {Mode: mixer.ModeHoldToTalk}},
+	}
+	audio, logs = &fakeAudio{}, &syncBuf{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	events = make(chan mixer.Event, 8)
+	s = &service{
+		o:      Options{Audio: audio, Log: logger},
+		log:    logger,
+		logs:   map[string]*slog.Logger{},
+		m:      mixer.New(setup, mixer.State{}),
+		ctl:    &fakeController{leds: map[mixer.LED]bool{}},
+		saver:  state.NewSaver(filepath.Join(t.TempDir(), "state.json"), time.Hour, nil),
+		events: events,
+		actx:   t.Context(),
+	}
+	s.handle(mixer.AudioSnapshot{Devices: []mixer.Device{device}})
+	s.handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+	return s, events, audio, logs
+}
+
+func TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff(t *testing.T) {
+	s, events, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	offs := ctl.offCount(m8)
+	want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second}
+	var delays []time.Duration
+	var pending func()
+	s.o.DeviceMuteAfterFunc = func(delay time.Duration, fire func()) func() bool {
+		if pending != nil {
+			t.Fatal("more than one timer pending for the microphone")
+		}
+		delays = append(delays, delay)
+		pending = fire
+		return func() bool {
+			stopped := pending != nil
+			pending = nil
+			return stopped
+		}
+	}
+	var attempts int
+	var muted bool
+	audio.apply = func(a mixer.Action) error {
+		if m, ok := a.(mixer.SetDeviceMute); ok && m.Muted {
+			attempts++
+			if attempts <= len(want) {
+				return errors.New("test server refused the mute")
+			}
+			muted = true
+		}
+		return nil
+	}
+	// The server refuses M release while it remains connected (INPUT-03, ADR 0049).
+	s.handle(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	for i, delay := range want {
+		if !ctl.led(m8) || ctl.offCount(m8) != offs {
+			t.Fatal("M8 showed muted before the microphone mute was accepted")
+		}
+		if pending == nil || len(delays) != i+1 {
+			t.Fatalf("after %d failed attempts, pending timer missing or duplicated: delays %v", i+1, delays)
+		}
+		if delays[i] != delay {
+			t.Errorf("delay %d = %v, want %v", i+1, delays[i], delay)
+		}
+		s.handle(mixer.ControllerDisconnected{})
+		if attempts != i+1 {
+			t.Fatalf("unrelated event bypassed backoff: attempts %d, want %d", attempts, i+1)
+		}
+		fire := pending
+		pending = nil
+		fire()
+		select {
+		case ev := <-events:
+			s.handle(ev)
+		default:
+			t.Fatal("retry timer did not send an event")
+		}
+	}
+	if !muted || pending != nil || attempts != len(want)+1 || ctl.led(m8) {
+		t.Errorf("after retries: muted=%v, attempts=%d, timer pending=%v, M8 lit=%v", muted, attempts, pending != nil, ctl.led(m8))
+	}
+}
+
+func TestSVC04_ReconnectReappliesAnUnconfirmedMicMute(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool {
+		t.Fatal("a disconnected server should recover through its snapshot")
+		return nil
+	}
+	audio.apply = func(mixer.Action) error { return pulse.ErrNotConnected }
+	s.handle(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if !ctl.led(m8) {
+		t.Error("M8 showed muted while the server was disconnected")
+	}
+	// Reconnect reasserts the wish even when the microphone still has the same owner (SVC-04, ADR 0049).
+	var muted bool
+	audio.apply = func(a mixer.Action) error {
+		if m, ok := a.(mixer.SetDeviceMute); ok && m.Device == "test-mic" {
+			muted = m.Muted
+		}
+		return nil
+	}
+	s.handle(mixer.AudioSnapshot{Devices: []mixer.Device{{Name: "test-mic"}}})
+	if !muted || ctl.led(m8) {
+		t.Errorf("after reconnect: muted=%v, M8 lit=%v", muted, ctl.led(m8))
+	}
+}
+
+func TestSVC07_ShutdownRetriesARefusedFinalMicMute(t *testing.T) {
+	for _, recover := range []bool{false, true} {
+		t.Run(fmt.Sprint("recovers=", recover), func(t *testing.T) {
+			s, _, audio, logs := holdToTalkService(t)
+			var attempts int
+			audio.apply = func(a mixer.Action) error {
+				if m, ok := a.(mixer.SetDeviceMute); ok && m.Muted {
+					attempts++
+					if attempts == 1 || !recover {
+						return errors.New("test server refused the mute")
+					}
+				}
+				return nil
+			}
+			// Shutdown tries once more while the adapter still runs (SVC-07, ADR 0049).
+			s.shutdown()
+			if attempts != 2 {
+				t.Errorf("final microphone mute attempts = %d, want 2", attempts)
+			}
+			output := logs.String()
+			warning := `level=ERROR msg="final microphone mute failed; the microphone may still be live"`
+			if strings.Contains(output, warning) == recover || (!recover && !strings.Contains(output, "apptrol.device.name=test-mic")) {
+				t.Errorf("unexpected shutdown log:\n%s", output)
+			}
+			if !recover && strings.Contains(output, "stays muted while Apptrol is stopped") {
+				t.Error("shutdown claimed the microphone stays muted after both attempts failed")
+			}
+		})
 	}
 }
 

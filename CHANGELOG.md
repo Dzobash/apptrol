@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- Microphone mute changes refused by the audio server are retried. The owning input's
+  M LED stays lit until the mute state is confirmed, and shutdown warns if its final
+  mute still fails after one retry (INPUT-03, LED-04, SVC-07, ADR 0049).
 - A button press made just before another user's session came to the front could
   still be acted on after Apptrol let go of the controller. Its release is never read
   then, so a hold-to-talk microphone could stay live, and a launcher could start an app.

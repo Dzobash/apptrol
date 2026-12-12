@@ -1,0 +1,59 @@
+# 0049. Confirm microphone mute writes and retry refusals
+
+- **Status:** Accepted
+- **Date:** 2026-12-12
+
+Owner decision. Requirements: INPUT-03, LED-04, MUTE-07, SVC-04, SVC-07.
+
+## Context
+
+The audio server can refuse a microphone mute write while keeping the connection open.
+There may be no device notification or reconnect snapshot to correct the M LED or
+apply the mute again. This matters when M is released in `hold_to_talk` and when
+Apptrol stops.
+
+## Decision
+
+The service reports each input mute write's result to the mixer in action order after
+the current action batch. A result for a superseded request is ignored. The owning
+input's M LED stays lit during a pending mute and while a write is unconfirmed,
+indicating that the microphone may be live. An accepted write or an outside change
+that confirms the current setting clears the indication.
+
+The service keeps at most one retry timer per microphone. It waits 500 ms after the
+first refusal, then doubles the interval up to 8 seconds and continues at that rate
+while refusals continue. A fresh request for a changed mute can be sent immediately.
+When the timer fires, the mixer derives the mute from current ownership and button
+state. Losing the device or changing its owner or mute mode cancels its old retry.
+A missing device or server connection also leaves a write unconfirmed. The existing
+removal or reconnect snapshot handles recovery in those cases (SVC-04).
+
+A refused write clears its expected PulseAudio echo so that a later outside change
+can still be recognised (MUTE-07). The new-device guard retains its existing rules.
+On shutdown the service reasserts the mute of each owned hold-to-talk microphone.
+If a final input mute write fails, it retries once immediately before closing audio.
+
+| Level | Message | Attributes |
+|---|---|---|
+| Warn | `microphone mute unconfirmed` | Device name, requested mute, error |
+| Debug | `retrying microphone mute` | Device name, requested mute |
+| Info | `microphone mute confirmed` | Device name, confirmed mute |
+| Debug | `retrying final microphone mute` | Device name, requested mute, error |
+| Error | `final microphone mute failed; the microphone may still be live` | Device name, requested mute, error |
+| Info | `final microphone mute applied` | Device name |
+
+### Alternatives considered
+
+- Reading the actual mute back in the adapter and reporting `DeviceMuteChanged` would
+  add a round trip on the failure path. The mixer would also need to tell a rejected
+  write apart from a real outside change, which can change the control's saved mute.
+- Treating a refused write as a lost connection would reconnect and reapply unrelated
+  app and device settings. Reconnecting may leave the original refusal in place and
+  repeat that work on every attempt.
+
+## Consequences
+
+The mixer retains mute policy and the service owns retry timing. A microphone can
+remain in its prior state while the server refuses every write, so the LED indicates
+uncertainty and a failed final shutdown retry is reported explicitly. Output and
+stream mute acknowledgements can be evaluated separately.

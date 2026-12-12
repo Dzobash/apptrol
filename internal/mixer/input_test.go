@@ -1,6 +1,7 @@
 package mixer
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -138,7 +139,6 @@ func TestINPUT03_HoldToTalkStaysMutedWhenStopping(t *testing.T) {
 	if !w.micMuted() {
 		t.Error("the mic is live after Apptrol stopped")
 	}
-	w.wantNotice(slog.LevelInfo, "stays muted while Apptrol is stopped")
 }
 
 // talkOverWorld: Spotify at 100 %, the browser at 10/127 (below 25 %), the
@@ -343,4 +343,105 @@ func TestLED04_InputColumnLEDs(t *testing.T) {
 	w.wantLEDs(8, true, false, true)
 	w = startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
 	w.wantLEDs(8, true, false, true) // S and R stay lit in any mode
+}
+
+func (w *world) refuseDeviceMute(ev Event) DeviceMuteResult {
+	w.t.Helper()
+	w.last = nil
+	result := DeviceMuteResult{Device: goxlr.Name, Muted: true, Err: errors.New("test server refused the mute")}
+	found := false
+	for _, a := range w.m.Handle(ev) {
+		if a == (SetDeviceMute{Device: result.Device, Muted: result.Muted}) {
+			found = true
+			continue
+		}
+		w.apply([]Action{a})
+	}
+	if !found {
+		w.t.Fatal("no microphone mute to refuse")
+	}
+	w.do(result)
+	return result
+}
+
+func TestLED04_UnconfirmedMuteShowsTheMicrophoneMayBeLive(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
+	w.press(ButtonM, 8)
+	w.refuseDeviceMute(ButtonReleased{Button: ButtonM, Column: 8})
+	// Each failed attempt leaves M8 lit. Only a confirmation clears it (LED-04, ADR 0049).
+	w.wantLEDs(8, true, true, true)
+	retry := DeviceMuteRetry{Device: goxlr.Name}
+	w.refuseDeviceMute(retry)
+	w.wantLEDs(8, true, true, true)
+	w.do(retry)
+	w.wantMic(true)
+	var warned, recovered int
+	for _, n := range w.notices {
+		switch n.Msg {
+		case "microphone mute unconfirmed":
+			if n.Level == slog.LevelWarn {
+				warned++
+			}
+		case "microphone mute confirmed":
+			if n.Level == slog.LevelInfo {
+				recovered++
+			}
+		}
+	}
+	if warned != 1 || recovered != 1 {
+		t.Errorf("outage notices = %d WARN, %d INFO, want one of each", warned, recovered)
+	}
+}
+
+func TestINPUT03_StaleMuteResultDoesNotScheduleAWrite(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
+	w.press(ButtonM, 8)
+	stale := w.refuseDeviceMute(ButtonReleased{Button: ButtonM, Column: 8})
+	// A new press changes the wish before any old retry can run (INPUT-03, ADR 0049).
+	w.press(ButtonM, 8)
+	w.do(stale)
+	if len(w.last) != 0 {
+		t.Errorf("stale result produced %v", w.last)
+	}
+	w.do(DeviceMuteRetry{Device: goxlr.Name})
+	for _, a := range w.last {
+		if _, ok := a.(SetDeviceMute); ok {
+			t.Errorf("stale retry wrote %v", a)
+		}
+	}
+	w.wantMic(false)
+}
+
+func TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges(t *testing.T) {
+	for _, change := range []string{"released", "removed", "mode", "snapshot"} {
+		t.Run(change, func(t *testing.T) {
+			setup := testSetup()
+			setup.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
+			w := newWorld(t, setup, State{})
+			w.do(ControllerConnected{}, AudioSnapshot{Devices: []Device{goxlr}})
+			w.press(ButtonM, 8)
+			w.refuseDeviceMute(ButtonReleased{Button: ButtonM, Column: 8})
+			if !w.led(ButtonM, 8) {
+				t.Error("failed mute should leave M8 lit before ownership changes")
+			}
+			// A stale retry must follow current ownership and mode (INPUT-09, ADR 0049).
+			switch change {
+			case "released":
+				delete(setup.Assignments, Control{Kind: Slider, Column: 8})
+				w.do(ConfigChanged{Setup: setup})
+			case "removed":
+				w.do(DeviceRemoved{Name: goxlr.Name})
+			case "mode":
+				w.do(ConfigChanged{Setup: testSetup()})
+			case "snapshot":
+				w.do(AudioSnapshot{})
+			}
+			w.do(DeviceMuteRetry{Device: goxlr.Name})
+			for _, a := range w.last {
+				if _, ok := a.(SetDeviceMute); ok {
+					t.Errorf("retry after %s wrote %v", change, a)
+				}
+			}
+		})
+	}
 }

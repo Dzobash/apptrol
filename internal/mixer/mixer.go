@@ -2,7 +2,9 @@ package mixer
 
 import (
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -56,6 +58,9 @@ type Mixer struct {
 	front          SeatChanged            // whose session is in front at the seat (SVC-08, ADR 0029)
 	released       bool                   // the controller was let go for another user (SVC-09)
 	keptAtLogin    bool                   // the login screen is in front with "keep": nothing changes (SVC-10)
+
+	deviceMutePending map[string]bool // writes awaiting the service's result in this batch (ADR 0049)
+	deviceMuteFailed  map[string]inputMuteFailure
 	// inputClosed is set when the controller is let go and cleared by the
 	// plain ControllerConnected of a session opened after the take-back
 	// (epoch): presses in between are an older session's, and their releases
@@ -98,6 +103,9 @@ func New(setup Setup, saved State) *Mixer {
 		leds:             map[LED]bool{},
 		screen:           ScreenUnknown,                    // until the session adapter knows: fail closed (LAUNCH-13, ADR 0024)
 		front:            SeatChanged{Front: FrontUnknown}, // until it knows: hold the controller as before (SVC-12)
+
+		deviceMutePending: map[string]bool{},
+		deviceMuteFailed:  map[string]inputMuteFailure{},
 	}
 	m.setSetup(setup)
 	m.restore(saved)
@@ -282,8 +290,11 @@ func (m *Mixer) Shutdown() []Action {
 	m.endHeld(&a, "stopping", func(LED) bool { return true })
 	m.stopping = true
 	for _, b := range m.holdToTalkButtons() {
-		a.notice(slog.LevelInfo, "hold-to-talk input stays muted while Apptrol is stopped",
-			m.about(Control{Slider, b.Column}, logattr.KeyButton, b.String())...)
+		id := m.setup.Assignments[Control{Slider, b.Column}]
+		if dev := m.deviceFor[id]; dev != "" {
+			// Confirm the final mute even if it matches the last request (ADR 0049).
+			m.sendDeviceMute(&a, dev, true)
+		}
 	}
 	if undo {
 		m.applyChange(&a, before, Control{})
@@ -360,9 +371,13 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.streamCorkChanged(&a, e)
 	case DeviceMuteChanged:
 		m.deviceMuteChanged(&a, e)
+	case DeviceMuteResult:
+		m.deviceMuteResult(&a, e)
+	case DeviceMuteRetry:
+		m.retryDeviceMute(&a, e.Device)
 	case DeviceRemoved:
 		delete(m.devices, e.Name)
-		delete(m.deviceMuteSent, e.Name)
+		m.forgetDeviceMute(&a, e.Name)
 		m.chooseDevices(&a, chooseChange)
 	case OutputAdded:
 		m.outputAdded(&a, e.Device)
@@ -643,9 +658,12 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 			a.notice(slog.LevelInfo, "changed outside Apptrol, but hold-to-talk decides",
 				m.aboutTarget(id, logattr.KeyDeviceName, e.Name, logattr.KeyMuted, e.Muted)...)
 			m.applyDeviceMute(a, e.Name, m.effectiveMute(id))
-			return
+		} else {
+			m.followMute(a, id, e.Muted, logattr.KeyDeviceName, e.Name)
 		}
-		m.followMute(a, id, e.Muted, logattr.KeyDeviceName, e.Name)
+		if m.effectiveMute(id) == e.Muted && m.confirmDeviceMute(a, e.Name, e.Muted) {
+			m.syncLEDs(a, false)
+		}
 		return
 	}
 }
@@ -733,14 +751,6 @@ func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
 	}
 	s.muteSent, s.muteKnown = want, true
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
-}
-
-func (m *Mixer) applyDeviceMute(a *actions, dev string, want bool) {
-	if sent, ok := m.deviceMuteSent[dev]; ok && sent == want {
-		return
-	}
-	m.deviceMuteSent[dev] = want
-	a.add(SetDeviceMute{Device: dev, Muted: want})
 }
 
 // ---- microphone buttons and held states (INPUT-*, ADR 0020) -----------------
@@ -977,8 +987,11 @@ func (m *Mixer) ledStates() []SetLED {
 				mu = m.muted[Control{Slider, col}] // LED-02
 				r = m.rLit(col, id)                // LED-03, MEDIA-09
 			case Input:
-				s, r = true, true                                      // LED-04: input columns are lit…
+				s, r = true, true
 				mu = !m.effectiveMute(id) && m.blockedInputs[id] == "" // INPUT-09, ADR 0038
+				dev := m.deviceFor[id]
+				_, unconfirmed := m.deviceMuteFailed[dev]
+				mu = mu || unconfirmed || m.deviceMutePending[dev] // may still be live (ADR 0049)
 			case Output:
 				// M as on an app column; S stays off, as outputs have no solo.
 				// A control whose device an earlier control owns shows no
@@ -1095,6 +1108,11 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	for _, d := range e.Devices {
 		m.devices[d.Name] = d
 	}
+	for _, dev := range slices.Sorted(maps.Keys(m.deviceMuteFailed)) {
+		if _, present := m.devices[dev]; !present {
+			m.forgetDeviceMute(a, dev)
+		}
+	}
 	m.outputsSnapshot(a, e.Outputs, e.DefaultOutput)
 	m.defaultInput = e.DefaultInput
 	// Keep previous bindings until selection so a resync can end held states
@@ -1102,8 +1120,18 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	from := len(*a)
 	m.chooseDevices(a, chooseConnect)
 	for _, id := range m.inputTargets() {
-		if dev := m.deviceFor[id]; dev != "" && held[id] == dev && !m.setup.Targets[id].FollowsDefault {
+		dev := m.deviceFor[id]
+		if dev == "" || held[id] != dev {
+			continue
+		}
+		if !m.setup.Targets[id].FollowsDefault {
 			m.applyInputVolume(a, id, dev)
+		}
+		if _, failed := m.deviceMuteFailed[dev]; failed {
+			// A fresh connection can confirm a mute even during backoff (SVC-04).
+			if _, pending := m.deviceMutePending[dev]; !pending {
+				m.sendDeviceMute(a, dev, m.effectiveMute(id))
+			}
 		}
 	}
 	for _, dev := range sortedDeviceNames(m.devices) {
@@ -1169,11 +1197,21 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	for b := range m.held {
 		oldModes[b] = m.mode(b)
 	}
+	var oldMuteModes [NumColumns + 1][2]Mode
+	for col := 1; col <= NumColumns; col++ {
+		oldMuteModes[col] = m.inputMuteModes(col)
+	}
 	oldMax := map[string]float64{}
 	for id := range m.setup.Targets {
 		oldMax[id] = m.maxVolume(id)
 	}
 	m.setSetup(s)
+	for col := 1; col <= NumColumns; col++ {
+		c := Control{Slider, col}
+		if dev := m.deviceFor[old[c]]; dev != "" && (old[c] != m.setup.Assignments[c] || oldMuteModes[col] != m.inputMuteModes(col)) {
+			m.dropDeviceMuteFailure(a, dev)
+		}
+	}
 	// A held state ends when its button's mode or its column's input changes (INPUT-07).
 	m.endHeld(a, "config_changed", func(b LED) bool {
 		c := Control{Slider, b.Column}

@@ -113,6 +113,9 @@ type Options struct {
 	SaveDelay     time.Duration
 	LEDResync     time.Duration // zero: audioLEDResync
 	PauseDelay    time.Duration // zero: playerPauseDelay
+	// DeviceMuteAfterFunc schedules a mute retry and returns a function that
+	// stops it. Nil uses time.AfterFunc (INPUT-03, ADR 0049).
+	DeviceMuteAfterFunc func(time.Duration, func()) func() bool
 }
 
 // statusFlushWait is how long shutdown waits for the Status line's last text
@@ -135,6 +138,17 @@ const audioLEDResync = 2 * time.Second
 // (MEDIA-09, ADR 0033).
 const playerPauseDelay = 500 * time.Millisecond
 
+const (
+	deviceMuteRetryInitial = 500 * time.Millisecond
+	deviceMuteRetryMax     = 8 * time.Second
+)
+
+type deviceMuteTimer struct {
+	seq   uint64
+	delay time.Duration
+	stop  func() bool
+}
+
 type service struct {
 	o    Options
 	log  *slog.Logger // apptrol.component=service; see logFor for the others
@@ -149,6 +163,10 @@ type service struct {
 	// back to the loop; actx ends with the adapters (MEDIA-09).
 	events chan<- mixer.Event
 	actx   context.Context
+	// Only the loop changes retry state. Callbacks post their sequence so a
+	// stopped timer's queued event cannot fire a newer timer (ADR 0049).
+	deviceMuteTimers map[string]deviceMuteTimer
+	deviceMuteSeq    uint64
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
@@ -548,16 +566,73 @@ func (s *service) updateStatus() {
 	s.o.Status.SetStatus(text)
 }
 
-// handle passes one event to the mixer and carries out its actions.
+// handle passes one event to the mixer and carries out its actions. Write
+// results follow the full action batch, in order, before the next loop event.
 func (s *service) handle(ev mixer.Event) {
-	for _, a := range s.m.Handle(ev) {
-		s.do(a)
+	if e, ok := ev.(mixer.DeviceMuteRetry); ok {
+		timer := s.deviceMuteTimers[e.Device]
+		if timer.stop == nil || timer.seq != e.Seq {
+			return
+		}
+		timer.stop = nil
+		s.deviceMuteTimers[e.Device] = timer
 	}
+	queue := []mixer.Event{ev}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, a := range s.m.Handle(next) {
+			if mute, ok := a.(mixer.SetDeviceMute); ok {
+				err := s.o.Audio.Apply(mute)
+				await := pulse.IsGone(err) || errors.Is(err, pulse.ErrNotConnected)
+				queue = append(queue, mixer.DeviceMuteResult{Device: mute.Device, Muted: mute.Muted, Err: err, AwaitAudio: await})
+			} else {
+				s.do(a)
+			}
+		}
+	}
+}
+
+func (s *service) scheduleDeviceMuteRetry(dev string) {
+	timer := s.deviceMuteTimers[dev]
+	if timer.stop != nil {
+		return
+	}
+	s.deviceMuteSeq++
+	timer.seq = s.deviceMuteSeq
+	timer.delay = min(deviceMuteRetryMax, max(deviceMuteRetryInitial, 2*timer.delay))
+	event := mixer.DeviceMuteRetry{Device: dev, Seq: timer.seq}
+	fire := func() {
+		select {
+		case s.events <- event:
+		case <-s.actx.Done():
+		}
+	}
+	if s.o.DeviceMuteAfterFunc != nil {
+		timer.stop = s.o.DeviceMuteAfterFunc(timer.delay, fire)
+	} else {
+		timer.stop = time.AfterFunc(timer.delay, fire).Stop
+	}
+	if s.deviceMuteTimers == nil {
+		s.deviceMuteTimers = map[string]deviceMuteTimer{}
+	}
+	s.deviceMuteTimers[dev] = timer
+}
+
+func (s *service) cancelDeviceMuteRetry(dev string) {
+	if stop := s.deviceMuteTimers[dev].stop; stop != nil {
+		stop()
+	}
+	delete(s.deviceMuteTimers, dev)
 }
 
 func (s *service) do(a mixer.Action) {
 	switch a := a.(type) {
-	case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.SetDeviceVolume, mixer.SetDeviceMute,
+	case mixer.ScheduleDeviceMuteRetry:
+		s.scheduleDeviceMuteRetry(a.Device)
+	case mixer.CancelDeviceMuteRetry:
+		s.cancelDeviceMuteRetry(a.Device)
+	case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.SetDeviceVolume,
 		mixer.SetOutputVolume, mixer.SetOutputMute, mixer.ReleaseOutput, mixer.KeepOutput, // output volume, mute and ownership (OUT-01, OUT-05, OUT-06, CTRL-06, ADR 0027)
 		mixer.ForgetOutputVolume, mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume: // default ownership (INPUT-09, OUT-03, ADR 0038)
 		err := s.o.Audio.Apply(a)
@@ -573,6 +648,9 @@ func (s *service) do(a mixer.Action) {
 				logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
 		}
 	case mixer.SetLED:
+		if s.released {
+			return // retry results can change LEDs after the controller was let go
+		}
 		if err := s.ctl.SetLED(a.LED, a.On); err != nil && !errors.Is(err, rawmidi.ErrNotConnected) {
 			s.logFor(logattr.Controller).Debug("could not set an LED",
 				logattr.KeyLED, a.LED.String(), logattr.Error(logattr.ErrLEDFailed, err))
@@ -662,10 +740,17 @@ func (s *service) logButtons(cfg *config.Config) {
 // while Apptrol is not running (SVC-07) and turns every LED off (LED-08).
 func (s *service) shutdown() {
 	s.log.Info("Apptrol stopping")
+	for dev := range s.deviceMuteTimers {
+		s.cancelDeviceMuteRetry(dev)
+	}
 	// Save before ending solo: the next start restores it (STATE-04).
 	s.saver.Request(s.m.Snapshot())
 	for _, a := range s.m.Shutdown() {
-		if _, ok := a.(mixer.StateChanged); !ok {
+		switch a := a.(type) {
+		case mixer.SetDeviceMute:
+			s.applyFinalDeviceMute(a)
+		case mixer.StateChanged:
+		default:
 			s.do(a)
 		}
 	}
@@ -674,6 +759,22 @@ func (s *service) shutdown() {
 			logattr.KeyFilePath, s.o.StatePath, logattr.Error(logattr.ErrStateNotSaved, err))
 	}
 	s.ledsOff()
+}
+
+func (s *service) applyFinalDeviceMute(a mixer.SetDeviceMute) {
+	log := s.logFor(logattr.Audio)
+	if err := s.o.Audio.Apply(a); err != nil {
+		log.Debug("retrying final microphone mute", logattr.KeyDeviceName, a.Device, logattr.KeyMuted, a.Muted,
+			logattr.Error(logattr.ErrAudioApply, err))
+		if err := s.o.Audio.Apply(a); err != nil {
+			log.Error("final microphone mute failed; the microphone may still be live", logattr.KeyDeviceName, a.Device,
+				logattr.KeyMuted, a.Muted, logattr.Error(logattr.ErrAudioApply, err))
+			return
+		}
+	}
+	if a.Muted {
+		log.Info("final microphone mute applied", logattr.KeyDeviceName, a.Device)
+	}
 }
 
 // ledsOff turns every LED off, so none shows a state that no longer applies:

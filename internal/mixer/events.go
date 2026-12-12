@@ -155,6 +155,20 @@ type DeviceMuteChanged struct {
 	Muted bool
 }
 
+// DeviceMuteResult reports the outcome of a SetDeviceMute write (ADR 0049).
+type DeviceMuteResult struct {
+	Device     string
+	Muted      bool
+	Err        error
+	AwaitAudio bool // recovery comes from device removal or a reconnect snapshot
+}
+
+// DeviceMuteRetry asks the mixer to reconsider an unconfirmed mute (ADR 0049).
+type DeviceMuteRetry struct {
+	Device string
+	Seq    uint64 // identifies the service's timer
+}
+
 // PlayerSnapshot carries every media player on the session bus, sent on
 // (re)connect to the bus. It replaces every player the mixer knew (DESK-02).
 type PlayerSnapshot struct{ Players []Player }
@@ -205,6 +219,8 @@ func (DefaultInputChanged) isEvent()    {}
 func (StreamMuteChanged) isEvent()      {}
 func (StreamCorkChanged) isEvent()      {}
 func (DeviceMuteChanged) isEvent()      {}
+func (DeviceMuteResult) isEvent()       {}
+func (DeviceMuteRetry) isEvent()        {}
 func (ConfigChanged) isEvent()          {}
 func (PlayerSnapshot) isEvent()         {}
 func (PlayerAdded) isEvent()            {}
@@ -319,6 +335,12 @@ type SetDeviceMute struct {
 	Muted  bool
 }
 
+// ScheduleDeviceMuteRetry asks the service to back off before another attempt.
+type ScheduleDeviceMuteRetry struct{ Device string }
+
+// CancelDeviceMuteRetry ends the service's retry timer and resets its backoff.
+type CancelDeviceMuteRetry struct{ Device string }
+
 // ReleaseDevice stops defending a microphone no control owns (INPUT-09, ADR 0038).
 type ReleaseDevice struct {
 	Device     string
@@ -381,3 +403,6 @@ func (LaunchApp) isAction()          {}
 func (HoldPauseLED) isAction()       {}
 func (ReleaseController) isAction()  {}
 func (TakeController) isAction()     {}
+
+func (ScheduleDeviceMuteRetry) isAction() {}
+func (CancelDeviceMuteRetry) isAction()   {}

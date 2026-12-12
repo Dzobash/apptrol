@@ -197,6 +197,26 @@ func TestINPUT09_FailedWritesPreserveAReportedRestore(t *testing.T) {
 	}
 }
 
+func TestMUTE07_ARefusedInputMuteDoesNotHideAnOutsideChange(t *testing.T) {
+	r := newInputRig()
+	r.report(t)
+	r.b.devGuard[r.d.Name].until = time.Time{}
+	refused := errors.New("test server refused the mute")
+	r.b.sourceMuteWrite = func(string, bool) error { return refused }
+	// An outside mute matching the refused write is genuine (MUTE-07, ADR 0049).
+	if err := r.b.Apply(mixer.SetDeviceMute{Device: r.d.Name, Muted: true}); !errors.Is(err, refused) {
+		t.Fatalf("Apply = %v, want refusal", err)
+	}
+	if _, ok := r.b.devMuteWant[r.d.Name]; ok {
+		t.Error("refused input mute left an expected echo")
+	}
+	r.d.Muted = true
+	want := []mixer.Event{mixer.DeviceMuteChanged{Name: r.d.Name, Muted: true}}
+	if got := r.report(t); !slices.Equal(got, want) {
+		t.Errorf("outside mute after refusal: got %v, want %v", got, want)
+	}
+}
+
 func TestINPUT09_GuardWaitsForNewestIdentityAndSettlesMuteDebt(t *testing.T) {
 	r := newInputRig()
 	first := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
