@@ -78,7 +78,9 @@ The service is **not** enabled automatically; each user runs
    software centers such as KDE Discover show it.
    Mark the phase as released in the
    [roadmap](roadmap.md), and redraw the controls picture if features changed
-   (`docs/assets/photos/make-controls.py`). Open a pull request
+   (`docs/assets/photos/make-controls.py`). Reconcile the README, configuration guide
+   and example claims with the changelog and roadmap: label what this release ships
+   and what remains unreleased or planned. Open a pull request
    `chore: release v0.1.0`: `main` accepts changes only through pull requests.
 3. The release must contain the code of the candidate that passed: only docs may differ,
    the `<release>` entry in the AppStream file (it describes the version, it changes

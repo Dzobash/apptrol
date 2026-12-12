@@ -265,7 +265,12 @@ the run). Inside, the check:
 - installs it with `apt-get install --no-install-recommends` or
   `dnf install --disablerepo='*'`, which also runs the package's maintainer script;
 - checks that the package manager owns `/usr/bin/apptrol` and the unit
-  (`dpkg -S`, `rpm -qf`), and that the package's version equals `apptrol --version`;
+  (`dpkg -S`, `rpm -qf`), that the package's version equals `apptrol --version`,
+  and that the binary's embedded `(commit <rev>, built ...)` revision is at least
+  7 hexadecimal digits and matches the start of this checkout's full commit
+  (proving a 7-hex-digit / 28-bit prefix match, since `internal/version/version.go`
+  abbreviates `Commit` to 7 characters, and rejecting missing or unusable revision
+  evidence);
 - then runs the Status checks of `status.sh`, with the unit from the package.
 
 The maintainer script runs as root, but only inside the container: root there is your
@@ -360,7 +365,10 @@ the package format.
 
 Status-line tests in `internal/service/status_solo_test.go` use fake adapters to
 exercise solo on, off and moved, stream cork/uncork and removal/addition, MPRIS
-play/pause and removal, and controller disconnect/release (SVC-13). Playing means
+play/pause and removal, the session bus disconnecting (players are forgotten until
+the reconnect's snapshot, #297), and controller disconnect/release (SVC-13). The
+adapter side of a bus outage is `TestDESK02_BusDisconnectClearsStalePlaybackIndicators`,
+which drives `Bus.Run` through fake connect and session hooks. Playing means
 any matched uncorked stream or any matched player reporting `Playing`; unrelated
 apps do not count, and changes that leave the text unchanged send no Status line.
 Saved solo is covered with the same read-only mixer state. Run
@@ -610,6 +618,9 @@ file system fail on demand. [TC-LOG-001 and TC-LOG-002](testing/cases/log.md) li
 tests; [TC-LOG-003](testing/cases/log.md#tc-log-003--a-deleted-log-file-comes-back-without-a-restart)
 deletes the log file on an installed candidate, with the `log-file` fixture, and checks
 that it comes back without a restart or reload.
+[TC-LOG-004](testing/cases/log.md#tc-log-004--file-logging-protects-the-configuration-and-saved-state)
+lists the tests that reject a log path leading to the configuration or saved-state file,
+or a configuration file at one of the log's archive names (#298).
 
 ## Manual hardware checklist
 

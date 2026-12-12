@@ -152,3 +152,54 @@ func TestSVC13_StatusRestoresSoloWithPlayback(t *testing.T) {
 		})
 	}
 }
+
+// Losing the session bus clears stale player indicators on R, transport ▶ and
+// the solo Status line, while keeping solo active if an uncorked audio stream
+// is still playing and keeping audio controls working (DESK-02, MEDIA-09,
+// SVC-13, ADR 0033).
+func TestSVC13_DESK02_StatusSoloClearsStalePlayerOnBusDisconnect(t *testing.T) {
+	e := newEnv(t, testConfig)
+	// Spotify has an uncorked stream; Browser has none.
+	e.audio.snapshot.Streams = []mixer.Stream{spotify}
+	e.desktop = &fakeDesktop{in: make(chan mixer.Event, 8)}
+	e.status = &fakeStatus{}
+	e.start()
+	e.waitStatus(statusLine("controller connected · 3 controls assigned"))
+
+	r1 := mixer.LED{Button: mixer.ButtonR, Column: 1}
+	r2 := mixer.LED{Button: mixer.ButtonR, Column: 2}
+	play := mixer.LED{Transport: mixer.Play}
+
+	spotifyP := mixer.Player{BusName: "org.mpris.MediaPlayer2.spotify", Identity: "Spotify", Status: mixer.StatusPlaying}
+	browserP := mixer.Player{BusName: "org.mpris.MediaPlayer2.firefox", Identity: "Firefox", Status: mixer.StatusPlaying}
+	e.desktop.in <- mixer.PlayerSnapshot{Players: []mixer.Player{spotifyP, browserP}}
+	e.eventually("R and ▶ lit before disconnect", func() bool {
+		return e.ctl.led(r1) && e.ctl.led(r2) && e.ctl.led(play)
+	})
+
+	// Solo Browser (no uncorked stream): active solely because of browserP.
+	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 2})
+	e.waitStatus(statusLine("controller connected · solo on slider 2 (Browser)"))
+
+	// Session bus disconnects: R and ▶ turn off, Browser solo becomes not playing.
+	e.desktop.in <- mixer.DesktopDisconnected{}
+	e.waitStatus(statusLine("controller connected · solo on slider 2 (Browser not playing)"))
+	e.eventually("R and ▶ dark during outage", func() bool {
+		return !e.ctl.led(r1) && !e.ctl.led(r2) && !e.ctl.led(play)
+	})
+
+	// Audio controls keep working during the outage, and soloing Spotify (which
+	// has a still-playing uncorked stream) still reports Spotify as playing.
+	e.send(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 64})
+	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: mixer.Volume(64)})
+	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
+	e.waitStatus(statusLine("controller connected · solo on slider 1 (Spotify)"))
+
+	// Reconnect restores the new snapshot (browserP disappeared while disconnected).
+	e.desktop.in <- mixer.PlayerSnapshot{Players: []mixer.Player{spotifyP}}
+	e.eventually("R1 and ▶ restored after reconnect", func() bool {
+		return e.ctl.led(r1) && !e.ctl.led(r2) && e.ctl.led(play)
+	})
+	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 2})
+	e.waitStatus(statusLine("controller connected · solo on slider 2 (Browser not playing)"))
+}

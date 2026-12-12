@@ -20,7 +20,7 @@ env:
   COVERAGE_MIN: "75"
 
 jobs:
-  # Advisory until the per-distro evidence gate in #172 is met (QA-16, ADR 0034).
+  # Required since the per-distro evidence gate in #172 was met (QA-16, ADR 0034).
   systemd:
     name: Systemd in containers
     runs-on: ubuntu-latest
@@ -237,14 +237,11 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Run every fuzz test briefly (QA-08)
-        run: |
-          for pkg in $(go list ./...); do
-            for fn in $(go test -list '^Fuzz' "$pkg" | grep '^Fuzz' || true); do
-              echo "::group::$pkg $fn"
-              go test -run '^$' -fuzz "^${fn}\$" -fuzztime 20s "$pkg"
-              echo "::endgroup::"
-            done
-          done
+        # Discovery fails closed: a package listing or test listing error fails
+        # the job; only a package whose listing succeeds and holds no fuzz
+        # function runs nothing (QA-01, #302). Tested offline in
+        # internal/repocheck with a fake go on PATH (QA-16).
+        run: bash .github/scripts/fuzz-targets.sh 20s
 
   vulncheck:
     name: Vulnerability check

@@ -324,7 +324,7 @@ func (s *service) loadConfig() (*config.Config, []byte) {
 		log.Error("cannot read the configuration", logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, err))
 		return nil, nil
 	}
-	cfg, warnings, err := config.Parse(path, data)
+	cfg, warnings, err := s.parseConfig(data)
 	if err != nil {
 		s.invalidConfig("invalid configuration; waiting for a valid one (run `apptrol check`)", path, err)
 		return nil, data
@@ -335,6 +335,19 @@ func (s *service) loadConfig() (*config.Config, []byte) {
 	s.logButtons(cfg)
 	s.launcherWarnings(cfg)
 	return cfg, data
+}
+
+// parseConfig checks the log destination before startup or reload can apply
+// any settings (CFG-07, LOG-06).
+func (s *service) parseConfig(data []byte) (*config.Config, []config.Warning, error) {
+	cfg, warnings, err := config.Parse(s.o.ConfigPath, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cfg.Log.ValidateFilePath(s.o.ConfigPath, s.o.StatePath); err != nil {
+		return nil, nil, err
+	}
+	return cfg, warnings, nil
 }
 
 // logFor returns the logger for a component: every record says which part of
@@ -478,7 +491,7 @@ func (s *service) configChanged(ch config.Change) {
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
 		return
 	}
-	cfg, warnings, err := config.Parse(path, ch.Data)
+	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
 		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		return

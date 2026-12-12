@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+
+	"github.com/Dzobash/apptrol/internal/config"
 )
 
 // rotatingFile is an io.Writer that rotates the file by size (LOG-07):
@@ -52,8 +54,9 @@ type rotatingFile struct {
 	pendingFiles int
 }
 
-// maxKept is the highest rotated file number ever cleaned up (config allows 100).
-const maxKept = 100
+// maxKept is the highest rotated file number ever cleaned up (config allows
+// 100); the configuration check protects Apptrol's own files up to it (#298).
+const maxKept = config.MaxLogArchives
 
 // File system calls, replaced in tests to make one step of a rotation fail.
 var (

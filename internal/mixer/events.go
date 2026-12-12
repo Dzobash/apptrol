@@ -182,6 +182,12 @@ type DeviceMuteRetry struct {
 // (re)connect to the bus. It replaces every player the mixer knew (DESK-02).
 type PlayerSnapshot struct{ Players []Player }
 
+// DesktopDisconnected reports that the connection to the session bus was lost.
+// The mixer forgets every media player until the next PlayerSnapshot on
+// reconnect, so stale playback indicators do not stay lit during an outage
+// (DESK-02, MEDIA-09, SVC-13, ADR 0033).
+type DesktopDisconnected struct{}
+
 // PlayerAdded reports a media player that appeared (MEDIA-01).
 type PlayerAdded struct{ Player Player }
 
@@ -233,6 +239,7 @@ func (DeviceMuteUnconfirmed) isEvent()  {}
 func (DeviceMuteRetry) isEvent()        {}
 func (ConfigChanged) isEvent()          {}
 func (PlayerSnapshot) isEvent()         {}
+func (DesktopDisconnected) isEvent()    {}
 func (PlayerAdded) isEvent()            {}
 func (PlayerRemoved) isEvent()          {}
 func (PlayerStatusChanged) isEvent()    {}
