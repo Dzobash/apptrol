@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,12 +21,64 @@ func commentFree(text string) string {
 	return strings.Join(kept, "\n")
 }
 
+// vulncheckRecipe returns the recipe lines of the Makefile's vulncheck target:
+// the tab-indented lines directly below the target line, minus comment-only
+// lines. The first line without a tab ends the recipe, so a scanner run placed
+// under a different target cannot satisfy these checks (QA-11, ADR 0050).
+func vulncheckRecipe(t *testing.T, makefile string) []string {
+	t.Helper()
+	lines := strings.Split(makefile, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "vulncheck:") {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatal("missing vulncheck target")
+	}
+	var recipe []string
+	for _, line := range lines[start:] {
+		if !strings.HasPrefix(line, "\t") {
+			break
+		}
+		if body := strings.TrimSpace(line); !strings.HasPrefix(body, "#") {
+			recipe = append(recipe, line)
+		}
+	}
+	if len(recipe) == 0 {
+		t.Fatal("missing vulncheck recipe")
+	}
+	return recipe
+}
+
+// checkMakeStep fails the test unless the block runs `make vulncheck` on one
+// non-comment line, and nothing on that line swallows a failure. Call it with
+// comment-free text (QA-11, ADR 0050).
+func checkMakeStep(t *testing.T, where, block string) {
+	t.Helper()
+	for _, line := range strings.Split(block, "\n") {
+		if !strings.Contains(line, "make vulncheck") {
+			continue
+		}
+		for _, swallow := range []string{"|| true", "|| :"} {
+			if strings.Contains(line, swallow) {
+				t.Errorf("%s must not swallow the make vulncheck failure with %q", where, swallow)
+			}
+		}
+		return
+	}
+	t.Errorf("%s must run make vulncheck", where)
+}
+
 // TestQA01_VulncheckUsesPinnedScanner keeps the vulnerability scanner pinned: no
 // Makefile or workflow may run govulncheck with a version suffix (STD-32 forbids
 // unpinned @latest), the scanner version comes from the nested tools module and
-// stays visible to Dependabot, CI and the weekly schedule run the same target,
-// and a non-zero scanner exit keeps failing the check (QA-01, QA-05, ADR 0050,
-// #303).
+// stays visible to Dependabot, the Makefile recipe ignores saved and inherited
+// Go settings, CI and the weekly schedule run the same target with nothing that
+// could skip or soften a failure, and a non-zero scanner exit keeps failing the
+// check (QA-01, QA-05, ADR 0050, #303).
 func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	// The version is selected by the tools module alone; no file may name one.
 	files := map[string]string{"Makefile": string(readRepoFile(t, "Makefile"))}
@@ -46,19 +99,9 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 		}
 	}
 
-	// The Makefile target runs the scanner from the tools module, over the
-	// root module, with the caller's Go flags cleared, and a non-zero scanner
-	// exit stays a failure.
-	makefile := commentFree(files["Makefile"])
-	_, target, ok := strings.Cut(makefile, "\nvulncheck:")
-	if !ok {
-		t.Fatal("missing vulncheck target")
-	}
-	if target, _, ok = strings.Cut(target, "\n\n"); !ok {
-		t.Fatal("missing vulncheck recipe")
-	}
+	// The scanner must run from a recipe line of the vulncheck target itself.
 	scanner := ""
-	for _, line := range strings.Split(target, "\n") {
+	for _, line := range vulncheckRecipe(t, files["Makefile"]) {
 		if strings.Contains(line, "golang.org/x/vuln/cmd/govulncheck") {
 			scanner = line
 			break
@@ -67,25 +110,42 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	if scanner == "" {
 		t.Fatal("the vulncheck recipe has no line running the scanner")
 	}
-	// Make's '-' prefix would turn the scanner's failure into success; it may
-	// sit before or after the '@' silence prefix.
+	// Make's '@', '+' and '-' prefixes may combine in any order; '-' would
+	// turn the scanner's failure into success.
 	body := strings.TrimPrefix(scanner, "\t")
-	ignored := false
-	for strings.HasPrefix(body, "@") || strings.HasPrefix(body, "-") {
-		ignored = ignored || strings.HasPrefix(body, "-")
+	for strings.HasPrefix(body, "@") || strings.HasPrefix(body, "+") || strings.HasPrefix(body, "-") {
+		if strings.HasPrefix(body, "-") {
+			t.Error("the scanner recipe line must not start with '-': a non-zero scanner exit must fail the vulncheck target")
+		}
 		body = body[1:]
 	}
-	if ignored {
-		t.Error("the scanner recipe line must not start with '-': a non-zero scanner exit must fail the vulncheck target")
-	}
-	for _, want := range []string{"GOWORK=off", "GOFLAGS=", "go -C tools run golang.org/x/vuln/cmd/govulncheck", "-C ..", "./..."} {
-		if !strings.Contains(scanner, want) {
-			t.Errorf("the vulncheck recipe must run the scanner from the tools module (missing %q)", want)
+	// Saved Go settings, a workspace and inherited GOFLAGS must not reach the
+	// scan: GOENV=off ignores the user's `go env -w` configuration (including a
+	// saved GOFLAGS), GOWORK=off ignores any workspace, and the non-empty
+	// GOFLAGS overrides the caller's shell value.
+	fields := strings.Fields(body)
+	for _, want := range []string{"GOENV=off", "GOWORK=off", "GOFLAGS=-mod=readonly"} {
+		if !slices.Contains(fields, want) {
+			t.Errorf("the scanner recipe line must set %s: saved or inherited Go settings must not reach the scan", want)
 		}
+	}
+	// The scanner itself runs from the tools module, over the root module.
+	run := strings.Fields("go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...")
+	inRecipe := false
+	for i := 0; i+len(run) <= len(fields) && !inRecipe; i++ {
+		inRecipe = slices.Equal(fields[i:i+len(run)], run)
+	}
+	if !inRecipe {
+		t.Errorf("the scanner recipe line must run %q from the tools module over the root module", strings.Join(run, " "))
 	}
 	for _, swallow := range []string{"|| true", "|| :"} {
 		if strings.Contains(scanner, swallow) {
 			t.Errorf("the scanner recipe line must not contain %q: a non-zero scanner exit must fail the vulncheck target", swallow)
+		}
+	}
+	for _, flag := range []string{"-format", "-json"} {
+		if strings.Contains(scanner, flag) {
+			t.Errorf("the scanner recipe line must not contain %q: the scanner must keep its default report", flag)
 		}
 	}
 
@@ -118,7 +178,8 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 		}
 	}
 
-	// CI keeps the required check and runs the same target as developers do.
+	// CI keeps the required check and runs the same target as developers do,
+	// with nothing that could skip the job or soften a failure.
 	ci := commentFree(files[filepath.Join(".github", "workflows", "ci.yml")])
 	_, job, ok := strings.Cut(ci, "\n  vulncheck:\n")
 	if !ok {
@@ -128,28 +189,29 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	if !strings.Contains(job, "name: Vulnerability check\n") {
 		t.Error("the required check must keep its name: Vulnerability check")
 	}
-	if !strings.Contains(job, "run: make vulncheck") {
-		t.Error("the vulncheck job must run make vulncheck")
-	}
-	if strings.Contains(job, "|| true") {
-		t.Error("the vulncheck job must not swallow a make vulncheck failure with || true")
-	}
-	if regexp.MustCompile(`continue-on-error:\s*true`).MatchString(job) {
-		t.Error("the vulncheck job must not use continue-on-error: true: a failed scan must fail the check")
+	checkMakeStep(t, "the vulncheck job", job)
+	for _, key := range []string{"continue-on-error:", "if:"} {
+		if regexp.MustCompile(`(?m)^[ \t]*` + key).MatchString(job) {
+			t.Errorf("the vulncheck job must not use %s: any value could let a failed scan stay invisible", key)
+		}
 	}
 
 	// The weekly schedule runs the target even in weeks without changes.
 	schedule := commentFree(files[filepath.Join(".github", "workflows", "vulncheck-schedule.yml")])
-	for _, want := range []string{"schedule:", "cron:", "workflow_dispatch:", "contents: read", "make vulncheck"} {
+	for _, want := range []string{"schedule:", "cron:", "workflow_dispatch:", "contents: read"} {
 		if !strings.Contains(schedule, want) {
 			t.Errorf("vulncheck-schedule.yml is missing %q", want)
 		}
 	}
-	if strings.Contains(schedule, "|| true") {
-		t.Error("the scheduled make vulncheck run must not be swallowed with || true")
+	_, schedJob, ok := strings.Cut(schedule, "\n  vulncheck:\n")
+	if !ok {
+		t.Fatal("missing vulncheck job in vulncheck-schedule.yml")
 	}
-	if regexp.MustCompile(`continue-on-error:\s*true`).MatchString(schedule) {
-		t.Error("vulncheck-schedule.yml must not use continue-on-error: true: a failed scan must be visible")
+	checkMakeStep(t, "the scheduled vulncheck job", schedJob)
+	for _, key := range []string{"continue-on-error:", "if:"} {
+		if regexp.MustCompile(`(?m)^[ \t]*` + key).MatchString(schedJob) {
+			t.Errorf("the scheduled vulncheck job must not use %s: any value could let a failed scan stay invisible", key)
+		}
 	}
 
 	// Dependabot watches the tools module as its own update stream.

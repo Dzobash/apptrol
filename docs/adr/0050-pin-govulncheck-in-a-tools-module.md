@@ -54,10 +54,13 @@ direct).
    tidy` treats all build tags as enabled, so the tools-tagged import keeps the
    requirement.
 3. Makefile: `vulncheck` runs
-   `GOWORK=off GOFLAGS= go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...`,
-   clearing inherited GOFLAGS so a caller's environment cannot skip the scan or
-   swap the manifest and checksum file. No version suffix and no `|| true`: a
-   non-zero scanner exit — findings or errors — fails the target.
+   `GOENV=off GOWORK=off GOFLAGS=-mod=readonly go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...`.
+   `GOENV=off` ignores the user's saved Go settings (`go env -w`, including any
+   that would disable checksum checks), `GOWORK=off` keeps the run out of any
+   workspace, and the non-empty `GOFLAGS=-mod=readonly` overrides any shell
+   value, so a caller's environment cannot skip the scan or swap the manifest
+   and checksum file. No version suffix and no `|| true`: a non-zero scanner
+   exit — findings or errors — fails the target.
 4. `.github/workflows/ci.yml`: the `vulncheck` job (required check
    "Vulnerability check", stable Go) runs `make vulncheck`, the same target as
    a developer's machine.
