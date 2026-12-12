@@ -131,8 +131,9 @@ func TestCFG07_WatchReportsValidSaveAfterInvalidStart(t *testing.T) {
 }
 
 // The file can also be gone before Watch begins: with the old contents
-// supplied and nothing on disk, the watcher must report the removal, so the
-// service stops treating those contents as current (CFG-06, ADR 0025, #294).
+// supplied and nothing on disk, the watcher must report the removal and forget
+// those contents; the service logs it and keeps its last valid settings
+// (CFG-06, ADR 0025, #294).
 func TestCFG06_WatchReportsRemovalBeforeStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	out := startWatch(t, path, []byte("a"))
@@ -140,6 +141,32 @@ func TestCFG06_WatchReportsRemovalBeforeStart(t *testing.T) {
 		t.Errorf("got %+v, want Removed", c)
 	}
 	noChange(t, out)
+}
+
+// The first tick reads without a stamp change, so nothing tells it a save is
+// under way. It must settle like any change, or a valid prefix of a file being
+// written in place (only "[layouts.default]") could clear mutes and solo
+// before the finished file loads (CFG-06, ADR 0025, #294).
+func TestCFG06_WatchSettlesBeforeTheFirstRead(t *testing.T) {
+	const settle = 300 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan Change, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { Watch(ctx, path, []byte("a"), 5*time.Millisecond, settle, out); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	// A slow machine only delays the report, so this lower bound holds.
+	select {
+	case c := <-out:
+		t.Fatalf("reported %+v before the file settled", c)
+	case <-time.After(settle / 2):
+	}
+	if c := nextChange(t, out); string(c.Data) != "bb" {
+		t.Errorf("got %+v, want the saved contents", c)
+	}
 }
 
 func TestCFG06_WatchUnreadableFile(t *testing.T) {

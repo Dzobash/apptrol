@@ -48,9 +48,9 @@ func metadataStamp(fi os.FileInfo) stamp {
 //
 // The first tick reads the file even when its stamp did not change: current was
 // read before this call, so a save made in between is on disk under the stamp
-// Watch records, and trusting that stamp alone would never read it. The new
-// contents are reported once, and only if they differ from current (CFG-06,
-// CFG-07, ADR 0025, #294).
+// Watch records, and trusting that stamp alone would never read it. It settles
+// first, like any change. The new contents are reported once, and only if they
+// differ from current (CFG-06, CFG-07, ADR 0025, #294).
 //
 // After a failed read it reads the file again on every tick, even if the
 // stamp stays the same, because fixing the permissions (chmod, an ACL, the
@@ -88,10 +88,13 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 		if !changed && !unreadable && !verifyStart {
 			continue
 		}
+		first := verifyStart
 		verifyStart = false
-		// Wait until the editor is done. A retry of an unreadable file that
-		// did not change needs no wait.
-		if changed {
+		// Wait until the editor is done. The first tick waits too, even with
+		// an unchanged stamp: a save can be under way while it reads, and a
+		// valid prefix of the file must not be loaded (#294). A later retry of
+		// an unreadable file that did not change needs no wait.
+		if changed || first {
 			for {
 				select {
 				case <-ctx.Done():

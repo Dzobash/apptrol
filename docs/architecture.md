@@ -118,7 +118,9 @@ Linux retains the inode check, including replacements with equal size and time.
 Other systems use only size and modification time and can miss a replacement
 preserving both (NFR-11, ADR 0013). After a file it
 could not read, the watcher reads it again every second until it can: fixing the
-permissions changes none of those (#120). On SIGTERM or Ctrl+C the loop saves the state (including the solo, which the next
+permissions changes none of those (#120). Its first check after start also settles and
+reads the file even when the metadata did not change, because a save made between the
+startup read and the watcher's start sits under the metadata it just recorded (#294). On SIGTERM or Ctrl+C the loop saves the state (including the solo, which the next
 start restores), ends solo and turns the LEDs off before the adapters are stopped (SVC-05,
 STATE-04, SVC-07, LED-08).
 
