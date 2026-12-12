@@ -647,9 +647,10 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   `FlagNoAutoStart`, so it never starts a service by accident (DESK-03). Without a bus,
   everything except media players keeps working; Apptrol reconnects (DESK-02).
   When a connection breaks, the adapter reports it at once and the mixer forgets every
-  player until the reconnect's snapshot, so R, ▶ and the solo Status line follow only
-  audio streams during the outage. Pause timers keep their sequence, so a late one
-  cannot touch a player that returns under the same name (DESK-02, MEDIA-09, #297).
+  player until the reconnect's snapshot. The playback LEDs (R and ▶) go dark, also while
+  a stream still plays, and the solo Status line counts only uncorked streams as playing
+  during the outage. Pause timers keep their sequence, so a late one cannot touch a
+  player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
 - **Media players:** every running `org.mpris.MediaPlayer2.*` name, followed through
   `NameOwnerChanged` and `PropertiesChanged` (`PlaybackStatus`). The adapter only reports
   them; the mixer ignores players on other devices, proxies and duplicates, and matches
