@@ -615,6 +615,9 @@ file system fail on demand. [TC-LOG-001 and TC-LOG-002](testing/cases/log.md) li
 tests; [TC-LOG-003](testing/cases/log.md#tc-log-003--a-deleted-log-file-comes-back-without-a-restart)
 deletes the log file on an installed candidate, with the `log-file` fixture, and checks
 that it comes back without a restart or reload.
+[TC-LOG-004](testing/cases/log.md#tc-log-004--file-logging-protects-the-configuration-and-saved-state)
+lists the tests that reject a log path leading to the configuration or saved-state file,
+or a configuration file at one of the log's archive names (#298).
 
 ## Manual hardware checklist
 

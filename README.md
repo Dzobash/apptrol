@@ -10,8 +10,8 @@
   A per-app volume mixer for PipeWire, built for the Korg nanoKONTROL2.
 </p>
 
-> **Version 0.2.0:** sliders and knobs, mute and solo, media keys, app launchers and
-> microphone buttons all work. It is young software, so please
+> **Latest stable release: v0.3.0.** Sliders and knobs control apps, microphones and
+> outputs, with mute, media keys and app launchers. It is young software, so please
 > [report problems](https://github.com/Dzobash/apptrol/issues). The
 > [roadmap](docs/roadmap.md) shows what comes next.
 
@@ -26,15 +26,13 @@ Put Spotify on the first slider, your browser on the second, Discord on the thir
 microphone on the last one. Moving a slider or knob changes that app's volume directly,
 with no desktop mixer involved.
 
-- **Sliders and knobs** each control one app or one input, such as your microphone.
-  An input with `device = "default"` follows the desktop's default microphone;
-  switching microphones ends held button states and keeps hold-to-talk muted
-  until a fresh press.
-- **M** mutes, **S** solos, **R** plays or pauses the app; the LEDs show it, also when you
-  change something in the desktop's volume settings.
+- **Sliders and knobs** each control one app, input or output. An output can follow
+  the desktop's default speakers or headphones with `device = "default"`.
+- **M** mutes, **S** solos an app, and **R** plays or pauses it; the LEDs show changes,
+  also when you use the desktop's volume settings. Outputs have no solo.
 - **◀◀ ▶▶ ■ ▶** control the music player that played last.
-- **●**, the **Marker** buttons and any **R** can start an app, but not while the screen is
-  locked.
+- **●**, the **Marker** buttons and any **R** can start an app. Launchers are blocked
+  while the screen is locked unless that launcher has `when_locked = true`.
 - On the **microphone**, hold S to cough, or hold M to talk while the music goes down.
 - Settings live in a small text file that is reloaded when you save it. Apptrol runs
   quietly in the background, on any desktop.
@@ -57,7 +55,6 @@ what you're doing.
 
 ## What's next
 
-- **0.3.0:** volume for whole outputs (speakers, headphones), not only apps
 - **0.4.0:** an on-screen display when you move a slider or mute an app, and LEDs that
   say more
 - **0.5.0:** OBS from the controller: start and stop recording and streaming, see on the
@@ -67,14 +64,10 @@ what you're doing.
 - **0.7.0:** several layouts, e.g. *Work* and *Gaming*, switched with Track and Cycle
 - **0.8.0:** a setup in the terminal and a tray icon
 
-The [roadmap](docs/roadmap.md) has the details. The development version already accepts
-the separate `[apps]`, `[inputs]` and `[outputs]` configuration tables, and a slider or
-knob sets an output's volume: a fixed one, or the output your system uses right now
-(`device = "default"`), which it follows when you switch. M toggles its saved mute;
-outside mutes are taken over, and M's LED shows it. When two controls choose one
-device, the first control owns it. Output volume preserves channel balance, with
-its loudest channel following the control: 80/60 becomes 50/37.5 at 50%.
-Outputs have no solo. See the [configuration reference](docs/config.md).
+The [roadmap](docs/roadmap.md) has the details; its future versions are plans.
+The development branch also has unreleased features: following the default microphone,
+media player lists on fixed outputs, and commands to list one section at a time.
+The [configuration reference](docs/config.md) labels these features.
 
 ## Before you install
 
@@ -112,8 +105,9 @@ Upgrading, building from source, checking a download and removing Apptrol are in
 
 ## First steps
 
-1. **Find the names** of the apps that are playing: `apptrol list` (or one section
-   alone: `apptrol list playing`, `inputs` or `outputs`).
+1. **Find the names** of playing apps and devices with `apptrol list`. The unreleased
+   development version can show one section with `apptrol list playing`,
+   `apptrol list inputs` or `apptrol list outputs`.
 2. **Assign them** in `~/.config/apptrol/config.toml`, which Apptrol creates on its first
    start. The [configuration reference](docs/config.md) explains every setting.
 3. **Check the file** with `apptrol check`; Apptrol picks up the changes when you save.

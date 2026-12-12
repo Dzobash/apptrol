@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -176,7 +177,7 @@ func cmdRun(configPath string, level *slog.Level, levelName string) error {
 	if err != nil {
 		return err
 	}
-	stateDir, err := config.DefaultStateDir()
+	statePath, err := defaultStatePath()
 	if err != nil {
 		return err
 	}
@@ -192,7 +193,7 @@ func cmdRun(configPath string, level *slog.Level, levelName string) error {
 	defer stop()
 	return service.Run(ctx, service.Options{
 		ConfigPath:   path,
-		StatePath:    filepath.Join(stateDir, state.FileName),
+		StatePath:    statePath,
 		Log:          log,
 		Logs:         logs,
 		LogLevelFlag: levelName,
@@ -260,6 +261,15 @@ func cmdCheck(configPath string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if slices.Contains(cfg.Log.Outputs, config.OutputFile) {
+		statePath, err := defaultStatePath()
+		if err != nil {
+			return err
+		}
+		if err := cfg.Log.ValidateFilePath(path, statePath); err != nil {
+			return err
+		}
+	}
 
 	fmt.Fprintf(stdout, "%s: OK\n\n", path)
 	fmt.Fprintf(stdout, "Controller: %s\n", cfg.Controller.Port)
@@ -312,6 +322,14 @@ func resolveConfigPath(flagValue string) (string, error) {
 		return flagValue, nil
 	}
 	return config.DefaultPath()
+}
+
+func defaultStatePath() (string, error) {
+	dir, err := config.DefaultStateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, state.FileName), nil
 }
 
 // runTest wires `apptrol test` to the real controller, a terminal logger and
