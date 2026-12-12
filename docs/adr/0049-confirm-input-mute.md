@@ -32,9 +32,11 @@ The adapter records an expected PulseAudio echo only after a write is accepted. 
 refused write leaves none, so a later outside change can still be recognised, and an
 earlier accepted write's echo is still expected (MUTE-07). The new-device guard
 retains its existing rules. When its own restore of a device's mute fails while the
-server stays connected, the service reports `DeviceMuteUnconfirmed` and the mixer
-treats it like a refused write of the owner's current mute: M stays lit and the
-retry rules above apply.
+server stays connected, `DeviceMuteUnconfirmed` is reported and the mixer treats it
+like a refused write of the owner's current mute: M stays lit and the retry rules
+above apply. Both restore paths report it: the service for a restore made on the
+mixer's `KeepDevice` answer, and the adapter for a restore made on a change
+notification, where a refusal no longer ends the connection.
 
 On shutdown the service reasserts the mute of each owned hold-to-talk microphone and
 of each input whose mute is still unconfirmed and still wanted after held states end

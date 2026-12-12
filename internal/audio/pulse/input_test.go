@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jfreymuth/pulse/proto"
+
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
@@ -330,5 +332,46 @@ func TestMUTE07_ARefusedInputMuteKeepsAnEarlierEcho(t *testing.T) {
 	// that would cancel the mute's retry (MUTE-07, ADR 0049).
 	if got := r.report(t); len(got) != 0 {
 		t.Errorf("own unmute echo after a refused mute: got %v, want no events", got)
+	}
+}
+
+func TestINPUT03_RefusedGuardRestoreOnNotificationIsReported(t *testing.T) {
+	r := newInputRig()
+	generation := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+	for _, a := range []mixer.Action{
+		mixer.SetDeviceMute{Device: r.d.Name, Muted: true},
+		mixer.KeepDevice{Device: r.d.Name, Generation: generation},
+	} {
+		if err := r.b.Apply(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.d.Muted = true
+	r.report(t)
+	notify := func() ([]mixer.Event, error) {
+		r.b.wire.Lock()
+		defer r.b.wire.Unlock()
+		return r.b.sourceEvent(r.b.cur, r.tr, 1, false, func(uint32) (SourceInfo, bool, error) { return r.d, true, nil })
+	}
+	// The server unmutes the new microphone and refuses the guard's restore:
+	// the connection stays, and the mixer hears the mute is unconfirmed so
+	// M stays lit and the retry runs (INPUT-03, INPUT-09, ADR 0049).
+	r.b.sourceMuteWrite = func(string, bool) error { return proto.ErrAccessDenied }
+	r.d.Muted = false
+	evs, err := notify()
+	if err != nil {
+		t.Fatalf("refused restore dropped the connection: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("events after a refused restore: %v; want one DeviceMuteUnconfirmed", evs)
+	}
+	if u, ok := evs[0].(mixer.DeviceMuteUnconfirmed); !ok || u.Device != r.d.Name || !errors.Is(u.Err, proto.ErrAccessDenied) {
+		t.Fatalf("event after a refused restore: %#v; want DeviceMuteUnconfirmed for %q", evs[0], r.d.Name)
+	}
+	// A failure of the connection itself still ends the session (SVC-04).
+	lost := errors.New("test connection failure")
+	r.b.sourceMuteWrite = func(string, bool) error { return lost }
+	if _, err := notify(); !errors.Is(err, lost) {
+		t.Fatalf("connection failure during restore: got %v, want it returned", err)
 	}
 }

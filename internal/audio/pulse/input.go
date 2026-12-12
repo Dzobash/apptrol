@@ -1,6 +1,7 @@
 package pulse
 
 import (
+	"errors"
 	"time"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -69,14 +70,26 @@ func (b *Backend) sourceEvent(k *conn, t *tracker, index uint32, removed bool, r
 			}
 			b.mu.Unlock()
 			t.devices[index], t.devMute[index] = d.Device, d.Muted
+			var unconfirmed error
 			if same {
 				if err := b.defendDevice(k, d); err != nil {
-					return nil, err
+					// A refused mute restore may leave the microphone live:
+					// report it as KeepDevice's failure is, so M stays lit
+					// and the mixer retries. A broken connection still ends
+					// the session (INPUT-03, INPUT-09, ADR 0049).
+					var restore muteRestoreError
+					if !errors.As(err, &restore) || !isServerError(err) {
+						return nil, err
+					}
+					unconfirmed = restore.err
 				}
 			}
 			var evs []mixer.Event
 			if muteChanged && !hold && b.outsideDeviceMute(d.Name, d.Muted) {
 				evs = append(evs, mixer.DeviceMuteChanged{Name: d.Name, Muted: d.Muted})
+			}
+			if unconfirmed != nil {
+				evs = append(evs, mixer.DeviceMuteUnconfirmed{Device: d.Name, Err: unconfirmed})
 			}
 			if !same {
 				evs = append(evs, mixer.DeviceAdded{Device: d.Device})

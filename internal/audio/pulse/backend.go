@@ -720,11 +720,19 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 		b.log.Debug("audio server changed the mute of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyMuted, d.Muted, logattr.KeyWantMut, *muted)
 		if err := b.setSourceMute(k, d.Name, *muted); err != nil && !IsGone(err) {
-			return err
+			return muteRestoreError{err}
 		}
 	}
 	return nil
 }
+
+// muteRestoreError marks a failed guard restore of an input's mute, so a
+// change notification can report a refusal to the mixer instead of ending
+// the session (INPUT-03, INPUT-09, ADR 0049).
+type muteRestoreError struct{ err error }
+
+func (e muteRestoreError) Error() string { return e.err.Error() }
+func (e muteRestoreError) Unwrap() error { return e.err }
 
 // defendOutput is defendDevice for output devices: their volume and mute,
 // which Apptrol sets (OUT-01, OUT-05, OUT-06, ADR 0027, #177).

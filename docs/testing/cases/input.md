@@ -129,7 +129,8 @@ at shutdown ends first, so its refused mute gets one unmute instead, and an unmu
 that fails is logged as leaving the microphone muted, not live.
 
 Automated: `TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff`,
-`TestINPUT03_RefusedGuardRestoreIsRetried`, `TestINPUT03_StaleMuteResultDoesNotScheduleAWrite`,
+`TestINPUT03_RefusedGuardRestoreIsRetried`, `TestINPUT03_RefusedGuardRestoreOnNotificationIsReported`,
+`TestINPUT03_StaleMuteResultDoesNotScheduleAWrite`,
 `TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute`,
 `TestINPUT07_ShutdownDuringARefusedCoughOnlyUnmutes`,
 `TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges`,
