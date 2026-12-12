@@ -43,6 +43,11 @@ func TestLOG06_CheckLogPath(t *testing.T) {
 		{"missing state through symlinked parent", configPath, filepath.Join(dir, "state-dir", "state.json"), "state file"},
 		{"missing state through dangling symlink", configPath, stateLink, "state file"},
 		{"separate log file", configPath, filepath.Join(dir, "apptrol.log"), ""},
+		// Rotation renames <log>.1… and removes up to <log>.100 (LOG-07, #298).
+		{"config at a log archive name", filepath.Join(dir, "apptrol.log.7"), filepath.Join(dir, "apptrol.log"), "configuration file"},
+		{"config at an archive name through a symlinked folder", filepath.Join(dataDir, "x.log.100"), filepath.Join(dir, "state-dir", "x.log"), "configuration file"},
+		{"config name rotation never writes", filepath.Join(dir, "apptrol.log.07"), filepath.Join(dir, "apptrol.log"), ""},
+		{"config name beyond the archives", filepath.Join(dir, "apptrol.log.101"), filepath.Join(dir, "apptrol.log"), ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := tt.configFlag

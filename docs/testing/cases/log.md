@@ -93,11 +93,13 @@ Covers: CFG-07, CFG-11, LOG-06, LOG-07, STATE-06 · Phase 1.7
 Config: temporary files written by the tests
 Type: Automated
 
-Tests: `TestLOG06_CheckLogPath` in `cmd/apptrol/check_log_test.go` and
-`TestLOG06_ServiceRejectsLogPathCollisions` in `internal/service/log_path_test.go`.
+Tests: `TestLOG06_CheckLogPath` in `cmd/apptrol/check_log_test.go`, and
+`TestLOG06_ServiceRejectsLogPathCollisions` and
+`TestLOG07_ServiceRejectsAConfigAtALogArchiveName` in `internal/service/log_path_test.go`.
 
 A path to the selected configuration or saved-state file, including aliases,
-is rejected before the logger can append to or rotate either file. The diagnostic
+is rejected before the logger can append to or rotate either file, and so is a
+configuration file at one of the log's numbered archive names (`<log>.1` to `<log>.100`). The diagnostic
 names the conflict. A separate log path is accepted and continues receiving
 records after a rejected reload, with the previous layout still in use.
 

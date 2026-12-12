@@ -124,3 +124,43 @@ func TestLOG06_ServiceRejectsLogPathCollisions(t *testing.T) {
 		})
 	}
 }
+
+// A configuration file named like one of the log's numbered files would be
+// renamed or removed by the first rotation (LOG-07, CFG-07, #298).
+func TestLOG07_ServiceRejectsAConfigAtALogArchiveName(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "apptrol.log")
+	configPath := logPath + ".1"
+	var out bytes.Buffer
+	journal := true
+	logs, err := logging.New(config.Log{Level: "debug", Outputs: []string{config.OutputJournald},
+		Journald: config.JournaldOutput{Format: "text"}}, logging.Options{Stdout: &out, Journal: &journal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logs.Close() })
+	s := &service{
+		o: Options{ConfigPath: configPath, StatePath: filepath.Join(dir, "state.json"), Log: logs.Logger(), Logs: logs,
+			InstalledApps: func() launcher.Apps { return nil }, Audio: &fakeAudio{}},
+		logs: map[string]*slog.Logger{},
+		ctl:  &fakeController{leds: map[mixer.LED]bool{}},
+	}
+	src := []byte(fmt.Sprintf("[log]\noutputs = [\"file\"]\n[log.file]\npath = %q\nmax_size = \"1KB\"\n[layouts.default]\n#%s\n",
+		logPath, strings.Repeat(" ", 1024)))
+	if err := os.WriteFile(configPath, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := s.loadConfig(); cfg != nil {
+		t.Error("startup accepted a configuration at a log archive name")
+	}
+	s.logFor(logattr.Service).Info("log after loading settings")
+	if got := out.String(); !strings.Contains(got, "would rename or remove Apptrol's configuration file") {
+		t.Errorf("no archive collision diagnostic: %q", got)
+	}
+	if got, err := os.ReadFile(configPath); err != nil || !bytes.Equal(got, src) {
+		t.Errorf("configuration was modified or moved (read error %v)", err)
+	}
+	if _, err := os.Lstat(logPath); !os.IsNotExist(err) {
+		t.Errorf("the log file was opened although the settings were rejected: %v", err)
+	}
+}

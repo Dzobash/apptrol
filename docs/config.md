@@ -98,7 +98,9 @@ Every attribute and error type is in [Log attributes](log-attributes.md).
 
 When file output is enabled, choose a path separate from your configuration file
 (including any path selected with `--config`) and `$XDG_STATE_HOME/apptrol/state.json`
-(default `~/.local/state/apptrol/state.json`). A link to either file also conflicts.
+(default `~/.local/state/apptrol/state.json`). A link to either file also conflicts, and
+so does a configuration file in the log's folder named like one of its numbered files
+(`apptrol.log.1` to `apptrol.log.100`), which rotation renames or removes.
 `apptrol check` reports the conflict, and a rejected reload keeps the previous settings.
 
 **Logging to `/var/log`.** Apptrol runs as your user, and normal users cannot write to
