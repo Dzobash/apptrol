@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- CI's Fuzz job now fails when it cannot list the packages or their fuzz tests. Before,
+  a failed listing looked like a package without fuzz tests, and the job passed
+  without running them (QA-01, QA-08, QA-16, #302).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
   `systemd-run --user` and `--`) before checking the wrapped program, while leaning
