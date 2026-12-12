@@ -1010,7 +1010,7 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
 - `test/container`: the developer-tool runner checks the shipped binary and service
   unit against real systemd in rootless Ubuntu and Fedora. Its fixed mounts, limits,
   environment isolation and audit records are separate from the application service
-  loop. CI's advisory Systemd in containers job runs the same `make test-systemd`
+  loop. CI's required Systemd in containers job runs the same `make test-systemd`
   command with `AGENT=ci` after preparing rootless Podman and a delegated user
   manager, and uploads `.audit/` even on failure (#171). A runner-side helper outside
   `test/container` writes a per-distro result/time table from only the audit records

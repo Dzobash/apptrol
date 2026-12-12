@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of showing the last players until the reconnect, the solo Status line
   counts only sound that still plays, and a late pause timer can no longer act on a
   player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
+- CI's Fuzz job now fails when it cannot list the packages or their fuzz tests. Before,
+  a failed listing looked like a package without fuzz tests, and the job passed
+  without running them (QA-01, QA-08, QA-16, #302).
 - An enabled file log can no longer overwrite, rename or remove Apptrol's own files.
   `log.file.path` is rejected when it is the configuration file or the saved state
   file, also through a link or another spelling, or when rotation could rename or
