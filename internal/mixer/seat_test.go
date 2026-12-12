@@ -143,3 +143,55 @@ func TestSVC12_UnknownOrNobodyHoldsTheController(t *testing.T) {
 	w.do(bob, nobody)
 	w.wantController(ReleaseController{}, TakeController{}, ReleaseController{}, TakeController{})
 }
+
+// A press read before the controller was let go can wait in the service's
+// queue behind the seat change. Its release is never read once the controller
+// is closed, so a hold-to-talk press handled then would leave the microphone
+// live with nothing to end it (SVC-09, INPUT-07, INPUT-03).
+func TestSVC09_PressQueuedBehindTheReleaseIsIgnored(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{}).do(alice)
+	w.do(bob, ButtonPressed{ButtonM, 8})
+	w.wantController(ReleaseController{})
+	w.wantMic(true)
+	w.wantNotice(slog.LevelDebug, "button ignored: the controller is let go")
+
+	// Taken back: until the new connection, events can still be the old
+	// session's. A late LED resend (Resync) is not the new connection.
+	w.do(alice, ControllerConnected{Resync: true}, ButtonPressed{ButtonM, 8})
+	w.wantMic(true)
+
+	w.do(ControllerConnected{}) // the new session: its presses count again
+	w.press(ButtonM, 8)
+	w.wantMic(false)
+	w.release(ButtonM, 8)
+	w.wantMic(true)
+}
+
+// Launchers too: a queued press must not start an app while another user is
+// in front (SVC-09, LAUNCH-13).
+func TestSVC09_LauncherPressQueuedBehindTheReleaseIsIgnored(t *testing.T) {
+	w := newWorld(t, launchSetup(), State{}).unlocked()
+	w.do(ControllerConnected{}, alice, bob)
+	w.pressLaunchers()
+	if len(w.launched) != 0 {
+		t.Errorf("launched %+v while the controller was let go", w.launched)
+	}
+	w.do(alice, ControllerConnected{})
+	w.pressLaunchers()
+	if len(w.launched) != 3 {
+		t.Errorf("launched %+v after taking the controller back, want 3", w.launched)
+	}
+}
+
+// The first connect and an unplug do not close input: there the order of one
+// session's events is enough (SVC-03, INPUT-07).
+func TestSVC09_PlugCyclesKeepPressesWorking(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
+	w.press(ButtonM, 8)
+	w.wantMic(false)
+	w.do(ControllerDisconnected{}) // unplugged while held
+	w.wantMic(true)
+	w.do(ControllerConnected{})
+	w.press(ButtonM, 8)
+	w.wantMic(false)
+}

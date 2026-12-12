@@ -56,6 +56,10 @@ type Mixer struct {
 	front          SeatChanged            // whose session is in front at the seat (SVC-08, ADR 0029)
 	released       bool                   // the controller was let go for another user (SVC-09)
 	keptAtLogin    bool                   // the login screen is in front with "keep": nothing changes (SVC-10)
+	// inputClosed is set when the controller is let go and cleared by the
+	// next plain ControllerConnected: presses in between are still the old
+	// session's, and their releases will never be read (SVC-09, INPUT-07).
+	inputClosed bool
 	// waiting is the saved state, kept unchanged while no valid configuration
 	// is loaded and applied with the first one; nil once applied (STATE-08,
 	// ADR 0025).
@@ -292,14 +296,25 @@ func (m *Mixer) Handle(ev Event) []Action {
 	case ControlMoved:
 		m.controlMoved(&a, e)
 	case ButtonPressed:
+		if m.pressIgnored(&a, LED{Button: e.Button, Column: e.Column}) {
+			break
+		}
 		m.lockedPress(&a, LED{Button: e.Button, Column: e.Column})
 		m.buttonPressed(&a, e)
 	case ButtonReleased:
 		m.buttonReleased(&a, e)
 	case TransportPressed:
+		if m.pressIgnored(&a, LED{Transport: e.Button}) {
+			break
+		}
 		m.lockedPress(&a, LED{Transport: e.Button})
 		m.transportPressed(&a, e.Button)
 	case ControllerConnected:
+		if !e.Resync {
+			// A new session: only its own events follow. A resend of the
+			// LEDs (Resync) can still come from the old one (SVC-09).
+			m.inputClosed = false
+		}
 		m.syncLEDs(&a, true) // LED-07
 	case SystemResumed:
 		m.syncLEDs(&a, true) // LED-09
@@ -1260,11 +1275,28 @@ func (m *Mixer) decideController(a *actions) {
 		attrs = append(attrs, logattr.KeySessionID, m.front.SessionID)
 	}
 	a.notice(slog.LevelInfo, "another user is in front; releasing the controller", attrs...)
-	// The releases of held buttons will never arrive (INPUT-07).
+	// The releases of held buttons will never arrive (INPUT-07), and presses
+	// still queued behind this change must not start new held states.
 	before := m.talkOver()
 	m.endHeld(a, "controller_released", func(LED) bool { return true })
+	m.inputClosed = true
 	m.applyChange(a, before, Control{})
 	a.add(ReleaseController{}) // the service turns every LED off first (SVC-09)
+}
+
+// pressIgnored drops a press made before the controller was let go that
+// arrives after it, until the controller's next session connects. The events
+// of one session arrive in order, but the seat change comes from another
+// adapter: a press can wait in the queue behind it. Its release is never
+// read once the controller is closed, so a held state it started, such as
+// hold-to-talk, would never end (SVC-09, INPUT-07, INPUT-03). Releases and
+// moves are not dropped: they cannot start anything.
+func (m *Mixer) pressIgnored(a *actions, b LED) bool {
+	if !m.inputClosed {
+		return false
+	}
+	a.notice(slog.LevelDebug, "button ignored: the controller is let go", logattr.KeyButton, b.String())
+	return true
 }
 
 // ---- helpers -----------------------------------------------------------------
