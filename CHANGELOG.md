@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unaffected (#222).
 
 ### Documentation
+- The README, the configuration reference and the example configuration now say which
+  features are in the latest release (v0.3.0) and which only in the development
+  version, so nobody looks for an unreleased setting in a released package (#300).
 - Roadmap: new Phase 1.9, *Put Your Foot Down* (multiple devices and foot pedals,
   0.6.0); layouts move to 0.7.0, setup and tray to 0.8.0 (#245).
 - Known issues: start Spotify with `--audio-api=pulseaudio` so it keeps the volume

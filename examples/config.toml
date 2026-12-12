@@ -2,6 +2,7 @@
 # Location: ~/.config/apptrol/config.toml
 # The file is reloaded automatically when you save it.
 # Full reference: docs/config.md
+# This development-branch example labels settings not yet in v0.3.0.
 
 # ── Controller ────────────────────────────────────────────────────────────────
 [controller]
@@ -69,7 +70,7 @@ match = ["steam"]
 [inputs.mic]
 name  = "Microphone"
 match = ["GoXLR"]                  # part of the input device's name
-# To follow the desktop's default microphone, REPLACE match above with:
+# Unreleased: to follow the desktop's default microphone, REPLACE match above with:
 # device = "default"              # only "default"; never set both match and device
 # On a switch, mute follows this control; the new mic keeps its own volume
 # until you move the control. Held M, cough and talk-over end; hold-to-talk
@@ -86,9 +87,10 @@ match = ["GoXLR"]                  # part of the input device's name
 # own volume until you move the control, and the control's mute goes with it.
 # If the default is also a fixed output's device, the earlier control owns it
 # (sliders 1–8, then knobs 1–8); the other does nothing meanwhile.
-# Inputs and outputs can use `device`; apps require `match`.
+# Outputs can use `device` since v0.3.0; input `device` is unreleased.
+# Apps require `match`.
 # `type` and `talk_over_volume` are not allowed on outputs.
-# A player that sends its sound into an output of its own: add `player` to that
+# Unreleased: for a player that sends its sound into an output of its own, add `player` to that
 # output (only with match), and R on its column plays and pauses it.
 # [outputs.speakers]
 # name = "Speakers"
@@ -132,7 +134,7 @@ slider8 = "mic"
 #      "off"
 #   R  "off" (default), or a launcher
 # On a column with an output:  M = mute, S does nothing, R "off" (default) or a
-#   launcher; with `player`, R = play / pause that player ("play_pause", default).
+#   launcher; with unreleased `player`, R = play / pause that player ("play_pause", default).
 #
 # Launchers start an app: app = a desktop ID (`apptrol list apps` shows them), or
 # command = ["program", "argument"]. if_running = "start" (default) or "skip".
@@ -157,5 +159,5 @@ slider8 = "mic"
 
 # ── Media keys ────────────────────────────────────────────────────────────────
 # [media]
-# player = "spotify"               # pin ◀◀ ▶▶ ■ ▶ to one app, or an output with player
+# player = "spotify"               # pin ◀◀ ▶▶ ■ ▶ to one app; output with player: unreleased
 #                                  # (default: the most recent player)
