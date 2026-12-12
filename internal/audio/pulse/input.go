@@ -140,25 +140,20 @@ func (b *Backend) logInputAnswer(action, name string, answer, current uint64) {
 // settles its pending correction before the next notification (INPUT-09,
 // MUTE-07, ADR 0038).
 func (b *Backend) setSourceMute(k *conn, name string, muted bool) error {
-	want := muteWant{muted: muted, until: time.Now().Add(ownMute)}
-	b.mu.Lock()
-	if b.devMuteWant != nil {
-		b.devMuteWant[name] = want
-	}
-	b.mu.Unlock()
 	write := k.setSourceMute
 	if b.sourceMuteWrite != nil {
 		write = b.sourceMuteWrite
 	}
 	if err := write(name, muted); err != nil {
-		b.mu.Lock()
-		if b.devMuteWant[name] == want {
-			delete(b.devMuteWant, name) // a refused write has no echo (MUTE-07, ADR 0049)
-		}
-		b.mu.Unlock()
+		// A refused write has no echo, and an earlier accepted write's echo
+		// is still due. Its notification waits for wire, so recording only
+		// after success misses nothing (MUTE-07, ADR 0049).
 		return err
 	}
 	b.mu.Lock()
+	if b.devMuteWant != nil {
+		b.devMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
+	}
 	if g := b.devGuard[name]; g != nil {
 		g.readMuted, g.owedMute = &muted, false
 	}

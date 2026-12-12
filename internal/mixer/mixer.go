@@ -296,6 +296,14 @@ func (m *Mixer) Shutdown() []Action {
 			m.sendDeviceMute(&a, dev, true)
 		}
 	}
+	// A user's mute the audio server has not confirmed gets one last request,
+	// so a failure is logged as an error instead of passing in silence
+	// (INPUT-03, SVC-07, ADR 0049).
+	for _, dev := range slices.Sorted(maps.Keys(m.deviceMuteFailed)) {
+		if _, pending := m.deviceMutePending[dev]; !pending && m.deviceMuteFailed[dev].muted {
+			m.sendDeviceMute(&a, dev, true)
+		}
+	}
 	if undo {
 		m.applyChange(&a, before, Control{})
 	}
@@ -373,6 +381,8 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.deviceMuteChanged(&a, e)
 	case DeviceMuteResult:
 		m.deviceMuteResult(&a, e)
+	case DeviceMuteUnconfirmed:
+		m.deviceMuteUnconfirmed(&a, e)
 	case DeviceMuteRetry:
 		m.retryDeviceMute(&a, e.Device)
 	case DeviceRemoved:
@@ -655,9 +665,13 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 		m.deviceMuteSent[e.Name] = e.Muted
 		if c := m.controlOf[id]; c.Kind == Slider && m.holdToTalk(c.Column) {
 			// Apptrol alone decides in hold-to-talk: undo the change (INPUT-03).
-			a.notice(slog.LevelInfo, "changed outside Apptrol, but hold-to-talk decides",
-				m.aboutTarget(id, logattr.KeyDeviceName, e.Name, logattr.KeyMuted, e.Muted)...)
-			m.applyDeviceMute(a, e.Name, m.effectiveMute(id))
+			// A change to what Apptrol wants anyway, after an unconfirmed
+			// write, only confirms it (ADR 0049).
+			if e.Muted != m.effectiveMute(id) {
+				a.notice(slog.LevelInfo, "changed outside Apptrol, but hold-to-talk decides",
+					m.aboutTarget(id, logattr.KeyDeviceName, e.Name, logattr.KeyMuted, e.Muted)...)
+				m.applyDeviceMute(a, e.Name, m.effectiveMute(id))
+			}
 		} else {
 			m.followMute(a, id, e.Muted, logattr.KeyDeviceName, e.Name)
 		}
@@ -1207,9 +1221,11 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	}
 	m.setSetup(s)
 	for col := 1; col <= NumColumns; col++ {
-		c := Control{Slider, col}
-		if dev := m.deviceFor[old[c]]; dev != "" && (old[c] != m.setup.Assignments[c] || oldMuteModes[col] != m.inputMuteModes(col)) {
-			m.dropDeviceMuteFailure(a, dev)
+		// An input can sit on a knob too; moving it is a new request (INPUT-09, ADR 0049).
+		for _, c := range []Control{{Slider, col}, {Knob, col}} {
+			if dev := m.deviceFor[old[c]]; dev != "" && (old[c] != m.setup.Assignments[c] || oldMuteModes[col] != m.inputMuteModes(col)) {
+				m.dropDeviceMuteFailure(a, dev)
+			}
 		}
 	}
 	// A held state ends when its button's mode or its column's input changes (INPUT-07).

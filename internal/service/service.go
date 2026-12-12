@@ -582,11 +582,17 @@ func (s *service) handle(ev mixer.Event) {
 		next := queue[0]
 		queue = queue[1:]
 		for _, a := range s.m.Handle(next) {
-			if mute, ok := a.(mixer.SetDeviceMute); ok {
-				err := s.o.Audio.Apply(mute)
-				await := pulse.IsGone(err) || errors.Is(err, pulse.ErrNotConnected)
-				queue = append(queue, mixer.DeviceMuteResult{Device: mute.Device, Muted: mute.Muted, Err: err, AwaitAudio: await})
-			} else {
+			switch a := a.(type) {
+			case mixer.SetDeviceMute:
+				err := s.o.Audio.Apply(a)
+				queue = append(queue, mixer.DeviceMuteResult{Device: a.Device, Muted: a.Muted, Err: err, AwaitAudio: awaitAudio(err)})
+			case mixer.KeepDevice:
+				// A failed guard restore can leave the microphone live; the
+				// mixer asks again for its own mute (INPUT-03, ADR 0049).
+				if err := s.applyAudio(a); err != nil && !awaitAudio(err) {
+					queue = append(queue, mixer.DeviceMuteUnconfirmed{Device: a.Device, Err: err})
+				}
+			default:
 				s.do(a)
 			}
 		}
@@ -626,6 +632,29 @@ func (s *service) cancelDeviceMuteRetry(dev string) {
 	delete(s.deviceMuteTimers, dev)
 }
 
+// awaitAudio reports a failure that a device removal or a reconnect
+// snapshot settles, so retrying it now does not help (SVC-04, ADR 0049).
+func awaitAudio(err error) bool {
+	return pulse.IsGone(err) || errors.Is(err, pulse.ErrNotConnected)
+}
+
+// applyAudio carries out one audio action and logs a failure.
+func (s *service) applyAudio(a mixer.Action) error {
+	err := s.o.Audio.Apply(a)
+	switch {
+	case err == nil:
+	case awaitAudio(err):
+		// The app just ended, or the audio server is away; everything is
+		// applied again when it returns (SVC-04).
+		s.logFor(logattr.Audio).Debug("audio change not applied",
+			logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
+	default:
+		s.logFor(logattr.Audio).Warn("could not change the audio setting",
+			logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
+	}
+	return err
+}
+
 func (s *service) do(a mixer.Action) {
 	switch a := a.(type) {
 	case mixer.ScheduleDeviceMuteRetry:
@@ -634,19 +663,9 @@ func (s *service) do(a mixer.Action) {
 		s.cancelDeviceMuteRetry(a.Device)
 	case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.SetDeviceVolume,
 		mixer.SetOutputVolume, mixer.SetOutputMute, mixer.ReleaseOutput, mixer.KeepOutput, // output volume, mute and ownership (OUT-01, OUT-05, OUT-06, CTRL-06, ADR 0027)
-		mixer.ForgetOutputVolume, mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume: // default ownership (INPUT-09, OUT-03, ADR 0038)
-		err := s.o.Audio.Apply(a)
-		switch {
-		case err == nil:
-		case pulse.IsGone(err), errors.Is(err, pulse.ErrNotConnected):
-			// The app just ended, or the audio server is away; everything is
-			// applied again when it returns (SVC-04).
-			s.logFor(logattr.Audio).Debug("audio change not applied",
-				logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
-		default:
-			s.logFor(logattr.Audio).Warn("could not change the audio setting",
-				logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
-		}
+		mixer.ForgetOutputVolume, mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume, // default ownership (INPUT-09, OUT-03, ADR 0038)
+		mixer.SetDeviceMute: // handle and shutdown report its result; here it is at least applied and logged (ADR 0049)
+		_ = s.applyAudio(a)
 	case mixer.SetLED:
 		if s.released {
 			return // retry results can change LEDs after the controller was let go
@@ -767,8 +786,14 @@ func (s *service) applyFinalDeviceMute(a mixer.SetDeviceMute) {
 		log.Debug("retrying final microphone mute", logattr.KeyDeviceName, a.Device, logattr.KeyMuted, a.Muted,
 			logattr.Error(logattr.ErrAudioApply, err))
 		if err := s.o.Audio.Apply(a); err != nil {
-			log.Error("final microphone mute failed; the microphone may still be live", logattr.KeyDeviceName, a.Device,
-				logattr.KeyMuted, a.Muted, logattr.Error(logattr.ErrAudioApply, err))
+			if a.Muted {
+				log.Error("final microphone mute failed; the microphone may still be live", logattr.KeyDeviceName, a.Device,
+					logattr.KeyMuted, a.Muted, logattr.Error(logattr.ErrAudioApply, err))
+			} else {
+				// Ending a held cough at stop: the safe direction failed (ADR 0049).
+				log.Warn("final microphone unmute failed; the microphone may stay muted", logattr.KeyDeviceName, a.Device,
+					logattr.KeyMuted, a.Muted, logattr.Error(logattr.ErrAudioApply, err))
+			}
 			return
 		}
 	}

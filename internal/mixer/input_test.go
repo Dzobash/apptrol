@@ -445,3 +445,46 @@ func TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges(t *testing.T
 		})
 	}
 }
+
+func TestINPUT09_MovingAKnobInputEndsItsOldMuteRetry(t *testing.T) {
+	setup := testSetup()
+	delete(setup.Assignments, Control{Slider, 8})
+	setup.Assignments[Control{Knob, 8}] = "mic"
+	w := newWorld(t, setup, State{})
+	w.do(ControllerConnected{}, AudioSnapshot{Devices: []Device{goxlr}})
+	w.do(DeviceMuteChanged{Name: goxlr.Name, Muted: true}) // muted outside Apptrol (MUTE-07)
+	w.do(DeviceMuteUnconfirmed{Device: goxlr.Name, Err: errors.New("test server refused the mute")})
+	// The input moves from its knob to a hold-to-talk slider: a new request,
+	// not the old backoff (INPUT-09, ADR 0049).
+	moved := testSetup()
+	moved.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
+	w.do(ConfigChanged{Setup: moved})
+	var canceled, wrote bool
+	for _, a := range w.last {
+		switch a {
+		case CancelDeviceMuteRetry{Device: goxlr.Name}:
+			canceled = true
+		case SetDeviceMute{Device: goxlr.Name, Muted: true}:
+			wrote = true
+		}
+	}
+	if !canceled || !wrote {
+		t.Errorf("after moving the input: retry canceled=%v, mute written=%v; actions %v", canceled, wrote, w.last)
+	}
+}
+
+func TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute(t *testing.T) {
+	w := startedWith(t, nil, State{})
+	w.refuseDeviceMute(ButtonPressed{Button: ButtonM, Column: 8})
+	// The user muted the input and the server refused; stopping must not
+	// leave that in silence (INPUT-03, SVC-07, ADR 0049).
+	found := false
+	for _, a := range w.m.Shutdown() {
+		if a == (SetDeviceMute{Device: goxlr.Name, Muted: true}) {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("shutdown did not ask again for the unconfirmed microphone mute")
+	}
+}

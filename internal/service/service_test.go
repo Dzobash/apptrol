@@ -956,6 +956,56 @@ func TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff(t *testing.T) {
 	}
 }
 
+func TestINPUT03_RefusedGuardRestoreIsRetried(t *testing.T) {
+	s, events, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	var pending func()
+	s.o.DeviceMuteAfterFunc = func(_ time.Duration, fire func()) func() bool {
+		pending = fire
+		return func() bool {
+			stopped := pending != nil
+			pending = nil
+			return stopped
+		}
+	}
+	s.handle(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if ctl.led(m8) {
+		t.Fatal("M8 lit after an accepted mute")
+	}
+	var writes []bool
+	audio.apply = func(a mixer.Action) error {
+		switch a := a.(type) {
+		case mixer.KeepDevice:
+			return errors.New("test server refused the restored mute")
+		case mixer.SetDeviceMute:
+			writes = append(writes, a.Muted)
+		}
+		return nil
+	}
+	// A new identity of the device: the guard's restore of the mute is
+	// refused, so the microphone may be live (INPUT-03, LED-04, ADR 0049).
+	s.handle(mixer.DeviceAdded{Device: mixer.Device{Name: "test-mic", Generation: 2}})
+	if !ctl.led(m8) {
+		t.Error("M8 shows muted after the guard's restore was refused")
+	}
+	if pending == nil {
+		t.Fatal("no retry after the guard's restore was refused")
+	}
+	fire := pending
+	pending = nil
+	fire()
+	select {
+	case ev := <-events:
+		s.handle(ev)
+	default:
+		t.Fatal("retry timer did not send an event")
+	}
+	if len(writes) != 1 || !writes[0] || ctl.led(m8) {
+		t.Errorf("after the retry: mute writes %v, M8 lit=%v; want one mute and M8 off", writes, ctl.led(m8))
+	}
+}
+
 func TestSVC04_ReconnectReappliesAnUnconfirmedMicMute(t *testing.T) {
 	s, _, audio, _ := holdToTalkService(t)
 	ctl := s.ctl.(*fakeController)
@@ -1011,6 +1061,19 @@ func TestSVC07_ShutdownRetriesARefusedFinalMicMute(t *testing.T) {
 				t.Error("shutdown claimed the microphone stays muted after both attempts failed")
 			}
 		})
+	}
+}
+
+func TestSVC07_AFailedFinalUnmuteIsNotCalledLive(t *testing.T) {
+	s, _, audio, logs := holdToTalkService(t)
+	audio.apply = func(mixer.Action) error { return errors.New("test server refused the unmute") }
+	// Ending a held cough at stop asks for an unmute; failing leaves the
+	// microphone muted, the safe direction (SVC-07, ADR 0049).
+	s.applyFinalDeviceMute(mixer.SetDeviceMute{Device: "test-mic", Muted: false})
+	output := logs.String()
+	if !strings.Contains(output, `level=WARN msg="final microphone unmute failed; the microphone may stay muted"`) ||
+		strings.Contains(output, "may still be live") {
+		t.Errorf("unexpected log for a failed final unmute:\n%s", output)
 	}
 }
 

@@ -163,6 +163,15 @@ type DeviceMuteResult struct {
 	AwaitAudio bool // recovery comes from device removal or a reconnect snapshot
 }
 
+// DeviceMuteUnconfirmed reports that a write the adapter made on its own for
+// an owned device failed, such as restoring a mute the audio server changed
+// on a new device (KeepDevice). The device may hold a mute Apptrol did not
+// ask for (INPUT-03, ADR 0049).
+type DeviceMuteUnconfirmed struct {
+	Device string
+	Err    error
+}
+
 // DeviceMuteRetry asks the mixer to reconsider an unconfirmed mute (ADR 0049).
 type DeviceMuteRetry struct {
 	Device string
@@ -220,6 +229,7 @@ func (StreamMuteChanged) isEvent()      {}
 func (StreamCorkChanged) isEvent()      {}
 func (DeviceMuteChanged) isEvent()      {}
 func (DeviceMuteResult) isEvent()       {}
+func (DeviceMuteUnconfirmed) isEvent()  {}
 func (DeviceMuteRetry) isEvent()        {}
 func (ConfigChanged) isEvent()          {}
 func (PlayerSnapshot) isEvent()         {}

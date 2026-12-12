@@ -303,3 +303,32 @@ func TestINPUT09_PendingDebtSurvivesAnUnchangedReadAfterWindow(t *testing.T) {
 		t.Fatal("unchanged read lost pending mute debt")
 	}
 }
+
+func TestMUTE07_ARefusedInputMuteKeepsAnEarlierEcho(t *testing.T) {
+	r := newInputRig()
+	r.report(t)
+	r.b.devGuard[r.d.Name].until = time.Time{}
+	r.d.Muted = true
+	r.report(t)
+	refuse := false
+	refused := errors.New("test server refused the mute")
+	r.b.sourceMuteWrite = func(_ string, muted bool) error {
+		if refuse {
+			return refused
+		}
+		r.d.Muted = muted
+		return nil
+	}
+	if err := r.b.Apply(mixer.SetDeviceMute{Device: r.d.Name, Muted: false}); err != nil {
+		t.Fatalf("accepted unmute: %v", err)
+	}
+	refuse = true
+	if err := r.b.Apply(mixer.SetDeviceMute{Device: r.d.Name, Muted: true}); !errors.Is(err, refused) {
+		t.Fatalf("Apply = %v, want refusal", err)
+	}
+	// The unmute's notification is Apptrol's own echo, not an outside change
+	// that would cancel the mute's retry (MUTE-07, ADR 0049).
+	if got := r.report(t); len(got) != 0 {
+		t.Errorf("own unmute echo after a refused mute: got %v, want no events", got)
+	}
+}

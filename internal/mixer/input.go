@@ -163,6 +163,23 @@ func (m *Mixer) deviceMuteResult(a *actions, e DeviceMuteResult) {
 	m.syncLEDs(a, false)
 }
 
+// deviceMuteUnconfirmed treats a failed adapter write like a refused
+// SetDeviceMute of the owner's wish: M stays lit and the owner asks again
+// (INPUT-03, LED-04, ADR 0049).
+func (m *Mixer) deviceMuteUnconfirmed(a *actions, e DeviceMuteUnconfirmed) {
+	if _, ok := m.deviceMutePending[e.Device]; ok {
+		return // a write made after the failed one decides through its own result
+	}
+	for _, id := range m.inputTargets() {
+		if m.deviceFor[id] == e.Device {
+			want := m.effectiveMute(id)
+			m.deviceMutePending[e.Device] = want
+			m.deviceMuteResult(a, DeviceMuteResult{Device: e.Device, Muted: want, Err: e.Err})
+			return
+		}
+	}
+}
+
 func (m *Mixer) retryDeviceMute(a *actions, dev string) {
 	if failed, ok := m.deviceMuteFailed[dev]; !ok || failed.awaitAudio {
 		return

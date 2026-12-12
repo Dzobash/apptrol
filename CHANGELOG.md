@@ -43,8 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Microphone mute changes refused by the audio server are retried. The owning input's
-  M LED stays lit until the mute state is confirmed, and shutdown warns if its final
-  mute still fails after one retry (INPUT-03, LED-04, SVC-07, ADR 0049).
+  M LED stays lit until the mute state is confirmed, also when the audio server
+  refuses Apptrol's restore of a new microphone's mute. Shutdown asks once more for
+  an unconfirmed mute and logs an error if it still fails after one retry (INPUT-03,
+  LED-04, SVC-07, ADR 0049).
 - A button press made just before another user's session came to the front could
   still be acted on after Apptrol let go of the controller. Its release is never read
   then, so a hold-to-talk microphone could stay live, and a launcher could start an app.

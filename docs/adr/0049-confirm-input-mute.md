@@ -28,10 +28,18 @@ state. Losing the device or changing its owner or mute mode cancels its old retr
 A missing device or server connection also leaves a write unconfirmed. The existing
 removal or reconnect snapshot handles recovery in those cases (SVC-04).
 
-A refused write clears its expected PulseAudio echo so that a later outside change
-can still be recognised (MUTE-07). The new-device guard retains its existing rules.
-On shutdown the service reasserts the mute of each owned hold-to-talk microphone.
-If a final input mute write fails, it retries once immediately before closing audio.
+The adapter records an expected PulseAudio echo only after a write is accepted. A
+refused write leaves none, so a later outside change can still be recognised, and an
+earlier accepted write's echo is still expected (MUTE-07). The new-device guard
+retains its existing rules. When its own restore of a device's mute fails while the
+server stays connected, the service reports `DeviceMuteUnconfirmed` and the mixer
+treats it like a refused write of the owner's current mute: M stays lit and the
+retry rules above apply.
+
+On shutdown the service reasserts the mute of each owned hold-to-talk microphone and
+of each input whose user mute is still unconfirmed. If a final input mute write fails,
+it retries once immediately before closing audio. A failed final unmute, when a held
+cough ends at stop, leaves the microphone muted and is logged as a warning.
 
 | Level | Message | Attributes |
 |---|---|---|
@@ -40,6 +48,7 @@ If a final input mute write fails, it retries once immediately before closing au
 | Info | `microphone mute confirmed` | Device name, confirmed mute |
 | Debug | `retrying final microphone mute` | Device name, requested mute, error |
 | Error | `final microphone mute failed; the microphone may still be live` | Device name, requested mute, error |
+| Warn | `final microphone unmute failed; the microphone may stay muted` | Device name, requested mute, error |
 | Info | `final microphone mute applied` | Device name |
 
 ### Alternatives considered
@@ -52,6 +61,10 @@ If a final input mute write fails, it retries once immediately before closing au
   repeat that work on every attempt.
 
 ## Consequences
+
+`hold-to-talk input stays muted while Apptrol is stopped` (ADR 0020) is no longer
+logged: the final mute is confirmed by `final microphone mute applied` or reported as
+failed.
 
 The mixer retains mute policy and the service owns retry timing. A microphone can
 remain in its prior state while the server refuses every write, so the LED indicates

@@ -113,3 +113,29 @@ imitated by `TestIntegration_INPUT09_NewDefaultDefendsReportedRestores`.
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-INPUT-003 — A refused microphone mute stays visible and is retried
+
+Covers: INPUT-03, LED-04, MUTE-07, SVC-07 · [ADR 0049](../../adr/0049-confirm-input-mute.md)
+Type: Automated
+
+A live audio server cannot be made to refuse a mute write on demand, so this case is
+automated only. The tests imitate the refusal and check that M8 stays lit while the
+mute is unconfirmed, that retries back off and stop on confirmation, ownership or
+mode changes, that a refused restore of a new microphone's mute is retried, that a
+refused write does not hide an outside change or Apptrol's own earlier echo, and that
+shutdown asks once more for an unconfirmed mute.
+
+Automated: `TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff`,
+`TestINPUT03_RefusedGuardRestoreIsRetried`, `TestINPUT03_StaleMuteResultDoesNotScheduleAWrite`,
+`TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute`,
+`TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges`,
+`TestINPUT09_MovingAKnobInputEndsItsOldMuteRetry`,
+`TestLED04_UnconfirmedMuteShowsTheMicrophoneMayBeLive`,
+`TestMUTE07_ARefusedInputMuteDoesNotHideAnOutsideChange`,
+`TestMUTE07_ARefusedInputMuteKeepsAnEarlierEcho`,
+`TestSVC04_ReconnectReappliesAnUnconfirmedMicMute`, and
+`TestSVC07_ShutdownRetriesARefusedFinalMicMute`.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

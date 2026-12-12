@@ -97,7 +97,7 @@ microphone is live (LED-04). Push-to-talk is another way to use that same button
    | info | `talk-over mutes app: its control has not been moved yet` | (the muted app's control) |
    | info | `hold-to-talk live`, `hold-to-talk muted` | |
    | info | `changed outside Apptrol, but hold-to-talk decides` | `apptrol.device.name` |
-   | info | `hold-to-talk input stays muted while Apptrol is stopped` | |
+   | info | `hold-to-talk input stays muted while Apptrol is stopped` (replaced by ADR 0049's final mute messages) | |
    | info | `held state ended` | `apptrol.held.reason` (`controller_disconnected`, `config_changed`, `stopping`) |
    | debug | `button has no function: its mode is off` | |
 
