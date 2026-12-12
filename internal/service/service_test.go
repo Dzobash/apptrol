@@ -1124,7 +1124,15 @@ func TestSVC13_StatusLineFollowsTheController(t *testing.T) {
 	e.send(mixer.ControllerConnected{Resync: true})
 	e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
 	e.waitStatus(statusLine("controller not found")) // until the controller connects again
+	// Nor does the connect of a session opened before the release: it has
+	// the old epoch (SVC-09, SVC-13).
 	e.send(mixer.ControllerConnected{})
+	e.send(slider(1, 64)) // a later event, to know the connect was handled
+	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: 64.0 / 127})
+	if got := e.status.last(); got != statusLine("controller not found") {
+		t.Errorf("status after a stale connect = %q, want controller not found", got)
+	}
+	e.send(mixer.ControllerConnected{Epoch: 1})
 	e.waitStatus(statusLine("controller connected · 3 controls assigned"))
 }
 

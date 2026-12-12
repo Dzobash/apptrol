@@ -155,6 +155,13 @@ func (d *Device) Take(epoch uint64) {
 	d.wakeUp()
 }
 
+// currentEpoch returns the epoch of the last Take (SVC-09).
+func (d *Device) currentEpoch() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.epoch
+}
+
 func (d *Device) wakeUp() {
 	select {
 	case d.wake <- struct{}{}:
@@ -221,6 +228,10 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 		if wasReleased {
 			wasReleased, taken, lastProblem = false, time.Now(), ""
 		}
+		// The epoch before opening: a release and take-back while the file
+		// is being opened change it, and session then drops the file
+		// (SVC-09, INPUT-07).
+		openEpoch := d.currentEpoch()
 		wait := d.poll
 		path, err := d.find()
 		if err == nil && missing {
@@ -262,14 +273,20 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			lastProblem = ""
-			err := d.session(ctx, path, f, out)
+			err := d.session(ctx, path, f, out, openEpoch)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if d.released.Load() {
-				// Let go on purpose; the mixer already ended held states (SVC-09).
+			if d.released.Load() || d.currentEpoch() != openEpoch {
+				// Let go on purpose; the mixer already ended held states
+				// (SVC-09). It may have been taken back already: then no
+				// disconnect is reported, and the grace after a take-back
+				// applies (SVC-11).
 				if !errors.Is(err, errReleased) {
 					d.log.Info("controller released", logattr.KeyMIDIDevice, path)
+				}
+				if !d.released.Load() {
+					taken, lastProblem = time.Now(), ""
 				}
 				continue
 			}
@@ -328,11 +345,16 @@ func reason(err error) string {
 }
 
 // session reads one connected controller until it goes away or ctx ends.
-func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event) error {
+//
+// openEpoch is the epoch read before f was opened. If a release came since,
+// with or without a take-back, f is dropped unread: it may hold bytes from
+// before the release or from the other user's session (SVC-09, INPUT-07).
+func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event, openEpoch uint64) error {
 	d.mu.Lock()
-	if d.released.Load() {
+	if d.released.Load() || d.epoch != openEpoch {
 		// Release came between opening and now; checked under the lock it
-		// takes, so one of the two always sees the other.
+		// takes, so one of the two always sees the other. A take-back since
+		// changed the epoch.
 		d.mu.Unlock()
 		_ = f.Close()
 		return errReleased
@@ -340,7 +362,6 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 	d.cur = f
 	d.curPath = path
 	d.lastWriteErr = "" // a new session ends the last outage's logging
-	epoch := d.epoch    // read with released: this session belongs to the last Take
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
@@ -365,7 +386,7 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 			return false
 		}
 	}
-	if !send(mixer.ControllerConnected{Epoch: epoch}) {
+	if !send(mixer.ControllerConnected{Epoch: openEpoch}) {
 		return ctx.Err()
 	}
 	// Send the LED state again once the controller has surely started up.

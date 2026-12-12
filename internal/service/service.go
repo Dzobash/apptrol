@@ -155,6 +155,9 @@ type service struct {
 	connected, released, stopping bool
 	controls                      int
 	status                        string
+	// epoch is the mixer's epoch from the last TakeController: only a connect
+	// of a session opened since counts as connected (SVC-09, SVC-13).
+	epoch uint64
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -492,7 +495,8 @@ func (s *service) configChanged(ch config.Change) {
 func (s *service) trackController(ev mixer.Event) {
 	switch e := ev.(type) {
 	case mixer.ControllerConnected:
-		if !e.Resync {
+		// A session opened before the last release reports an older epoch.
+		if !e.Resync && e.Epoch == s.epoch {
 			s.connected = !s.released
 		}
 	case mixer.ControllerDisconnected:
@@ -609,7 +613,7 @@ func (s *service) do(a mixer.Action) {
 		s.updateStatus()
 	case mixer.TakeController:
 		s.ctl.Take(a.Epoch) // ControllerConnected follows, and with it the LEDs (LED-07)
-		s.released = false
+		s.released, s.epoch = false, a.Epoch
 		s.updateStatus()
 	case mixer.StateChanged:
 		s.saver.Request(s.m.Snapshot())

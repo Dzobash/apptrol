@@ -78,6 +78,7 @@ type fakePort struct {
 
 	mu      sync.Mutex
 	written bytes.Buffer
+	closed  bool
 }
 
 func newFakePort() *fakePort {
@@ -91,7 +92,18 @@ func (p *fakePort) Write(b []byte) (int, error) {
 	defer p.mu.Unlock()
 	return p.written.Write(b)
 }
-func (p *fakePort) Close() error { return p.r.Close() }
+func (p *fakePort) Close() error {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	return p.r.Close()
+}
+
+func (p *fakePort) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
 func (p *fakePort) out() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -138,6 +150,10 @@ type harness struct {
 	present bool  // find succeeds
 	openErr error // open fails with this
 	ports   []*fakePort
+	// gate, if set, holds the next open after it signals entered: the test
+	// can then act while Run is between opening the file and its session.
+	gate    chan struct{}
+	entered chan struct{}
 }
 
 func newHarness(t *testing.T) *harness { return newHarnessWith(t, make(chan mixer.Event, 64)) }
@@ -170,6 +186,14 @@ func newHarnessAt(t *testing.T, events chan mixer.Event, present bool, openErr e
 		return "/dev/snd/midiC1D0", nil
 	}
 	h.d.open = func(string) (io.ReadWriteCloser, error) {
+		h.mu.Lock()
+		gate, entered := h.gate, h.entered
+		h.gate = nil
+		h.mu.Unlock()
+		if gate != nil {
+			entered <- struct{}{}
+			<-gate
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.openErr != nil {
@@ -750,5 +774,37 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	}
 	if n := h.log.count("no permission"); n != 0 {
 		t.Errorf("permission error logged right after Take:\n%s", h.log.String())
+	}
+}
+
+// A file opened before a release and a take-back that both happened while
+// Run was between opening it and starting its session belongs to neither: it
+// may hold bytes from before the release or from the other user's session.
+// It is closed unread, and the controller is opened again for the new epoch
+// (SVC-09, INPUT-07).
+func TestSVC09_AFileOpenedAcrossReleaseAndTakeIsDropped(t *testing.T) {
+	h := newHarnessAt(t, make(chan mixer.Event, 64), false, nil, 0)
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	h.mu.Lock()
+	h.gate, h.entered, h.present = gate, entered, true
+	h.mu.Unlock()
+	<-entered // Run is opening the file
+	h.d.Release()
+	h.d.Take(1)
+	close(gate) // the open returns a file from before the release
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
+		t.Fatalf("got %v, want ControllerConnected{Epoch: 1}", ev)
+	}
+	if n := h.opened(); n != 2 {
+		t.Fatalf("opened %d times, want the stale file and a new one", n)
+	}
+	h.mu.Lock()
+	stale, fresh := h.ports[0], h.ports[1]
+	h.mu.Unlock()
+	if !stale.isClosed() || fresh.isClosed() {
+		t.Errorf("stale closed = %v, new closed = %v; want only the stale one closed", stale.isClosed(), fresh.isClosed())
+	}
+	if n := h.log.count("controller disconnected"); n != 0 {
+		t.Errorf("a release and take-back were logged as a disconnect:\n%s", h.log.String())
 	}
 }

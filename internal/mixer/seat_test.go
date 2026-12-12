@@ -235,3 +235,16 @@ func TestSVC09_StaleConnectAfterReleaseByReloadDoesNotReopenInput(t *testing.T) 
 	w.wantController(ReleaseController{})
 	w.wantMic(true)
 }
+
+// An older epoch than 0 is stale too: a session of the first take-back whose
+// connect arrives after the second release (SVC-09, INPUT-07).
+func TestSVC09_ConnectOfAnEarlierTakeBackIsStale(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{}).do(alice)
+	w.do(bob, alice, bob, alice) // two releases and take-backs: epoch 2
+	w.wantController(ReleaseController{}, TakeController{Epoch: 1}, ReleaseController{}, TakeController{Epoch: 2})
+	w.do(ControllerConnected{Epoch: 1}, ButtonPressed{ButtonM, 8})
+	w.wantMic(true)
+	w.do(ControllerConnected{Epoch: 2})
+	w.press(ButtonM, 8)
+	w.wantMic(false)
+}
