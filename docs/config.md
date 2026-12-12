@@ -580,7 +580,7 @@ when talk-over ends.
 |---|---|
 | `app` | A desktop ID, e.g. `"com.obsproject.Studio"` or `"firefox_firefox"` (`apptrol list apps` shows them). |
 | `command` | A program and its arguments, run without a shell: `["konsole", "-e", "htop"]`. Use `["sh", "-c", "…"]` for pipes. |
-| `if_running` | `"start"` (default): start it on every press. `"skip"`: not if it already runs. |
+| `if_running` | `"start"` (default): start it on every press. `"skip"`: not if it already runs, and not if Apptrol cannot tell (systemd or the process list could not be read); the log then has a warning. |
 | `when_locked` | `false` (default): the button starts nothing while the screen is locked. `true`: it does, for anyone at the controller; see below. |
 
 Set `app` or `command`, not both.

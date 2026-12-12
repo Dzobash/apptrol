@@ -2,6 +2,8 @@ package launcher
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -172,5 +174,138 @@ func TestLAUNCH07_OnlyTransportFailureClosesConnection(t *testing.T) {
 				t.Errorf("closes = %d, want %d", n, tc.wantClose)
 			}
 		})
+	}
+}
+
+// An answer that could not be found is not an answer "no" (LAUNCH-07, ADR 0019
+// point 6). When no check finds the app and one failed, Apptrol cannot tell
+// whether it runs: with if_running = "skip" it then starts nothing, because
+// the owner asked for no second copy, and logs a warning with error.type and
+// exception.message (LOG-12) instead of "app not running". A press that does
+// nothing is repaired by pressing again or by if_running = "start"; a second
+// copy has to be closed by hand.
+
+var errUnitLookup = dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"lookup refused"})
+
+// wantInconclusive checks that nothing was started and that the log names the
+// failed check, not an absent app.
+func wantInconclusive(t *testing.T, name string, sys *fakeSystemd, log fmt.Stringer, wantMessage string) {
+	t.Helper()
+	if len(sys.units) != 0 {
+		t.Errorf("%s: started an app although the check failed; log:\n%s", name, log.String())
+	}
+	if strings.Contains(log.String(), "app not running") {
+		t.Errorf("%s: a failed check was logged as an absent app:\n%s", name, log.String())
+	}
+	for _, want := range []string{
+		"could not tell whether the app runs; not started", "level=WARN",
+		"error.type=running_check_failed", "exception.message=", wantMessage,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("%s: log lacks %q:\n%s", name, want, log.String())
+		}
+	}
+}
+
+func TestLAUNCH07_FailedUnitLookupIsNotAnAbsentApp(t *testing.T) {
+	// A wrapper and a D-Bus-only app have no process to look for: the units
+	// are the only evidence there is.
+	for _, id := range []string{"org.example.Flat", "org.example.Bus"} {
+		sys := &fakeSystemd{listErr: errUnitLookup}
+		s, log, activated := newTestStarter(skipApps, sys)
+		s.procDir = fakeProc(t, "/usr/bin/flatpak") // must not count
+		s.start(skipLaunch(id))
+		wantInconclusive(t, id, sys, log, "lookup refused")
+		if len(*activated) != 0 {
+			t.Errorf("%s: activated over D-Bus although the check failed", id)
+		}
+	}
+}
+
+func TestLAUNCH07_NoConnectionToSystemdIsNotAnAbsentApp(t *testing.T) {
+	sys := &fakeSystemd{}
+	s, log, activated := newTestStarter(skipApps, sys)
+	s.connect = func(context.Context) (systemd, error) { return nil, errors.New("no session bus") }
+	s.start(skipLaunch("org.example.Bus"))
+	wantInconclusive(t, "no connection", sys, log, "no session bus")
+	if len(*activated) != 0 {
+		t.Error("activated over D-Bus although the check failed")
+	}
+}
+
+func TestLAUNCH07_UnreadableProcessDirectoryIsNotAnAbsentApp(t *testing.T) {
+	// The units answered "none", but the process check could not run.
+	sys := &fakeSystemd{}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = filepath.Join(t.TempDir(), "missing")
+	s.start(skipLaunch("discord"))
+	wantInconclusive(t, "unreadable process directory", sys, log, "missing")
+}
+
+func TestLAUNCH07_FailedUnitLookupWithCleanProcessListIsInconclusive(t *testing.T) {
+	// Units are the only way to find an app whose wrapper hides its program
+	// name, so a process list without a match does not make up for them.
+	sys := &fakeSystemd{listErr: errUnitLookup}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = fakeProc(t, "/usr/bin/other")
+	s.start(skipLaunch("discord"))
+	wantInconclusive(t, "failed unit lookup, no process", sys, log, "lookup refused")
+}
+
+func TestLAUNCH07_FoundByProcessDespiteFailedUnitLookup(t *testing.T) {
+	// A positive answer stands even when another check failed; the failure is
+	// still logged (LOG-12).
+	sys := &fakeSystemd{listErr: errUnitLookup}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = fakeProc(t, "/usr/bin/discord")
+	s.start(skipLaunch("discord"))
+	if len(sys.units) != 0 {
+		t.Errorf("started although the process runs; log:\n%s", log.String())
+	}
+	for _, want := range []string{
+		"app already running; not started", "running_found_by=process",
+		"a check whether the app runs failed", "error.type=running_check_failed", "lookup refused",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, log.String())
+		}
+	}
+}
+
+func TestLAUNCH07_ConfirmedAbsenceStartsWithoutWarning(t *testing.T) {
+	// Every check that applies ran and found nothing: that is an answer.
+	for id, argv0 := range map[string]string{
+		"discord":          "/usr/bin/other",   // units and processes
+		"org.example.Flat": "/usr/bin/flatpak", // wrapper: units only
+		"org.example.Bus":  "/usr/bin/other",   // D-Bus only: units only
+	} {
+		sys := &fakeSystemd{}
+		s, log, activated := newTestStarter(skipApps, sys)
+		s.procDir = fakeProc(t, argv0)
+		s.start(skipLaunch(id))
+		if len(sys.units)+len(*activated) != 1 {
+			t.Errorf("%s: not started; log:\n%s", id, log.String())
+		}
+		if !strings.Contains(log.String(), "app not running") {
+			t.Errorf("%s: log lacks \"app not running\":\n%s", id, log.String())
+		}
+		for _, bad := range []string{"level=WARN", "error.type"} {
+			if strings.Contains(log.String(), bad) {
+				t.Errorf("%s: confirmed absence logged %q:\n%s", id, bad, log.String())
+			}
+		}
+	}
+}
+
+func TestLAUNCH06_StartDoesNotCheckAndIsNotBlockedByAFailedCheck(t *testing.T) {
+	sys := &fakeSystemd{listErr: errUnitLookup}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = filepath.Join(t.TempDir(), "missing")
+	s.start(launchOf("discord")) // if_running = "start" (default)
+	if len(sys.units) != 1 {
+		t.Errorf("if_running = start must always start; log:\n%s", log.String())
+	}
+	if strings.Contains(log.String(), "error.type=running_check_failed") {
+		t.Errorf("checked although if_running = start:\n%s", log.String())
 	}
 }

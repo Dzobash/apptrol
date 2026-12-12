@@ -809,6 +809,9 @@ Launcher buttons (ADR 0019, LAUNCH-*):
   the desktop ID in their name, in both spellings (as written and escaped), then the
   user's processes in `/proc` by program name. Steam games are passed to Steam
   unchecked; wrappers (`flatpak`, shells, …) are looked for only by unit.
+  A check that fails is not "not running": if no check found the app and one failed,
+  the app is not started and a warning (`error.type=running_check_failed`) says why;
+  an app found by one check counts as running although another failed (LAUNCH-07, #296).
 - **The connection** to the systemd user manager is opened on the first press. The
   10-second press timeout includes dialing, authenticating, saying `Hello` and registering
   for job signals. Other presses share the setup attempt and can stop waiting when

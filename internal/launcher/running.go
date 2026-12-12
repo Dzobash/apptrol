@@ -2,6 +2,8 @@ package launcher
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +29,22 @@ import (
 // starts a running game twice, so Steam games are passed on unchecked.
 // Programs that only start another one (flatpak, a shell, …) say nothing
 // about which app runs, so step 2 is skipped for them.
+//
+// Three answers, not two (LAUNCH-07, #296): the app runs; it does not run,
+// because every check that applies ran and found nothing; or Apptrol cannot
+// tell, because a check failed (systemd could not be asked, /proc could not be
+// read) and no other check found the app. A failed check is never taken as
+// "not running". A positive answer stands even when another check failed.
+//
+// When Apptrol cannot tell, the app is NOT started. The owner chose
+// if_running = "skip" to avoid a second copy, and a wrong guess in one
+// direction costs more than in the other: a press that did nothing is put
+// right by pressing again (the warning says why it did nothing), while a
+// second copy has to be found and closed by hand, and some apps cannot run
+// twice. The cost is that a check that fails every time leaves the button
+// idle, which is why the warning names the failed check and if_running =
+// "start" is the way out. This also follows the other fail-closed rule for
+// launchers, the lock screen (LAUNCH-13).
 
 // Ways an app was found running (apptrol.launcher.running_found_by).
 const (
@@ -90,11 +108,13 @@ func globEscape(s string) string {
 }
 
 // runningProcess returns the name of a program of the current user that
-// runs under one of the names, or "".
-func runningProcess(procDir, program string) string {
+// runs under the name, or "". The error says that the process list could not
+// be read, which is not the same as nothing found. A single process that ends
+// while it is looked at is not an error: its folder is gone, that is all.
+func runningProcess(procDir, program string) (string, error) {
 	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("reading the process list: %w", err)
 	}
 	uid, self := uint32(os.Getuid()), os.Getpid()
 	for _, e := range entries {
@@ -116,10 +136,10 @@ func runningProcess(procDir, program string) string {
 		}
 		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
 		if filepath.Base(argv0) == program {
-			return program
+			return program, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // runningCheck is the outcome of checking whether an app runs.
@@ -129,6 +149,15 @@ type runningCheck struct {
 	what    string // the unit or the program found
 	checked string // what was looked at, for the log
 	steam   bool   // a Steam game: not checked, Steam decides
+	// failed is why a check could not be made, or nil. With running it is only
+	// to be logged; without running the app may still run (inconclusive).
+	failed error
+}
+
+// inconclusive reports that Apptrol cannot tell whether the app runs: a check
+// failed and no other check found it. Steam games are not checked at all.
+func (c runningCheck) inconclusive() bool {
+	return !c.running && !c.steam && c.failed != nil
 }
 
 // checkRunning looks for an app with the desktop ID (or a command's unit
@@ -149,7 +178,8 @@ func (s *Starter) checkRunning(ctx context.Context, id string, argv []string) ru
 		if sys != nil && systemdTransportError(sys, err) {
 			s.dropConn(sys, err)
 		}
-		c.checked += " (could not ask systemd: " + err.Error() + ")"
+		c.checked += " (could not ask systemd)"
+		c.failed = fmt.Errorf("asking systemd for the app's units: %w", err)
 	case len(names) > 0:
 		return runningCheck{running: true, foundBy: foundByUnit, what: names[0].Name}
 	}
@@ -162,8 +192,15 @@ func (s *Starter) checkRunning(ctx context.Context, id string, argv []string) ru
 		return c
 	}
 	c.checked += "; processes named " + program
-	if p := runningProcess(s.procDir, program); p != "" {
-		return runningCheck{running: true, foundBy: foundByProcess, what: p}
+	p, err := runningProcess(s.procDir, program)
+	if err != nil {
+		c.checked += " (could not read the process list)"
+		c.failed = errors.Join(c.failed, err)
+		return c
+	}
+	if p != "" {
+		// Found, whatever failed before: c.failed stays, to be logged.
+		c.running, c.foundBy, c.what = true, foundByProcess, p
 	}
 	return c
 }
