@@ -16,7 +16,7 @@ for unit in systemd-networkd-wait-online.service NetworkManager-wait-online.serv
     test "$(systemctl is-enabled "$unit" || :)" = masked
 done
 while ((SECONDS < deadline)); do
-    if runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1500 systemctl --user show-environment >/dev/null 2>&1; then
+    if runuser -u you -- env XDG_RUNTIME_DIR=/run/user/1500 systemctl --user show-environment >/dev/null 2>&1; then
         echo 'PASS: systemd PID 1, ordinary user manager, network isolation and every limit'
         exit 0
     fi

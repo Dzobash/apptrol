@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- The package install check in containers now also compares the installed program's
+  embedded commit with the checked-out source, so a stale package renamed to look like
+  today's build fails instead of passing (QA-17, #301).
 - A launcher with `if_running = "skip"` no longer starts a second copy of an app when
   Apptrol cannot tell whether it runs. A failed systemd unit lookup or an unreadable
   process used to count as "not running"; now Apptrol does not start the app and logs
