@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- When the desktop session bus breaks, the playback LEDs (R and ▶) go dark at once
+  instead of showing the last players until the reconnect, the solo Status line
+  counts only sound that still plays, and a late pause timer can no longer act on a
+  player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
   `systemd-run --user` and `--`) before checking the wrapped program, while leaning
