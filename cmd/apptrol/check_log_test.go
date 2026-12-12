@@ -32,6 +32,19 @@ func TestLOG06_CheckLogPath(t *testing.T) {
 	if err := os.Symlink(dataDir, filepath.Join(dir, "state-dir")); err != nil {
 		t.Fatal(err)
 	}
+	// real/sub, other/link → real/sub, and a folder at an archive name.
+	realDir := filepath.Join(dir, "real")
+	for _, d := range []string{filepath.Join(realDir, "sub"), filepath.Join(dir, "other"), filepath.Join(dir, "apptrol.log.3")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(realDir, "sub"), filepath.Join(dir, "other", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realDir, "apptrol.log.5"), filepath.Join(dir, "linked.toml")); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tt := range []struct {
 		name, configFlag, logPath, problem string
@@ -48,6 +61,11 @@ func TestLOG06_CheckLogPath(t *testing.T) {
 		{"config at an archive name through a symlinked folder", filepath.Join(dataDir, "x.log.100"), filepath.Join(dir, "state-dir", "x.log"), "configuration file"},
 		{"config name rotation never writes", filepath.Join(dir, "apptrol.log.07"), filepath.Join(dir, "apptrol.log"), ""},
 		{"config name beyond the archives", filepath.Join(dir, "apptrol.log.101"), filepath.Join(dir, "apptrol.log"), ""},
+		// The kernel takes ".." after other/link, so this opens real/apptrol.log.1.
+		{"config at an archive name with .. after a symlink", dir + "/other/link/../apptrol.log.1", filepath.Join(realDir, "apptrol.log"), "configuration file"},
+		{"config linked to a log archive", filepath.Join(dir, "linked.toml"), filepath.Join(realDir, "apptrol.log"), "configuration file"},
+		{"config in a folder at a log archive name", filepath.Join(dir, "apptrol.log.3", "config.toml"), filepath.Join(dir, "apptrol.log"), "configuration file"},
+		{"archive-named folder beside another log", filepath.Join(dir, "apptrol.log.3", "config.toml"), filepath.Join(realDir, "apptrol.log"), ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := tt.configFlag

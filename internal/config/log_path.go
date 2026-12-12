@@ -41,32 +41,94 @@ func (l Log) ValidateFilePath(configPath, statePath string) error {
 	return nil
 }
 
-// isLogArchive reports whether rotation can rename or remove protected as one
-// of the log's numbered files: the same folder, links resolved, and the name
-// <log name>.<1…100>. Rotation renames and removes a link at such a name, not
-// its target, so the last name is compared as it is written (LOG-07, #298).
+// isLogArchive reports whether rotation can rename or remove protected, or a
+// folder or link on its way, as one of the log's numbered files
+// <log name>.<1…100> (LOG-07, #298). Rotation acts on such a name itself, so a
+// link counts at its own name and, through its target, at every name the
+// target passes too. Both paths are walked as the kernel opens them.
 func isLogArchive(logPath, protected string) bool {
 	if protected == "" {
 		return false
 	}
-	if !filepath.IsAbs(protected) {
-		dir, err := os.Getwd()
-		if err != nil {
-			return false
-		}
-		protected = filepath.Join(dir, protected)
+	logPath, err := absolutePath(logPath)
+	if err != nil {
+		return false
 	}
-	logDir, logName := filepath.Split(filepath.Clean(logPath))
-	dir, name := filepath.Split(filepath.Clean(protected))
+	if protected, err = absolutePath(protected); err != nil {
+		return false
+	}
+	cut := strings.LastIndexFunc(logPath, isSeparator) + 1
+	logName := logPath[cut:]
+	if logName == "" || logName == "." || logName == ".." {
+		return false
+	}
+	logDir := walkPath(logPath[:cut], nil)
+	found := false
+	walkPath(protected, func(dir, name string) {
+		found = found || dir == logDir && isArchiveName(name, logName)
+	})
+	return found
+}
+
+// isArchiveName reports whether name is one rotation writes or removes:
+// <log name>.<N>, N 1…100 with no leading zero.
+func isArchiveName(name, logName string) bool {
 	n, ok := strings.CutPrefix(name, logName+".")
 	if !ok {
 		return false
 	}
 	i, err := strconv.Atoi(n)
-	if err != nil || i < 1 || i > MaxLogArchives || strconv.Itoa(i) != n {
-		return false
+	return err == nil && i >= 1 && i <= MaxLogArchives && strconv.Itoa(i) == n
+}
+
+// absolutePath keeps a relative path as written after the working folder, so
+// a ".." after a link is still taken after the link is followed.
+func absolutePath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
 	}
-	return filepath.Clean(resolveFilePath(logDir, 40)) == filepath.Clean(resolveFilePath(dir, 40))
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return dir + string(filepath.Separator) + path, nil
+}
+
+// walkPath follows an absolute path name by name as the kernel does when it
+// opens it: each link is replaced by its target, and ".." leaves the real
+// folder reached so far. visit, if set, sees every name passed with the real
+// folder holding it. Missing names are kept as written. It returns the
+// resolved path, following at most 40 links as Linux does.
+func walkPath(path string, visit func(dir, name string)) string {
+	vol := filepath.VolumeName(path)
+	dir := vol + string(filepath.Separator)
+	names := strings.FieldsFunc(path[len(vol):], isSeparator)
+	for linksLeft := 40; len(names) > 0; {
+		name := names[0]
+		names = names[1:]
+		switch name {
+		case ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		if visit != nil {
+			visit(dir, name)
+		}
+		next := filepath.Join(dir, name)
+		if target, err := os.Readlink(next); err == nil && linksLeft > 0 {
+			linksLeft--
+			if filepath.IsAbs(target) {
+				vol := filepath.VolumeName(target)
+				dir, target = vol+string(filepath.Separator), target[len(vol):]
+			}
+			names = append(strings.FieldsFunc(target, isSeparator), names...)
+			continue
+		}
+		dir = next
+	}
+	return dir
 }
 
 type fileIdentity struct {
@@ -128,4 +190,9 @@ func resolveFilePath(path string, linksLeft int) string {
 		return resolveFilePath(target, linksLeft-1)
 	}
 	return filepath.Join(resolveFilePath(parent, linksLeft), name)
+}
+
+// isSeparator accepts '/' everywhere and the platform's own separator.
+func isSeparator(r rune) bool {
+	return r == '/' || r == filepath.Separator
 }

@@ -99,8 +99,9 @@ Tests: `TestLOG06_CheckLogPath` in `cmd/apptrol/check_log_test.go`, and
 
 A path to the selected configuration or saved-state file, including aliases,
 is rejected before the logger can append to or rotate either file, and so is a
-configuration file at one of the log's numbered archive names (`<log>.1` to `<log>.100`). The diagnostic
-names the conflict. A separate log path is accepted and continues receiving
+configuration file that rotation could rename or remove: at one of the log's numbered
+archive names (`<log>.1` to `<log>.100`), inside a folder with such a name, or linked
+to one, with any `..` taken after a link as Linux does. The diagnostic names the conflict. A separate log path is accepted and continues receiving
 records after a rejected reload, with the previous layout still in use.
 
 **Result:** Pass / Fail / Blocked
