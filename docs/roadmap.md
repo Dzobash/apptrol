@@ -149,7 +149,7 @@ on-screen display still needs a trial on GNOME. The on-screen display moved to P
 still load with a warning, and the hardware checklist, including the new output rows,
 passes on an installed release candidate.
 
-**Follow-up after 0.3.0:** inputs follow the server's default microphone, using
+**Unreleased follow-up after 0.3.0:** inputs follow the server's default microphone, using
 the same selector and ownership rule as outputs. Switching ends held states;
 hold-to-talk needs a fresh press (INPUT-09, CFG-20, #221,
 [input cases](testing/cases/input.md)). The installed-candidate checks are pending.
@@ -170,7 +170,7 @@ display differs per desktop and needs a trial on GNOME first (#116).
 - [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (ADR 0020)
 - [ ] Decision record for the LED language: steady, blinking by itself, blinking on request, per screen state
 - [ ] LEDs show problems, solo on a silent app, the media keys' column, and a service menu ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103), [#108](https://github.com/Dzobash/apptrol/issues/108))
-- [x] R plays and pauses a player that plays into its own output: `player` on outputs, also for `[media] player` ([#231](https://github.com/Dzobash/apptrol/issues/231), [ADR 0045](adr/0045-a-player-list-on-outputs.md))
+- [x] Unreleased: R plays and pauses a player that plays into its own output: `player` on outputs, also for `[media] player` ([#231](https://github.com/Dzobash/apptrol/issues/231), [ADR 0045](adr/0045-a-player-list-on-outputs.md))
 - [x] Media players: every player name of one program is followed, and a player that is ready a moment after taking its name is found (MEDIA-01, [#254](https://github.com/Dzobash/apptrol/issues/254), [ADR 0018](adr/0018-media-players-through-mpris.md), [media cases](testing/cases/media.md))
 
 **Done when:** all Phase 1.7 MUST requirements are met, volume and mute changes show on
