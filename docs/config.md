@@ -21,8 +21,10 @@ Apptrol reads a single [TOML](https://toml.io) file:
 
 A complete example is in [`examples/config.toml`](https://github.com/Dzobash/apptrol/blob/main/examples/config.toml).
 
-> This page describes the Phase 1 format. Sections marked *(later)* are reserved and
-> will be documented when the phase that uses them is built.
+> This page describes the development branch. The latest stable release is v0.3.0;
+> default input following, output `player` lists and section-specific `list` commands
+> are unreleased and do not work in v0.3.0. Use an input `match` list and `apptrol list`
+> there. Sections marked *(later)* are reserved for future work.
 
 ---
 
@@ -96,6 +98,14 @@ Every attribute and error type is in [Log attributes](log-attributes.md).
 | `max_size` | string | `"10MB"` | Rotate when the file reaches this size (`KB`, `MB`, `GB`). |
 | `max_files` | integer | `5` | Number of rotated files to keep. |
 
+When file output is enabled, choose a path separate from your configuration file
+(including any path selected with `--config`) and `$XDG_STATE_HOME/apptrol/state.json`
+(default `~/.local/state/apptrol/state.json`). A link to either file also conflicts, and
+so does a configuration or state file that rotation could rename or remove: one in the
+log's folder named like its numbered files (`apptrol.log.1` to `apptrol.log.100`), one
+inside a folder with such a name, or one linked to such a name.
+`apptrol check` reports the conflict, and a rejected reload keeps the previous settings.
+
 **Logging to `/var/log`.** Apptrol runs as your user, and normal users cannot write to
 `/var/log`. To use it, create a directory owned by your user once:
 
@@ -140,8 +150,8 @@ match = ["Test speaker"]
 |---|---|---|---|
 | `name` | string | the id | Display name, used in logs (and later in popups and `apptrol setup`). |
 | `match` | list of strings | — | Required for apps; for inputs and outputs, choose either this or `device`. A nonempty list of case-insensitive name fragments. See below. |
-| `device` | string | — | Inputs and outputs only. `"default"` selects the audio server's default device of that kind; no other value is accepted. Set exactly one of `match` and `device`. |
-| `player` | list of strings | — | `[outputs]` with `match` only. Name fragments of the media players whose sound goes to this output; R on its column then plays and pauses them. See [An output's media player](#an-outputs-media-player-player). |
+| `device` | string | — | Outputs (since v0.3.0) and inputs (unreleased) only. `"default"` selects the audio server's default device of that kind; no other value is accepted. Set exactly one of `match` and `device`. |
+| `player` | list of strings | — | Unreleased. `[outputs]` with `match` only. Name fragments of the media players whose sound goes to this output; R on its column then plays and pauses them. See [An output's media player](#an-outputs-media-player-player). |
 | `max_volume` | integer | `100` | Volume in percent with the control at the top, from 1 to 150. The control spans 0 to this value: with `150`, the middle is 75 %. Below 100 it works as a cap, e.g. `80` for games that are always too loud. Above 100 the audio is amplified in software and can distort; read [Hearing safety](#hearing-safety) first. |
 | `talk_over_volume` | integer | `25` | `[inputs]` only. The volume in percent (0–100) that apps go down to during talk-over (see [Buttons](#layoutsnamebuttons)). Apps already below it stay where they are. |
 
@@ -161,6 +171,8 @@ output's id. R on an output column can be `off` (the default) or a launcher; wit
 the output ([below](#an-outputs-media-player-player)).
 
 ### The default input (`device = "default"`)
+
+**Unreleased:** v0.3.0 rejects `device` on inputs; use `match` there.
 
 ```toml
 [inputs.mic]
@@ -245,6 +257,8 @@ what you hear:  Spotify 80 % × Speakers 50 %  ≈ 40 %
   ```
 
 ### An output's media player (`player`)
+
+**Unreleased:** v0.3.0 does not accept `player` on outputs.
 
 Some players send their sound into an output of their own, a virtual sink, instead of to
 a sound card, while their player keeps the name of the app it stands in for. A slider on
@@ -429,7 +443,8 @@ Example Quest    NAME FMOD Ex App, BINARY ExampleQuest.exe "ExampleQuest"
 ```
 
 So don't guess the name, copy it: start the app, let it play a sound, run
-`apptrol list` (or `apptrol list playing`, which prints only this section, LAUNCH-16),
+`apptrol list` (or, in the unreleased development version, `apptrol list playing`,
+which prints only this section, LAUNCH-16),
 and put a part of its NAME or BINARY into `match`. Avoid parts that many
 apps share: every game through Proton or Wine has the BINARY `wine64-preloader`, and
 `FMOD Ex App` is an audio engine used by many games, not one game's name.
@@ -442,6 +457,7 @@ apps share: every game through Proton or Wine has the BINARY `wine64-preloader`,
 Use `apptrol list` for device names and descriptions of inputs and outputs; `*` marks
 the output the system uses right now. `apptrol list outputs` and `apptrol list inputs`
 print only that section, `apptrol list playing` only the playing apps (LAUNCH-16).
+These section-specific commands are unreleased; v0.3.0 uses `apptrol list`.
 Without Apptrol, the audio server also lists the
 names:
 
