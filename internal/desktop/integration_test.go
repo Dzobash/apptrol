@@ -371,6 +371,9 @@ func TestIntegration_DESK02_ReconnectsAfterTheBusRestarts(t *testing.T) {
 
 	_ = daemon.Process.Kill()
 	_ = daemon.Wait()
+	if ev := h.next(); ev != (mixer.DesktopDisconnected{}) {
+		t.Fatalf("after disconnect: %v, want DesktopDisconnected", ev)
+	}
 	startDaemon(t, address)
 	h.snapshot() // reconnected: the players are listed again
 	for _, msg := range []string{"lost the connection to the session bus", "desktop_bus_lost"} {
