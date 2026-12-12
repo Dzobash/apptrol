@@ -262,7 +262,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | ID | Requirement | Level |
 |---|---|---|
 | DESK-01 | Apptrol MUST connect to the D-Bus session bus at start; every feature that needs D-Bus MUST share this connection, except calls to systemd, which go through go-systemd (ADR 0017), and the wake-up signal from the system bus (LED-09, ADR 0023). | MUST |
-| DESK-02 | Without a session bus, or when the connection is lost, sliders, knobs, M, S and the input modes MUST keep working; features that need D-Bus do nothing. Apptrol MUST log an error and reconnect, then find the media players again. | MUST |
+| DESK-02 | Without a session bus, or when the connection is lost, sliders, knobs, M, S and the input modes MUST keep working; features that need D-Bus do nothing, and stale media-player state MUST be cleared until reconnect. Apptrol MUST log an error and reconnect, then find the media players again. | MUST |
 | DESK-03 | Apptrol MUST NOT start a D-Bus service as a side effect: names that are only activatable are never called. | MUST |
 
 ### 4.12 Media players and R on app columns *(Phase 1.5)*

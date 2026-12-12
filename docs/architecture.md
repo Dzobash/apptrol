@@ -651,6 +651,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   `$XDG_RUNTIME_DIR/bus`. Apptrol never starts a bus, and calls players with
   `FlagNoAutoStart`, so it never starts a service by accident (DESK-03). Without a bus,
   everything except media players keeps working; Apptrol reconnects (DESK-02).
+  When a connection breaks, the adapter reports it at once and the mixer forgets every
+  player until the reconnect's snapshot. The playback LEDs (R and ▶) go dark, also while
+  a stream still plays, and the solo Status line counts only uncorked streams as playing
+  during the outage. Pause timers keep their sequence, so a late one cannot touch a
+  player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
 - **Media players:** every running `org.mpris.MediaPlayer2.*` name, followed through
   `NameOwnerChanged` and `PropertiesChanged` (`PlaybackStatus`). The adapter only reports
   them; the mixer ignores players on other devices, proxies and duplicates, and matches
@@ -1010,7 +1015,7 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
 - `test/container`: the developer-tool runner checks the shipped binary and service
   unit against real systemd in rootless Ubuntu and Fedora. Its fixed mounts, limits,
   environment isolation and audit records are separate from the application service
-  loop. CI's advisory Systemd in containers job runs the same `make test-systemd`
+  loop. CI's required Systemd in containers job runs the same `make test-systemd`
   command with `AGENT=ci` after preparing rootless Podman and a delegated user
   manager, and uploads `.audit/` even on failure (#171). A runner-side helper outside
   `test/container` writes a per-distro result/time table from only the audit records

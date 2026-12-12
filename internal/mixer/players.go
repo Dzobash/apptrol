@@ -156,6 +156,11 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 		for _, p := range e.Players {
 			m.placePlayer(a, p, false)
 		}
+	case DesktopDisconnected:
+		// Clear stale player state on connection loss without resetting
+		// holdSeq, so any in-flight pause timer cannot match a replacement
+		// player after reconnect (DESK-02, MEDIA-09, SVC-13, ADR 0033).
+		m.players = map[string]*playerInfo{}
 	case PlayerAdded:
 		m.placePlayer(a, e.Player, false)
 	case PlayerRemoved:
