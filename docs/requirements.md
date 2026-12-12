@@ -198,8 +198,8 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | CFG-03 | Assignments MUST live in a `[layouts.<name>]` table. Phase 1 MUST use the layout named `default`; other layouts MUST be accepted and ignored with an info log. | MUST |
 | CFG-04 | An app MUST be matched by a list of case-insensitive substrings compared with the stream's `application.name` and `application.process.binary`. | MUST |
 | CFG-05 | An input (`[inputs.<id>]`) MUST be matched by a case-insensitive substring of the capture device's name or description. | MUST |
-| CFG-06 | Apptrol MUST reload the configuration automatically when the file is saved, without restarting. | MUST |
-| CFG-07 | An invalid configuration MUST be rejected with an error log naming the problem; the previous valid configuration MUST stay active. If there is no valid configuration at start, Apptrol MUST start, log the error and wait for a valid file. | MUST |
+| CFG-06 | Apptrol MUST reload the configuration automatically when the file is saved, without restarting; a save made after the startup read but before the watcher starts MUST also be applied, without another save (ADR 0025, #294). *(Until 0.3.x: a save between the startup read and the watcher start was missed.)* | MUST |
+| CFG-07 | An invalid configuration MUST be rejected with an error log naming the problem; the previous valid configuration MUST stay active. If there is no valid configuration at start, Apptrol MUST start, log the error and wait for a valid file, and load a valid file saved before the watcher starts without waiting for another save (#294). | MUST |
 | CFG-08 | Validation MUST reject: unknown control names, references to undefined apps, inputs or outputs, the same target assigned to more than one control in a layout, and empty match lists. Settings of an app, input or output placed directly under a layout MUST be identified as such, with a hint naming the table they belong in (`[apps.<id>]`, `[inputs.<id>]`, `[outputs.<id>]`). | MUST |
 | CFG-09 | If no configuration file exists, Apptrol SHOULD create a commented example file and log where it is. | SHOULD |
 | CFG-10 | A command `apptrol list` SHOULD print the currently playing streams, capture devices and output devices (OUT-12) with the names used for matching and the control each app, input and output is on, to help write the config. | SHOULD |
@@ -262,7 +262,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | ID | Requirement | Level |
 |---|---|---|
 | DESK-01 | Apptrol MUST connect to the D-Bus session bus at start; every feature that needs D-Bus MUST share this connection, except calls to systemd, which go through go-systemd (ADR 0017), and the wake-up signal from the system bus (LED-09, ADR 0023). | MUST |
-| DESK-02 | Without a session bus, or when the connection is lost, sliders, knobs, M, S and the input modes MUST keep working; features that need D-Bus do nothing. Apptrol MUST log an error and reconnect, then find the media players again. | MUST |
+| DESK-02 | Without a session bus, or when the connection is lost, sliders, knobs, M, S and the input modes MUST keep working; features that need D-Bus do nothing, and stale media-player state MUST be cleared until reconnect. Apptrol MUST log an error and reconnect, then find the media players again. | MUST |
 | DESK-03 | Apptrol MUST NOT start a D-Bus service as a side effect: names that are only activatable are never called. | MUST |
 
 ### 4.12 Media players and R on app columns *(Phase 1.5)*

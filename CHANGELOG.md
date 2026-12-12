@@ -50,6 +50,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process used to count as "not running"; now Apptrol does not start the app and logs
   a warning for each failed check. An app that one check finds still counts as running
   (LAUNCH-06, LAUNCH-07, LOG-12, ADR 0019, #296).
+- A `config.toml` saved while Apptrol starts, between its first read and the start
+  of the file watcher, is now applied. Before, that save went unnoticed until the
+  next one, and a broken file fixed in that moment left Apptrol waiting. When a save
+  changes the file while Apptrol reads it, Apptrol drops that read and reads the
+  file again once the save is done (CFG-06, CFG-07, ADR 0025, #294).
+- When the desktop session bus breaks, the playback LEDs (R and ▶) go dark at once
+  instead of showing the last players until the reconnect, the solo Status line
+  counts only sound that still plays, and a late pause timer can no longer act on a
+  player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
+- CI's Fuzz job now fails when it cannot list the packages or their fuzz tests. Before,
+  a failed listing looked like a package without fuzz tests, and the job passed
+  without running them (QA-01, QA-08, QA-16, #302).
 - An enabled file log can no longer overwrite, rename or remove Apptrol's own files.
   `log.file.path` is rejected when it is the configuration file or the saved state
   file, also through a link or another spelling, or when rotation could rename or

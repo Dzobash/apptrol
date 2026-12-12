@@ -92,6 +92,144 @@ func TestCFG06_WatchFileCreatedLater(t *testing.T) {
 	}
 }
 
+// The caller reads the file and later starts Watch; an editor can save in
+// between. The new contents then sit on disk under the stamp Watch remembers
+// as already seen, so a watcher that trusts its first stamp never reads them.
+// The first tick must deliver the save once, without another one (CFG-06,
+// ADR 0025, #294).
+func TestCFG06_WatchReportsSaveBeforeStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	// "a" was read at startup; "bb" was saved before Watch began.
+	if err := os.WriteFile(path, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte("a"))
+	if c := nextChange(t, out); string(c.Data) != "bb" || c.Removed || c.Err != nil {
+		t.Errorf("got %+v, want the saved contents", c)
+	}
+	// Once: later ticks see the stamp they recorded.
+	noChange(t, out)
+}
+
+// An invalid configuration read at start and corrected before Watch begins
+// must be loaded without another save, or the service keeps waiting for a
+// valid file that is already there (CFG-07, CFG-06, ADR 0025, #294).
+func TestCFG07_WatchReportsValidSaveAfterInvalidStart(t *testing.T) {
+	const invalid = "[layouts.default]\nslider1 = \"missing\"\n"
+	if _, _, err := Parse("config.toml", []byte(invalid)); err == nil {
+		t.Fatal("the configuration meant to be invalid parses")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(minimal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte(invalid))
+	if c := nextChange(t, out); string(c.Data) != minimal {
+		t.Errorf("got %+v, want the valid configuration", c)
+	}
+	noChange(t, out)
+}
+
+// The file can also be gone before Watch begins: with the old contents
+// supplied and nothing on disk, the watcher must report the removal and forget
+// those contents; the service logs it and keeps its last valid settings
+// (CFG-06, ADR 0025, #294).
+func TestCFG06_WatchReportsRemovalBeforeStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	out := startWatch(t, path, []byte("a"))
+	if c := nextChange(t, out); !c.Removed {
+		t.Errorf("got %+v, want Removed", c)
+	}
+	noChange(t, out)
+}
+
+// The first tick reads without a stamp change, so nothing tells it a save is
+// under way. It must settle like any change, or a valid prefix of a file being
+// written in place (only "[layouts.default]") could clear mutes and solo
+// before the finished file loads (CFG-06, ADR 0025, #294).
+func TestCFG06_WatchSettlesBeforeTheFirstRead(t *testing.T) {
+	const settle = 300 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan Change, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	// Measured from before Watch starts, a correct report is never early,
+	// however the test or the watcher is scheduled.
+	start := time.Now()
+	go func() { Watch(ctx, path, []byte("a"), 5*time.Millisecond, settle, out); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	c := nextChange(t, out)
+	if elapsed := time.Since(start); elapsed < settle {
+		t.Errorf("reported after %v, before the file settled for %v", elapsed, settle)
+	}
+	if string(c.Data) != "bb" {
+		t.Errorf("got %+v, want the saved contents", c)
+	}
+}
+
+// An in-place save can start after the file settled and before it is read.
+// The read then holds a prefix that can be valid on its own, and loading it
+// would clear mutes and solo the finished file keeps. Such a read must be
+// dropped and the finished file reported (CFG-06, ADR 0025, #294).
+func TestCFG06_WatchDropsAReadDuringASave(t *testing.T) {
+	const prefix = "[layouts.default]\n"
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	readWatched = func(name string) ([]byte, error) {
+		reads++
+		if reads > 1 {
+			return os.ReadFile(name)
+		}
+		// The editor has written the prefix and is still writing.
+		if err := os.WriteFile(name, []byte(prefix), 0o600); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		_, err = f.WriteString(minimal)
+		return []byte(prefix), err
+	}
+	t.Cleanup(func() { readWatched = os.ReadFile })
+	out := startWatch(t, path, []byte("old"))
+	if c := nextChange(t, out); string(c.Data) != prefix+minimal {
+		t.Errorf("got %q, want the finished file", c.Data)
+	}
+	noChange(t, out)
+}
+
+// The file can be away when a read is checked and back before the next tick
+// under the stamp the watcher took. The dropped read must stay pending, or a
+// save made before Watch began is never loaded (CFG-06, CFG-07, #294).
+func TestCFG06_WatchRereadsAFileBackUnderTheSameStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("bb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	statAfterRead = func(name string) stamp {
+		checks++
+		if checks == 1 {
+			return stamp{} // renamed away for this check, back unchanged later
+		}
+		return statFile(name)
+	}
+	t.Cleanup(func() { statAfterRead = statFile })
+	out := startWatch(t, path, []byte("a"))
+	if c := nextChange(t, out); string(c.Data) != "bb" {
+		t.Errorf("got %+v, want the saved contents", c)
+	}
+	noChange(t, out)
+}
+
 func TestCFG06_WatchUnreadableFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read every file")

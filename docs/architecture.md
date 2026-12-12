@@ -118,7 +118,12 @@ Linux retains the inode check, including replacements with equal size and time.
 Other systems use only size and modification time and can miss a replacement
 preserving both (NFR-11, ADR 0013). After a file it
 could not read, the watcher reads it again every second until it can: fixing the
-permissions changes none of those (#120). On SIGTERM or Ctrl+C the loop saves the state (including the solo, which the next
+permissions changes none of those (#120). Its first check after start also settles and
+reads the file even when the metadata did not change, because a save made between the
+startup read and the watcher's start sits under the metadata it just recorded. When the
+metadata changes while the file is read, that read is dropped, and the file is read again
+after it settles, even if the metadata is back. A write that keeps size and modification
+time, within one coarse timestamp step, is not seen this way (#294). On SIGTERM or Ctrl+C the loop saves the state (including the solo, which the next
 start restores), ends solo and turns the LEDs off before the adapters are stopped (SVC-05,
 STATE-04, SVC-07, LED-08).
 
@@ -646,6 +651,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   `$XDG_RUNTIME_DIR/bus`. Apptrol never starts a bus, and calls players with
   `FlagNoAutoStart`, so it never starts a service by accident (DESK-03). Without a bus,
   everything except media players keeps working; Apptrol reconnects (DESK-02).
+  When a connection breaks, the adapter reports it at once and the mixer forgets every
+  player until the reconnect's snapshot. The playback LEDs (R and ▶) go dark, also while
+  a stream still plays, and the solo Status line counts only uncorked streams as playing
+  during the outage. Pause timers keep their sequence, so a late one cannot touch a
+  player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
 - **Media players:** every running `org.mpris.MediaPlayer2.*` name, followed through
   `NameOwnerChanged` and `PropertiesChanged` (`PlaybackStatus`). The adapter only reports
   them; the mixer ignores players on other devices, proxies and duplicates, and matches
@@ -1008,7 +1018,7 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
 - `test/container`: the developer-tool runner checks the shipped binary and service
   unit against real systemd in rootless Ubuntu and Fedora. Its fixed mounts, limits,
   environment isolation and audit records are separate from the application service
-  loop. CI's advisory Systemd in containers job runs the same `make test-systemd`
+  loop. CI's required Systemd in containers job runs the same `make test-systemd`
   command with `AGENT=ci` after preparing rootless Podman and a delegated user
   manager, and uploads `.audit/` even on failure (#171). A runner-side helper outside
   `test/container` writes a per-distro result/time table from only the audit records
