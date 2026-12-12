@@ -23,6 +23,10 @@ type stamp struct {
 	ino     uint64
 }
 
+// readWatched reads the watched file; tests replace it to start a save while
+// the file is being read (#294).
+var readWatched = os.ReadFile
+
 func statFile(path string) stamp {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -43,7 +47,8 @@ func metadataStamp(fi os.FileInfo) stamp {
 // at the file every interval; that costs one stat call and no measurable CPU,
 // and it works with every editor, including those that save by writing a new
 // file and renaming it over the old one. After a change it waits until the
-// file has stayed the same for settle, so a half-written file is not read.
+// file has stayed the same for settle, so a half-written file is not read;
+// a read during which the file changed is dropped and read again.
 // Saving without changing the contents is not reported.
 //
 // The first tick reads the file even when its stamp did not change: current was
@@ -119,7 +124,14 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 			lastRemoved, lastData, unreadable = true, nil, false
 			ch = Change{Removed: true}
 		default:
-			data, err := os.ReadFile(path)
+			data, err := readWatched(path)
+			// A save that started after the last stat may have been read
+			// half-written, and a prefix can be a valid configuration. A
+			// changed stamp means so: the next tick sees it and settles
+			// again (CFG-06, #294).
+			if err == nil && statFile(path) != now {
+				continue
+			}
 			if err != nil {
 				if os.IsNotExist(err) {
 					continue // gone again; the next tick sees it

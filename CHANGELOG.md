@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A `config.toml` saved while Apptrol starts, between its first read and the start
   of the file watcher, is now applied. Before, that save went unnoticed until the
-  next one, and a broken file fixed in that moment left Apptrol waiting
+  next one, and a broken file fixed in that moment left Apptrol waiting. A save that
+  starts while Apptrol reads the file is no longer loaded half-written
   (CFG-06, CFG-07, ADR 0025, #294).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,

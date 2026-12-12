@@ -156,17 +156,54 @@ func TestCFG06_WatchSettlesBeforeTheFirstRead(t *testing.T) {
 	out := make(chan Change, 10)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	// Measured from before Watch starts, a correct report is never early,
+	// however the test or the watcher is scheduled.
+	start := time.Now()
 	go func() { Watch(ctx, path, []byte("a"), 5*time.Millisecond, settle, out); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	// A slow machine only delays the report, so this lower bound holds.
-	select {
-	case c := <-out:
-		t.Fatalf("reported %+v before the file settled", c)
-	case <-time.After(settle / 2):
+	c := nextChange(t, out)
+	if elapsed := time.Since(start); elapsed < settle {
+		t.Errorf("reported after %v, before the file settled for %v", elapsed, settle)
 	}
-	if c := nextChange(t, out); string(c.Data) != "bb" {
+	if string(c.Data) != "bb" {
 		t.Errorf("got %+v, want the saved contents", c)
 	}
+}
+
+// An in-place save can start after the file settled and before it is read.
+// The read then holds a prefix that can be valid on its own, and loading it
+// would clear mutes and solo the finished file keeps. Such a read must be
+// dropped and the finished file reported (CFG-06, ADR 0025, #294).
+func TestCFG06_WatchDropsAReadDuringASave(t *testing.T) {
+	const prefix = "[layouts.default]\n"
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	readWatched = func(name string) ([]byte, error) {
+		reads++
+		if reads > 1 {
+			return os.ReadFile(name)
+		}
+		// The editor has written the prefix and is still writing.
+		if err := os.WriteFile(name, []byte(prefix), 0o600); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		_, err = f.WriteString(minimal)
+		return []byte(prefix), err
+	}
+	t.Cleanup(func() { readWatched = os.ReadFile })
+	out := startWatch(t, path, []byte("old"))
+	if c := nextChange(t, out); string(c.Data) != prefix+minimal {
+		t.Errorf("got %q, want the finished file", c.Data)
+	}
+	noChange(t, out)
 }
 
 func TestCFG06_WatchUnreadableFile(t *testing.T) {
