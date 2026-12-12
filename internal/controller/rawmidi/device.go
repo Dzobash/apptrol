@@ -99,6 +99,10 @@ type Device struct {
 	// by Take (SVC-09, ADR 0029); wake tells Run about either at once.
 	released atomic.Bool
 	wake     chan struct{}
+	// epoch is the mixer's epoch from the last Take, guarded by mu. A session
+	// reads it under mu together with released, and reports it in its plain
+	// ControllerConnected (SVC-09, INPUT-07).
+	epoch uint64
 }
 
 // errReleased ends a session that Release overtook before it connected.
@@ -140,9 +144,14 @@ func (d *Device) Release() {
 }
 
 // Take ends Release: the controller is looked for at once, and connects as
-// after being plugged in (LED-07).
-func (d *Device) Take() {
+// after being plugged in (LED-07). Sessions opened from now on report epoch
+// in their ControllerConnected; the epoch and released change together under
+// mu, so a session never pairs the new state with the old epoch (SVC-09).
+func (d *Device) Take(epoch uint64) {
+	d.mu.Lock()
+	d.epoch = epoch
 	d.released.Store(false)
+	d.mu.Unlock()
 	d.wakeUp()
 }
 
@@ -331,6 +340,7 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 	d.cur = f
 	d.curPath = path
 	d.lastWriteErr = "" // a new session ends the last outage's logging
+	epoch := d.epoch    // read with released: this session belongs to the last Take
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
@@ -355,7 +365,7 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 			return false
 		}
 	}
-	if !send(mixer.ControllerConnected{}) {
+	if !send(mixer.ControllerConnected{Epoch: epoch}) {
 		return ctx.Err()
 	}
 	// Send the LED state again once the controller has surely started up.

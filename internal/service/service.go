@@ -62,9 +62,11 @@ type Controller interface {
 	SetLED(l mixer.LED, on bool) error
 	HasLED(l mixer.LED) bool
 	// Release lets go of the controller while another user is in front, and
-	// Take looks for it again at once (SVC-09, ADR 0029).
+	// Take looks for it again at once (SVC-09, ADR 0029). Every session
+	// opened after Take reports epoch in its plain ControllerConnected, so
+	// the mixer can tell it from a session opened before the release.
 	Release()
-	Take()
+	Take(epoch uint64)
 }
 
 // Status shows the state on the unit's Status line, which
@@ -606,7 +608,7 @@ func (s *service) do(a mixer.Action) {
 		s.released, s.connected = true, false
 		s.updateStatus()
 	case mixer.TakeController:
-		s.ctl.Take() // ControllerConnected follows, and with it the LEDs (LED-07)
+		s.ctl.Take(a.Epoch) // ControllerConnected follows, and with it the LEDs (LED-07)
 		s.released = false
 		s.updateStatus()
 	case mixer.StateChanged:

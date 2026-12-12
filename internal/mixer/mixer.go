@@ -57,9 +57,11 @@ type Mixer struct {
 	released       bool                   // the controller was let go for another user (SVC-09)
 	keptAtLogin    bool                   // the login screen is in front with "keep": nothing changes (SVC-10)
 	// inputClosed is set when the controller is let go and cleared by the
-	// next plain ControllerConnected: presses in between are still the old
-	// session's, and their releases will never be read (SVC-09, INPUT-07).
+	// plain ControllerConnected of a session opened after the take-back
+	// (epoch): presses in between are an older session's, and their releases
+	// will never be read (SVC-09, INPUT-07).
 	inputClosed bool
+	epoch       uint64 // counts releases; sent with TakeController (SVC-09)
 	// waiting is the saved state, kept unchanged while no valid configuration
 	// is loaded and applied with the first one; nil once applied (STATE-08,
 	// ADR 0025).
@@ -310,9 +312,11 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.lockedPress(&a, LED{Transport: e.Button})
 		m.transportPressed(&a, e.Button)
 	case ControllerConnected:
-		if !e.Resync {
-			// A new session: only its own events follow. A resend of the
-			// LEDs (Resync) can still come from the old one (SVC-09).
+		if !e.Resync && !m.released && e.Epoch == m.epoch {
+			// A session opened after the take-back: only its own events
+			// follow. A resend of the LEDs (Resync), and the connect of a
+			// session opened before the release, can still be queued
+			// behind it (SVC-09, INPUT-07).
 			m.inputClosed = false
 		}
 		m.syncLEDs(&a, true) // LED-07
@@ -1267,7 +1271,7 @@ func (m *Mixer) decideController(a *actions) {
 	m.released = release
 	if !release {
 		a.notice(slog.LevelInfo, "this user is in front again; taking the controller", logattr.KeySeatFront, string(front))
-		a.add(TakeController{}) // the LEDs follow with ControllerConnected (LED-07)
+		a.add(TakeController{Epoch: m.epoch}) // the LEDs follow with ControllerConnected (LED-07)
 		return
 	}
 	attrs := []any{logattr.KeySeatFront, string(front)}
@@ -1280,6 +1284,7 @@ func (m *Mixer) decideController(a *actions) {
 	before := m.talkOver()
 	m.endHeld(a, "controller_released", func(LED) bool { return true })
 	m.inputClosed = true
+	m.epoch++ // sessions opened before this release keep the old epoch
 	m.applyChange(a, before, Control{})
 	a.add(ReleaseController{}) // the service turns every LED off first (SVC-09)
 }

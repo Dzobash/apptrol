@@ -681,8 +681,8 @@ func TestSVC09_TakeConnectsAtOnce(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	start := time.Now()
-	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) { // the LEDs follow (LED-07)
+	h.d.Take(1)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) { // the LEDs follow (LED-07)
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if d := time.Since(start); d > time.Second {
@@ -698,8 +698,8 @@ func TestSVC09_ReleaseBeforeTheSessionStartsIsNotLost(t *testing.T) {
 	if n := h.opened(); n != 0 {
 		t.Errorf("opened %d times while released, want none", n)
 	}
-	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	h.d.Take(1)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 }
@@ -711,10 +711,10 @@ func TestSVC11_BusyRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	h.set(true, busy) // the other user's Apptrol still has it
-	h.d.Take()
+	h.d.Take(1)
 	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if n := h.log.count("in use by another program"); n != 0 {
@@ -730,7 +730,7 @@ func TestSVC11_BusyAfterTheGraceIsAnError(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	h.set(true, busy)
-	h.d.Take()
+	h.d.Take(1)
 	eventually(t, "busy error", func() bool { return h.log.count("in use by another program") == 1 }) // HW-06
 }
 
@@ -742,10 +742,10 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	h.set(true, denied) // the rights are still with the other session
-	h.d.Take()
+	h.d.Take(1)
 	eventually(t, "debug retry", func() bool { return h.log.count("controller not accessible yet") == 1 })
 	h.set(true, nil) // granted
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if n := h.log.count("no permission"); n != 0 {

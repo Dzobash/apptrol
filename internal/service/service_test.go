@@ -81,7 +81,7 @@ func (f *fakeController) Release() {
 	f.calls = append(f.calls, call)
 }
 
-func (f *fakeController) Take() {
+func (f *fakeController) Take(uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "take")

@@ -30,7 +30,15 @@ type TransportPressed struct{ Button TransportButton }
 // ControllerConnected reports that the controller (re)appeared; all LEDs are
 // sent. Resync marks the repeats sent shortly after a connect, because the
 // controller ignores LED messages while it starts up (LED-07).
-type ControllerConnected struct{ Resync bool }
+//
+// Epoch is the TakeController epoch the session was opened under (0 before
+// any release). A session opened before a release can still have its connect
+// queued behind it; the mixer reopens input only for the current epoch
+// (SVC-09, INPUT-07).
+type ControllerConnected struct {
+	Resync bool
+	Epoch  uint64
+}
 
 // ControllerDisconnected reports that the controller is gone. Held states
 // end: their release would never arrive (INPUT-07).
@@ -339,7 +347,9 @@ type ReleaseController struct{}
 
 // TakeController tells the service to look for the controller again at once,
 // after ReleaseController; it connects as after being plugged in (LED-07).
-type TakeController struct{}
+// Every release starts a new Epoch; the controller reports it back in the
+// ControllerConnected of each session opened after this take (SVC-09).
+type TakeController struct{ Epoch uint64 }
 
 // StateChanged tells the service that the persistent state changed; it saves it (debounced).
 type StateChanged struct{}

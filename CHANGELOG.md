@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A button press made just before another user's session came to the front could
   still be acted on after Apptrol let go of the controller. Its release is never read
   then, so a hold-to-talk microphone could stay live, and a launcher could start an app.
-  Presses are now ignored from letting go of the controller until it connects again
+  Presses are now ignored from letting go of the controller until a session opened
+  after taking it back connects
   (SVC-09, INPUT-07, INPUT-03).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
