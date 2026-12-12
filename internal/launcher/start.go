@@ -90,13 +90,27 @@ func (s *Starter) start(l mixer.LaunchApp) {
 }
 
 // alreadyRunning checks whether the app runs, for if_running = "skip", and
-// logs the outcome with how it was found or what was checked (LAUNCH-07).
+// logs the outcome with how it was found or what was checked (LAUNCH-07). It
+// returns true when the app is not to be started: because it runs, or because
+// a failed check leaves it unknown whether it runs (see running.go for why
+// unknown means "do not start"). A failed check is logged with error.type and
+// exception.message even when another check found the app (LOG-12).
 func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string, attrs []any) bool {
 	c := s.checkRunning(ctx, name, argv)
+	for _, err := range c.failed {
+		// One record per failed check (LOG-13). If another check found the
+		// app, the answer stands.
+		s.log.Warn("a check whether the app runs failed", append(attrs,
+			logattr.KeyLauncherChecked, c.checked, logattr.Error(logattr.ErrRunningCheck, err))...)
+	}
 	switch {
 	case c.steam:
 		s.log.Debug("not checked whether the app runs: Steam itself does not start a running game twice", attrs...)
 		return false
+	case c.inconclusive():
+		s.log.Warn("could not tell whether the app runs; not started (if_running = \"start\" always starts it)",
+			append(attrs, logattr.KeyLauncherChecked, c.checked)...)
+		return true
 	case !c.running:
 		s.log.Debug("app not running", append(attrs, logattr.KeyLauncherChecked, c.checked)...)
 		return false

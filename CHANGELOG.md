@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A launcher with `if_running = "skip"` no longer starts a second copy of an app when
+  Apptrol cannot tell whether it runs. A failed systemd unit lookup or an unreadable
+  process used to count as "not running"; now Apptrol does not start the app and logs
+  a warning for each failed check. An app that one check finds still counts as running
+  (LAUNCH-06, LAUNCH-07, LOG-12, ADR 0019, #296).
 - A `config.toml` saved while Apptrol starts, between its first read and the start
   of the file watcher, is now applied. Before, that save went unnoticed until the
   next one, and a broken file fixed in that moment left Apptrol waiting. When a save

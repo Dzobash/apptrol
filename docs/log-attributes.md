@@ -92,7 +92,7 @@ Apptrol's own:
 | `apptrol.launcher.unit` | The systemd unit an app was started in, e.g. `app-apptrol-discord@1a2b3c4d.service` (`journalctl --user -u <unit>` shows the app's output) |
 | `apptrol.launcher.running_found_by` | With `if_running = "skip"`: how a running app was found, `unit` or `process` |
 | `apptrol.launcher.running_unit` | The unit a running app was found in |
-| `apptrol.launcher.checked` | What was looked at when an app was not found running (debug) |
+| `apptrol.launcher.checked` | What was looked at when checking whether an app runs: with `app not running` (debug), and with the warnings `a check whether the app runs failed` and `could not tell whether the app runs; not started` |
 | `apptrol.desktop.bus_address` | The session bus Apptrol connected to |
 | `apptrol.desktop.players` | How many media players were found on connecting |
 | `apptrol.player.bus_name` | A media player's name on the bus, e.g. `org.mpris.MediaPlayer2.spotify` |
@@ -135,6 +135,7 @@ Apptrol's own:
 | `media_player_unreadable` | A media player did not answer when asked for its name; it is ignored. At debug with `media player not ready; retrying`: the player owns its name, but its object, interface or `Identity` property is not there yet, and it is asked again (#254). At debug with `media player gone before it was ready`: a new read found the name without an owner; its release is still queued (#254). At debug otherwise: the bus could not say who owns a player's name, usually because the player just closed; it is skipped. |
 | `media_command_failed` | A media player refused *Play* or *Pause*, or did not answer in time. |
 | `app_start_failed` | A launcher's app could not be started: not installed, a broken `Exec` line, a program that does not exist, or systemd refused; `exception.message` says which. |
+| `running_check_failed` | With `if_running = "skip"`, a check whether the app runs failed: the user manager's units could not be listed, or the process list or one of the user's processes could not be read (LAUNCH-07, #296). Each failed check is one warning `a check whether the app runs failed`, and `exception.message` says which check failed. If no other check found the app, the app is not started and the warning `could not tell whether the app runs; not started` follows; if another check found it, the app counts as running. |
 | `desktop_file_unreadable` | A `.desktop` file could not be read completely (a read error, or more than the 4 MiB read cap; lines of any length are read); the app counts as not installed and a later folder's copy does not replace it (LAUNCH-02, #260). |
 | `system_bus_unreachable` | No D-Bus system bus (warning). Launchers are blocked, because Apptrol cannot tell whether the screen is locked, and after the computer wakes up the LEDs are not sent again until they change; everything else works. |
 | `system_bus_lost` | The connection to the system bus broke (warning); launchers are blocked until Apptrol has reconnected by itself. |
