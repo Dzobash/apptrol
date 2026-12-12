@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- The package install check in containers now also compares the installed program's
+  embedded commit with the checked-out source, so a stale package renamed to look like
+  today's build fails instead of passing (QA-17, #301).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
   `systemd-run --user` and `--`) before checking the wrapped program, while leaning
