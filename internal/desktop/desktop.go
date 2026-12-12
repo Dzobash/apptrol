@@ -92,6 +92,11 @@ type Bus struct {
 	// Wait before reconnecting: starts at retryMin, doubles up to retryMax.
 	retryMin, retryMax time.Duration
 
+	// Overridable in unit tests so Bus.Run's reconnect/disconnect lifecycle
+	// can be exercised without a D-Bus daemon (DESK-02).
+	connect    func(ctx context.Context, addr string) (*dbus.Conn, error)
+	runSession func(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Event) error
+
 	mu   sync.Mutex
 	conn *dbus.Conn // the current connection, nil while there is none
 }
@@ -167,19 +172,30 @@ func SessionBusAddress() (string, error) {
 // Run connects and keeps the connection until ctx is canceled. After each
 // (re)connect it sends a mixer.PlayerSnapshot, then single changes:
 // PlayerAdded, PlayerRemoved, PlayerStatusChanged. Without a bus, or when the
-// connection breaks, it logs it and reconnects (DESK-02). It returns ctx's error.
+// connection breaks, it clears stale players via mixer.DesktopDisconnected,
+// logs it and reconnects (DESK-02). It returns ctx's error.
 func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
+	connect := b.connect
+	if connect == nil {
+		connect = func(ctx context.Context, addr string) (*dbus.Conn, error) {
+			// Signals in the order they arrive, also when the session's
+			// channel is full: godbus's default handler then delivers from
+			// goroutines, and a newer status could come before an older one
+			// (MEDIA-01, ADR 0018, #254).
+			return dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
+		}
+	}
+	runSession := b.runSession
+	if runSession == nil {
+		runSession = b.session
+	}
 	wait := b.retryMin
 	failed := false // the last attempt failed; don't repeat the error log
 	for {
 		addr, err := b.busAddress()
 		var conn *dbus.Conn
 		if err == nil {
-			// Signals in the order they arrive, also when the session's
-			// channel is full: godbus's default handler then delivers from
-			// goroutines, and a newer status could come before an older one
-			// (MEDIA-01, ADR 0018, #254).
-			conn, err = dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
+			conn, err = connect(ctx, addr)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -197,13 +213,18 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 			wait = b.retryMin
 			b.log.Info("connected to the session bus", logattr.KeyBusAddress, addr)
 			b.setConn(conn)
-			err = b.session(ctx, conn, out)
+			err = runSession(ctx, conn, out)
 			b.setConn(nil)
-			_ = conn.Close()
+			if conn != nil {
+				_ = conn.Close()
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			b.log.Error("lost the connection to the session bus; reconnecting", logattr.Error(logattr.ErrDesktopLost, err))
+			if !send(ctx, out, mixer.DesktopDisconnected{}) {
+				return ctx.Err()
+			}
 			failed = true // already reported; retries are logged at debug level
 		}
 		select {

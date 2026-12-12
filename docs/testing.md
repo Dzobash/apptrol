@@ -365,7 +365,10 @@ the package format.
 
 Status-line tests in `internal/service/status_solo_test.go` use fake adapters to
 exercise solo on, off and moved, stream cork/uncork and removal/addition, MPRIS
-play/pause and removal, and controller disconnect/release (SVC-13). Playing means
+play/pause and removal, the session bus disconnecting (players are forgotten until
+the reconnect's snapshot, #297), and controller disconnect/release (SVC-13). The
+adapter side of a bus outage is `TestDESK02_BusDisconnectClearsStalePlaybackIndicators`,
+which drives `Bus.Run` through fake connect and session hooks. Playing means
 any matched uncorked stream or any matched player reporting `Playing`; unrelated
 apps do not count, and changes that leave the text unchanged send no Status line.
 Saved solo is covered with the same read-only mixer state. Run
