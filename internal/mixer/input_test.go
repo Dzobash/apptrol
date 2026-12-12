@@ -488,3 +488,19 @@ func TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute(t *testing.T) {
 		t.Error("shutdown did not ask again for the unconfirmed microphone mute")
 	}
 }
+
+func TestINPUT07_ShutdownDuringARefusedCoughOnlyUnmutes(t *testing.T) {
+	w := startedWith(t, nil, State{})
+	w.refuseDeviceMute(ButtonPressed{Button: ButtonS, Column: 8}) // cough held, its mute refused
+	// Stopping ends the cough, so the input wants to be live: one unmute, no
+	// last mute request before it (INPUT-07, SVC-07, ADR 0049).
+	var writes []bool
+	for _, a := range w.m.Shutdown() {
+		if d, ok := a.(SetDeviceMute); ok && d.Device == goxlr.Name {
+			writes = append(writes, d.Muted)
+		}
+	}
+	if len(writes) != 1 || writes[0] {
+		t.Errorf("microphone writes at shutdown = %v, want one unmute", writes)
+	}
+}

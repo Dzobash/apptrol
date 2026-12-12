@@ -37,7 +37,8 @@ treats it like a refused write of the owner's current mute: M stays lit and the
 retry rules above apply.
 
 On shutdown the service reasserts the mute of each owned hold-to-talk microphone and
-of each input whose user mute is still unconfirmed. If a final input mute write fails,
+of each input whose mute is still unconfirmed and still wanted after held states end
+(a cough ended at stop wants the microphone live). If a final input mute write fails,
 it retries once immediately before closing audio. A failed final unmute, when a held
 cough ends at stop, leaves the microphone muted and is logged as a warning.
 

@@ -297,11 +297,18 @@ func (m *Mixer) Shutdown() []Action {
 		}
 	}
 	// A user's mute the audio server has not confirmed gets one last request,
-	// so a failure is logged as an error instead of passing in silence
-	// (INPUT-03, SVC-07, ADR 0049).
+	// so a failure is logged as an error instead of passing in silence. Only
+	// while the input still wants it: a held cough just ended wants the
+	// microphone live again (INPUT-03, INPUT-07, SVC-07, ADR 0049).
 	for _, dev := range slices.Sorted(maps.Keys(m.deviceMuteFailed)) {
-		if _, pending := m.deviceMutePending[dev]; !pending && m.deviceMuteFailed[dev].muted {
-			m.sendDeviceMute(&a, dev, true)
+		if _, pending := m.deviceMutePending[dev]; pending || !m.deviceMuteFailed[dev].muted {
+			continue
+		}
+		for _, id := range m.inputTargets() {
+			if m.deviceFor[id] == dev && m.effectiveMute(id) {
+				m.sendDeviceMute(&a, dev, true)
+				break
+			}
 		}
 	}
 	if undo {
@@ -1223,7 +1230,9 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	for col := 1; col <= NumColumns; col++ {
 		// An input can sit on a knob too; moving it is a new request (INPUT-09, ADR 0049).
 		for _, c := range []Control{{Slider, col}, {Knob, col}} {
-			if dev := m.deviceFor[old[c]]; dev != "" && (old[c] != m.setup.Assignments[c] || oldMuteModes[col] != m.inputMuteModes(col)) {
+			// M and S belong to the slider; a knob has no buttons.
+			modes := c.Kind == Slider && oldMuteModes[col] != m.inputMuteModes(col)
+			if dev := m.deviceFor[old[c]]; dev != "" && (old[c] != m.setup.Assignments[c] || modes) {
 				m.dropDeviceMuteFailure(a, dev)
 			}
 		}
