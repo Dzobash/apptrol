@@ -23,6 +23,13 @@ type stamp struct {
 	ino     uint64
 }
 
+// readWatched reads the watched file and statAfterRead checks it after the
+// read; tests replace them to change the file around a read (#294).
+var (
+	readWatched   = os.ReadFile
+	statAfterRead = statFile
+)
+
 func statFile(path string) stamp {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -43,8 +50,15 @@ func metadataStamp(fi os.FileInfo) stamp {
 // at the file every interval; that costs one stat call and no measurable CPU,
 // and it works with every editor, including those that save by writing a new
 // file and renaming it over the old one. After a change it waits until the
-// file has stayed the same for settle, so a half-written file is not read.
+// file has stayed the same for settle, so a half-written file is not read;
+// a read during which the stamp changed is dropped and read again.
 // Saving without changing the contents is not reported.
+//
+// The first tick reads the file even when its stamp did not change: current was
+// read before this call, so a save made in between is on disk under the stamp
+// Watch records, and trusting that stamp alone would never read it. It settles
+// first, like any change. The new contents are reported once, and only if they
+// differ from current (CFG-06, CFG-07, ADR 0025, #294).
 //
 // After a failed read it reads the file again on every tick, even if the
 // stamp stays the same, because fixing the permissions (chmod, an ACL, the
@@ -64,6 +78,13 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 	// read without reporting it again: fixing the permissions changes no
 	// stamp field (CFG-06, CFG-07, ADR 0025, #120).
 	unreadable := current == nil && last.exists
+	// current was read before this call, so a save made in between sits on
+	// disk under the stamp last just took. The first tick reads the file
+	// whether or not the stamp changed, and reports the new contents once if
+	// they differ. A read dropped later keeps it pending the same way, so a
+	// file that returns under the stamp last holds is still read
+	// (CFG-06, CFG-07, ADR 0025, #294).
+	mustRead := true
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
@@ -74,12 +95,16 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 		}
 		now := statFile(path)
 		changed := now != last
-		if !changed && !unreadable {
+		if !changed && !unreadable && !mustRead {
 			continue
 		}
-		// Wait until the editor is done. A retry of an unreadable file that
-		// did not change needs no wait.
-		if changed {
+		pending := mustRead
+		mustRead = false
+		// Wait until the editor is done. A pending read waits too, even with
+		// an unchanged stamp: a save can be under way while it reads, and a
+		// valid prefix of the file must not be loaded (#294). A retry of an
+		// unreadable file that did not change needs no wait.
+		if changed || pending {
 			for {
 				select {
 				case <-ctx.Done():
@@ -104,10 +129,19 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 			lastRemoved, lastData, unreadable = true, nil, false
 			ch = Change{Removed: true}
 		default:
-			data, err := os.ReadFile(path)
+			data, err := readWatched(path)
+			// A save that started after the last stat may have been read
+			// half-written, and a prefix can be a valid configuration. A
+			// changed stamp means so: drop the read, and read on the next
+			// tick after settling, even if the stamp is back (CFG-06, #294).
+			if err == nil && statAfterRead(path) != now {
+				mustRead = true
+				continue
+			}
 			if err != nil {
 				if os.IsNotExist(err) {
-					continue // gone again; the next tick sees it
+					mustRead = true // gone again; read when it is back
+					continue
 				}
 				if unreadable && !changed {
 					continue // still unreadable; already reported

@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A `config.toml` saved while Apptrol starts, between its first read and the start
+  of the file watcher, is now applied. Before, that save went unnoticed until the
+  next one, and a broken file fixed in that moment left Apptrol waiting. When a save
+  changes the file while Apptrol reads it, Apptrol drops that read and reads the
+  file again once the save is done (CFG-06, CFG-07, ADR 0025, #294).
 - When the desktop session bus breaks, the playback LEDs (R and ▶) go dark at once
   instead of showing the last players until the reconnect, the solo Status line
   counts only sound that still plays, and a late pause timer can no longer act on a
