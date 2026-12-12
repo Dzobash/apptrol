@@ -97,10 +97,11 @@ func (s *Starter) start(l mixer.LaunchApp) {
 // exception.message even when another check found the app (LOG-12).
 func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string, attrs []any) bool {
 	c := s.checkRunning(ctx, name, argv)
-	if c.running && c.failed != nil {
-		// Found by one check although another failed: the answer stands.
+	for _, err := range c.failed {
+		// One record per failed check (LOG-13). If another check found the
+		// app, the answer stands.
 		s.log.Warn("a check whether the app runs failed", append(attrs,
-			logattr.KeyLauncherChecked, c.checked, logattr.Error(logattr.ErrRunningCheck, c.failed))...)
+			logattr.KeyLauncherChecked, c.checked, logattr.Error(logattr.ErrRunningCheck, err))...)
 	}
 	switch {
 	case c.steam:
@@ -108,7 +109,7 @@ func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string
 		return false
 	case c.inconclusive():
 		s.log.Warn("could not tell whether the app runs; not started (if_running = \"start\" always starts it)",
-			append(attrs, logattr.KeyLauncherChecked, c.checked, logattr.Error(logattr.ErrRunningCheck, c.failed))...)
+			append(attrs, logattr.KeyLauncherChecked, c.checked)...)
 		return true
 	case !c.running:
 		s.log.Debug("app not running", append(attrs, logattr.KeyLauncherChecked, c.checked)...)

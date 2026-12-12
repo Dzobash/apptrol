@@ -309,3 +309,75 @@ func TestLAUNCH06_StartDoesNotCheckAndIsNotBlockedByAFailedCheck(t *testing.T) {
 		t.Errorf("checked although if_running = start:\n%s", log.String())
 	}
 }
+
+// procWith writes a /proc-like folder: each entry is a process of the current
+// user with that cmdline; "" is a process that ended (no cmdline any more) and
+// "unreadable" a cmdline that cannot be read.
+func procWith(t *testing.T, cmdlines ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for i, c := range cmdlines {
+		p := filepath.Join(dir, strconv.Itoa(os.Getpid()+1000+i))
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		switch c {
+		case "":
+		case "unreadable":
+			// A folder where the file should be fails to read, also as root.
+			if err := os.Mkdir(filepath.Join(p, "cmdline"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			if err := os.WriteFile(filepath.Join(p, "cmdline"), []byte(c+"\x00"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return dir
+}
+
+func TestLAUNCH07_UnreadableProcessIsNotAnAbsentApp(t *testing.T) {
+	// The app's own process may be the one that could not be read (LAUNCH-07).
+	sys := &fakeSystemd{}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = procWith(t, "/usr/bin/other", "unreadable")
+	s.start(skipLaunch("discord"))
+	wantInconclusive(t, "unreadable process", sys, log, "could not read 1 of the processes")
+}
+
+func TestLAUNCH07_AMatchStandsBesideAnUnreadableProcess(t *testing.T) {
+	sys := &fakeSystemd{}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = procWith(t, "unreadable", "/usr/bin/discord")
+	s.start(skipLaunch("discord"))
+	if len(sys.units) != 0 || !strings.Contains(log.String(), "running_found_by=process") {
+		t.Errorf("an unreadable process hid the running app; log:\n%s", log.String())
+	}
+}
+
+func TestLAUNCH07_AProcessThatEndsDuringTheScanIsNoFailure(t *testing.T) {
+	sys := &fakeSystemd{}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = procWith(t, "", "/usr/bin/other")
+	s.start(skipLaunch("discord"))
+	if len(sys.units) != 1 || !strings.Contains(log.String(), "app not running") || strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("a process that ended was taken as a failed check; log:\n%s", log.String())
+	}
+}
+
+func TestLAUNCH07_EachFailedCheckIsItsOwnRecord(t *testing.T) {
+	// Two problems, two records (LOG-13, ADR 0016).
+	sys := &fakeSystemd{listErr: errUnitLookup}
+	s, log, _ := newTestStarter(skipApps, sys)
+	s.procDir = filepath.Join(t.TempDir(), "missing")
+	s.start(skipLaunch("discord"))
+	if n := strings.Count(log.String(), `msg="a check whether the app runs failed"`); n != 2 {
+		t.Errorf("failed-check records = %d, want 2:\n%s", n, log.String())
+	}
+	for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+		if strings.Contains(line, "lookup refused") && strings.Contains(line, "reading the process list") {
+			t.Errorf("one record holds both failures: %s", line)
+		}
+	}
+}
