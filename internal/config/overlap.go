@@ -37,15 +37,17 @@ func overlaps(cfg *Config) []Warning {
 				kind, what, device = "outputs", "output devices", "output device"
 			}
 			// Two controls of one kind that both follow the audio server's
-			// default device always collide: the earlier control owns the
-			// default whenever there is one, so the later one never controls
-			// anything (CFG-12, CFG-20, INPUT-09, ADR 0038). A default and a
+			// default device always collide: a control earlier in control
+			// order owns the default whenever there is one — the first of
+			// them, or an earlier fixed target that is that device — so the
+			// later one never controls anything. The message names no owner
+			// for that reason (CFG-12, CFG-20, INPUT-09, ADR 0038). A default and a
 			// fixed target stay allowed without a warning: they overlap only
 			// while the default is that very device, and the mixer logs that
 			// at info (OUT-04, ADR 0038).
 			if a.Device == DeviceDefault && b.Device == DeviceDefault {
 				warnings = append(warnings, warnf(
-					"%s %q (%s) and %q (%s) both follow the default %s; the earlier control always owns it, so %q on %s never controls anything",
+					"%s %q (%s) and %q (%s) both follow the default %s; an earlier control always owns it, so %q on %s never controls anything",
 					kind, a.ID, first.Control, b.ID, second.Control, device, b.ID, second.Control))
 				continue
 			}

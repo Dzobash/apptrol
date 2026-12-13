@@ -261,7 +261,7 @@ INFO default output is the same device as another output; the earlier control ow
   CFG-12 does for overlapping match lists, and name both controls and ids:
 
   ```text
-  warning: outputs "main" (slider1) and "aux" (slider2) both follow the default output device; the earlier control always owns it, so "aux" on slider2 never controls anything
+  warning: outputs "main" (slider1) and "aux" (slider2) both follow the default output device; an earlier control always owns it, so "aux" on slider2 never controls anything
   ```
 
   A default and a fixed target, which overlap only while the default is that very

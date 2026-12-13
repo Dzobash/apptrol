@@ -170,7 +170,7 @@ Test: `TestCFG12_DuplicateDefaultOutputsWarn`, `TestCFG12_DuplicateDefaultInputs
 `TestCFG12_DefaultAndFixedDoNotWarn`, `TestCFG12_DefaultsOfDifferentKindsDoNotWarn` and
 `TestCFG12_DuplicateDefaultsInDifferentLayoutsDoNotWarn` in
 `internal/config/overlap_test.go`; `TestCFG12_CheckWarnsAboutDuplicateDefaults` in
-`cmd/apptrol/main_test.go` and `TestCFG12_DuplicateDefaultsAreLoggedOnStartAndReload` in
+`cmd/apptrol/main_test.go` and `TestCFG12_DuplicateDefaultWarningsAreLoggedOnStartAndReload` in
 `internal/service/service_test.go` for `apptrol check` and the log.
 
 Two controls of one kind that both set `device = "default"` want the same device
@@ -179,7 +179,7 @@ file stays valid and the warning names both controls and ids, as for overlapping
 lists:
 
 ```text
-warning: outputs "main" (slider1) and "aux" (slider2) both follow the default output device; the earlier control always owns it, so "aux" on slider2 never controls anything
+warning: outputs "main" (slider1) and "aux" (slider2) both follow the default output device; an earlier control always owns it, so "aux" on slider2 never controls anything
 ```
 
 A default and a fixed target, defaults of different kinds, and defaults in two layouts

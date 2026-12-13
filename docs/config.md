@@ -518,10 +518,10 @@ nothing for it. `apptrol check` and the log warn when two match lists overlap in
 
 **Two controls that follow the default device always collide.** Two outputs, or two inputs,
 that both set `device = "default"` want the same device whenever the audio server has one,
-and the earlier control owns it, so the later control never controls anything.
-`apptrol check` and the log warn about that too, naming both controls. A default and a
-fixed target may still share a device; the sections on the default output and the default
-input below say how that behaves.
+and an earlier control owns it (in the order slider1–slider8, then knob1–knob8), so the
+later control never controls anything. `apptrol check` and the log warn about that too,
+naming both controls. A default and a fixed target may still share a device; the sections
+on the default input and the default output above say how that behaves.
 
 Run `apptrol list` to see the exact names of everything that is currently playing, every
 input and every output device, and which control each one is on.

@@ -269,7 +269,7 @@ slider8 = "mic2"
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("code=%d, stderr=%s", code, &stderr)
 	}
-	want := `warning: inputs "mic" (slider7) and "mic2" (slider8) both follow the default input device; the earlier control always owns it, so "mic2" on slider8 never controls anything`
+	want := `warning: inputs "mic" (slider7) and "mic2" (slider8) both follow the default input device; an earlier control always owns it, so "mic2" on slider8 never controls anything`
 	if !strings.Contains(stdout.String(), want) {
 		t.Errorf("missing %q in %s", want, &stdout)
 	}

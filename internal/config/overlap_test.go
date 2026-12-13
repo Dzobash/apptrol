@@ -29,7 +29,30 @@ slider1 = "main"
 knob1   = "aux"
 `)
 	requireWarnings(t, warnings, []string{
-		`outputs "main" (slider1) and "aux" (knob1) both follow the default output device; the earlier control always owns it, so "aux" on knob1 never controls anything`,
+		`outputs "main" (slider1) and "aux" (knob1) both follow the default output device; an earlier control always owns it, so "aux" on knob1 never controls anything`,
+	})
+}
+
+// With three defaults every pair is warned about, and no message claims that
+// the middle control owns the device: the first one does, so the wording only
+// says an earlier control owns it (CFG-12, OUT-04, ADR 0038).
+func TestCFG12_ThreeDefaultOutputsNameNoWrongOwner(t *testing.T) {
+	_, warnings := mustParse(t, `
+[outputs.a]
+device = "default"
+[outputs.b]
+device = "default"
+[outputs.c]
+device = "default"
+[layouts.default]
+slider1 = "a"
+slider2 = "b"
+slider3 = "c"
+`)
+	requireWarnings(t, warnings, []string{
+		`outputs "a" (slider1) and "b" (slider2) both follow the default output device; an earlier control always owns it, so "b" on slider2 never controls anything`,
+		`outputs "a" (slider1) and "c" (slider3) both follow the default output device; an earlier control always owns it, so "c" on slider3 never controls anything`,
+		`outputs "b" (slider2) and "c" (slider3) both follow the default output device; an earlier control always owns it, so "c" on slider3 never controls anything`,
 	})
 }
 
@@ -46,7 +69,7 @@ slider7 = "mic"
 slider8 = "mic2"
 `)
 	requireWarnings(t, warnings, []string{
-		`inputs "mic" (slider7) and "mic2" (slider8) both follow the default input device; the earlier control always owns it, so "mic2" on slider8 never controls anything`,
+		`inputs "mic" (slider7) and "mic2" (slider8) both follow the default input device; an earlier control always owns it, so "mic2" on slider8 never controls anything`,
 	})
 }
 
