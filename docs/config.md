@@ -618,6 +618,16 @@ when talk-over ends.
 
 Set `app` or `command`, not both.
 
+**When a desktop file breaks** — a dangling symlink, or a file larger than the 4 MiB
+read cap — the app counts as not installed. `apptrol list apps` and `apptrol check`
+print one line per skipped file on stderr, `warning: skipped <file>: <reason>`,
+leaving what they print on stdout unchanged; Apptrol itself logs the
+`desktop file could not be read` warning wherever it reads the installed apps: at
+startup and on a reload for every rejected file, and when a launcher button is
+pressed only about the pressed app's own desktop file, where the warning explains
+the `app could not be started` record that follows. A button with `command` instead
+of `app` never reads desktop files.
+
 **At the lock screen** launchers start nothing: the lock screen does not stop the
 controller, and an app or command started there runs unseen, by whoever pressed the
 button. Everything else (sliders, knobs, M, S, the media keys, the microphone buttons)

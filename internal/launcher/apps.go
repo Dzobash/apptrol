@@ -74,7 +74,16 @@ func DataDirs() []string {
 // cannot be read completely is rejected the same way, and logged to log
 // when log is not nil, so a missing app can be explained from the logs
 // (LAUNCH-02, LAUNCH-03, ADR 0019, #260).
-func Find(log *slog.Logger, dataDirs []string) Apps {
+func Find(log *slog.Logger, dataDirs []string) Apps { return find(log, dataDirs, nil) }
+
+// find is Find, asking about before it logs a record about a desktop file,
+// with the file's desktop ID; the record is logged only when about returns
+// true. A launcher press passes a filter that accepts only the pressed app's
+// desktop ID, so a press logs about the file of the app it tried to start —
+// the one whose rejection explains its app_start_failed — and stays quiet
+// about every other rejected file on the system; startup and a reload pass
+// nil and log them all (LAUNCH-02, ADR 0019, #269).
+func find(log *slog.Logger, dataDirs []string, about func(id string) bool) Apps {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -94,15 +103,22 @@ func Find(log *slog.Logger, dataDirs []string) Apps {
 			// The first folder wins even when its file is rejected: a
 			// later folder's copy must not resurrect the app (LAUNCH-02).
 			seen[id] = true
+			logged := about == nil || about(id)
 			app, hidden, ok, rerr := readDesktopFile(path)
 			switch {
 			case rerr != nil:
-				log.Warn("desktop file could not be read; the app counts as not installed",
-					logattr.KeyFilePath, path, logattr.Error(logattr.ErrDesktopFileUnreadable, rerr))
+				if logged {
+					log.Warn("desktop file could not be read; the app counts as not installed",
+						logattr.KeyFilePath, path, logattr.Error(logattr.ErrDesktopFileUnreadable, rerr))
+				}
 			case !ok:
-				log.Debug("desktop file is not an application; ignored", logattr.KeyFilePath, path)
+				if logged {
+					log.Debug("desktop file is not an application; ignored", logattr.KeyFilePath, path)
+				}
 			case hidden:
-				log.Debug("desktop file is hidden; the app counts as not installed", logattr.KeyFilePath, path)
+				if logged {
+					log.Debug("desktop file is hidden; the app counts as not installed", logattr.KeyFilePath, path)
+				}
 			default:
 				app.ID, app.Source, app.Path = id, source, path
 				apps[id] = app

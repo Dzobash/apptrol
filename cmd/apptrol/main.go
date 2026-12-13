@@ -37,6 +37,7 @@ import (
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/desktop"
 	"github.com/Dzobash/apptrol/internal/launcher"
+	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/logging"
 	"github.com/Dzobash/apptrol/internal/service"
 	"github.com/Dzobash/apptrol/internal/session"
@@ -140,7 +141,7 @@ Flags:
 		err = cmdRun(*configPath, level, *logLevel)
 	case "list":
 		if listApps {
-			err = cmdListApps(stdout, search, launcher.Installed())
+			err = cmdListApps(stdout, search, appsInstalled(stderr))
 			break
 		}
 		listFn := func() (*pulse.Listing, error) { return pulse.List("") }
@@ -151,7 +152,7 @@ Flags:
 		}
 		err = cmdList(*configPath, stdout, listFn)
 	case "check":
-		err = cmdCheck(*configPath, stdout)
+		err = cmdCheck(*configPath, stdout, stderr)
 	case "test":
 		err = runTest(*configPath, level, stdout, stderr)
 	case "version":
@@ -246,7 +247,7 @@ func printButtons(w io.Writer, l config.Layout) error {
 }
 
 // cmdCheck validates the configuration file and prints what it assigns (CFG-11).
-func cmdCheck(configPath string, stdout io.Writer) error {
+func cmdCheck(configPath string, stdout, stderr io.Writer) error {
 	path, err := resolveConfigPath(configPath)
 	if err != nil {
 		return err
@@ -303,7 +304,7 @@ func cmdCheck(configPath string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "Logging: %s to %s\n", cfg.Log.Level, strings.Join(cfg.Log.Outputs, " and "))
 	// Launchers of apps that are not installed: a warning only, as the app
 	// may be installed later (LAUNCH-10).
-	for _, m := range launcher.Installed().Missing(cfg.LauncherApps()) {
+	for _, m := range appsInstalled(stderr).Missing(cfg.LauncherApps()) {
 		warnings = append(warnings, config.Warning{Text: fmt.Sprintf("layouts.%s.buttons.%s: desktop ID %q is not installed (`apptrol list apps` shows the installed ones)",
 			m.Layout, m.Button, m.DesktopID)})
 	}
@@ -315,6 +316,102 @@ func cmdCheck(configPath string, stdout io.Writer) error {
 	}
 	return nil
 }
+
+// appsInstalled returns the installed apps, printing one warning line on
+// stderr for every desktop file that could not be read, so `apptrol list
+// apps` and `apptrol check` say which files they skipped without changing
+// what they print on stdout (LAUNCH-02, LAUNCH-09, LAUNCH-10, ADR 0019, #269).
+func appsInstalled(stderr io.Writer) launcher.Apps {
+	return launcher.InstalledLogged(slog.New(skippedHandler{w: stderr}))
+}
+
+// skippedHandler turns the launcher's warnings about desktop files that could
+// not be read into one line per file on stderr. The record's attributes keep
+// their OpenTelemetry names (file.path, exception.message; ADR 0016), so the
+// line names the skipped file and why. Records of other levels are dropped:
+// the launcher's debug records about hidden files are not warnings (LAUNCH-02,
+// ADR 0019, #269). The handler needs no lock of its own: the CLI discovers
+// the installed apps on one goroutine, and Find's walk logs from that
+// goroutine only.
+type skippedHandler struct{ w io.Writer }
+
+func (h skippedHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h skippedHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level != slog.LevelWarn {
+		return nil
+	}
+	path, reason := "", ""
+	r.Attrs(func(a slog.Attr) bool {
+		switch {
+		case a.Key == logattr.KeyFilePath:
+			path = a.Value.String()
+		case a.Value.Kind() == slog.KindGroup:
+			for _, sub := range a.Value.Group() {
+				if sub.Key == logattr.KeyExceptionMessage {
+					reason = sub.Value.String()
+				}
+			}
+		}
+		return true
+	})
+	if path == "" {
+		return nil
+	}
+	if reason == "" {
+		reason = r.Message
+	}
+	// The path and the reason stay one line: a Linux file name may contain
+	// a newline or another control character (LAUNCH-09, LAUNCH-10, #269).
+	_, err := fmt.Fprintf(h.w, "warning: skipped %s: %s\n",
+		escapeControl(path), escapeControl(reason))
+	return err
+}
+
+// escapeControl keeps one rejected file on one stderr line: a Linux file
+// name may contain a newline or another control character, which would break
+// the line in two or make it unreadable. Bytes below 0x20 and the 0x7f byte
+// are escaped as in a Go string literal (\n, \r, \t and \xHH for the rest),
+// and so is a backslash (\\), so a name with a newline and one with a real
+// backslash and "n" never print the same; everything else, including UTF-8
+// text, is kept as it is (LAUNCH-09, LAUNCH-10, #269).
+func escapeControl(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == 0x7f || c == '\\' {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String()
+}
+
+// skippedHandler prints whole records only; a caller's WithAttrs and WithGroup
+// have nothing to add to its one-line format.
+func (h skippedHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h skippedHandler) WithGroup(string) slog.Handler      { return h }
 
 // resolveConfigPath returns the --config value, or the default location.
 func resolveConfigPath(flagValue string) (string, error) {

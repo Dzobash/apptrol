@@ -129,6 +129,52 @@ m8     = { mode = "hold_to_talk", talk_over = true }
 	}
 }
 
+// TestLAUNCH10_CheckWarnsAboutSkippedFilesOnStderr: every desktop file that
+// cannot be read is one warning line on stderr, while stdout keeps its own
+// warnings about desktop IDs that are not installed (LAUNCH-10, LAUNCH-02,
+// ADR 0019, #269).
+func TestLAUNCH10_CheckWarnsAboutSkippedFilesOnStderr(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	dir := filepath.Join(data, "applications")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Two rejected files: a dangling symlink and an oversized one (#260).
+	if err := os.Symlink(filepath.Join(dir, "gone.desktop"), filepath.Join(dir, "ghost.desktop")); err != nil {
+		t.Fatal(err)
+	}
+	big := "[Desktop Entry]\nType=Application\nName=Big\nExec=big\n" + strings.Repeat("#", 5<<20)
+	if err := os.WriteFile(filepath.Join(dir, "big.desktop"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfig(t, "[layouts.default.buttons]\nrecord = { app = \"ghost\" }\n")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+	}
+	out, errs := stdout.String(), stderr.String()
+	// The launcher's own warning stays on stdout, where it is today (LAUNCH-10).
+	if want := `warning: layouts.default.buttons.record: desktop ID "ghost" is not installed`; !strings.Contains(out, want) {
+		t.Errorf("stdout = %q; want it to keep %q", out, want)
+	}
+	if strings.Contains(out, "warning: skipped") {
+		t.Errorf("stdout = %q; want the skipped-file warnings on stderr only", out)
+	}
+	for _, want := range []string{
+		"warning: skipped " + filepath.Join(dir, "ghost.desktop") + ":",
+		"warning: skipped " + filepath.Join(dir, "big.desktop") + ": desktop file is larger than 4 MiB",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr = %q; want it to contain %q", errs, want)
+		}
+	}
+	if n := strings.Count(errs, "warning: skipped"); n != 2 {
+		t.Errorf("stderr has %d warning lines, want one per rejected file:\n%s", n, errs)
+	}
+}
+
 // apptrol check prints the old form of an input as a warning naming the
 // table to move it to; the file is valid (CFG-19, ADR 0026).
 func TestCFG19_CheckWarnsAboutTheOldForm(t *testing.T) {
@@ -164,6 +210,11 @@ func TestCheck_DefaultPath(t *testing.T) {
 // Both output selectors are visible without connecting to audio; invalid selectors
 // fail through the same validator as service loads (CFG-20, ADR 0026, ADR 0027).
 func TestCFG20_CheckShowsOutputSelectors(t *testing.T) {
+	// The real XDG folders are out: a stale desktop file on this machine
+	// would add a skipped-file warning to stderr, which the valid case
+	// reads whole (#269).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
 	const src = `[outputs.main]
 device = "default"
 [outputs.speakers]
@@ -205,6 +256,11 @@ func TestCFG20_CheckShowsDefaultInput(t *testing.T) {
 // A monitor warning must reach the CLI without making the file invalid
 // (CFG-21, ADR 0026 point 6).
 func TestCFG21_CheckWarnsAboutInputAndOutputMonitors(t *testing.T) {
+	// The real XDG folders are out: a stale desktop file on this machine
+	// would add a skipped-file warning to stderr, which this test reads
+	// whole (#269).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
 	const src = `[inputs.mic]
 match = ["test-input.monitor"]
 [outputs.speakers]
@@ -231,6 +287,11 @@ slider2 = "speakers"
 // An output's player list shows next to its match, so `apptrol check` tells
 // which players R plays and pauses (MEDIA-12, ADR 0045).
 func TestMEDIA12_CheckShowsAnOutputsPlayers(t *testing.T) {
+	// The real XDG folders are out: a stale desktop file on this machine
+	// would add a skipped-file warning to stderr, which this test reads
+	// whole (#269).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
 	const src = `[outputs.speakers]
 match  = ["test-sink"]
 player = ["test-player", "other-player"]

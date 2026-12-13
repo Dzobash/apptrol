@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A launcher press for an app whose `.desktop` file cannot be read (a read error or more
+  than the 4 MiB cap, #260) now logs the same `desktop file could not be read` warning
+  as startup and a reload, so the `app could not be started` record that follows is
+  explained. A press warns only about the pressed app's own file; startup and a reload
+  still warn about every rejected file. `apptrol list apps` and `apptrol check` print
+  one `warning: skipped <file>: <reason>` line per rejected file on stderr, with
+  ASCII control characters and backslashes in a file name escaped, and leave their stdout
+  unchanged (LAUNCH-02, LAUNCH-09, LAUNCH-10, ADR 0019, #269).
 - The package install check in containers now also compares the installed program's
   embedded commit with the checked-out source, so a stale package renamed to look like
   today's build fails instead of passing (QA-17, #301).
