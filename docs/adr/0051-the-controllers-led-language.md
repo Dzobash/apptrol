@@ -861,7 +861,8 @@ MEDIA-11's gate (nothing sent while `inactive`), SVC-13.
 2  #101 silent solo       AudioLost from the Pulse adapter (section 4's outage rules,
                           no pattern yet); streams and players known or unknown;
                           S blinks after 2 s; logs; ADR 0006 note; SOLO-08
-3  #103 show_player       Marker Set answers; R-or-▶ rule; config mode; MEDIA-13, CFG-25;
+3  #103 show_player       Marker Set answers; R-or-▶ rule; config mode; MEDIA-13, CFG-25,
+                          LAUNCH-01;
                           LED-11's short-answer part (exceptions to LED-06 for ▶,
                           MEDIA-09 and MEDIA-11's LED clause), so the answer and
                           the rules agree
