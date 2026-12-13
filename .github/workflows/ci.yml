@@ -254,7 +254,8 @@ jobs:
         with:
           go-version: stable
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        # Pinned in tools/ and kept current by Dependabot (QA-01, ADR 0050).
+        run: make vulncheck
 
   build:
     name: Build

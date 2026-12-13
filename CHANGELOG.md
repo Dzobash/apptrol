@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Building from source now needs Go 1.26 or newer, because `golang.org/x/sys` 0.49.0
   requires it; Ubuntu 26.04 ships it as `golang-go`. Release packages and binaries are
   unaffected (#222).
+- The vulnerability check now runs the govulncheck pinned in the new `tools/`
+  module instead of `@latest`, so Dependabot keeps the scanner current through
+  pull requests, and a weekly scheduled workflow scans `main` even in weeks
+  without changes (QA-01, QA-05,
+  [ADR 0050](docs/adr/0050-pin-govulncheck-in-a-tools-module.md), #303).
 
 ### Documentation
 - The README, the configuration reference and the example configuration now say which
