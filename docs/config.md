@@ -206,7 +206,7 @@ mute back. For 3 seconds after a microphone appears, the adapter defends the own
 volume and mute against the server's late restore; after that, outside mutes are taken
 over normally (`hold_to_talk` still decides its own mute).
 
-Two inputs that both use `device = "default"` always collide in the same way: the earlier
+Two inputs that both use `device = "default"` always collide in the same way: an earlier
 control owns the default microphone whenever there is one, so the later control never
 controls anything, and `apptrol check` and the log warn about it, naming both controls.
 

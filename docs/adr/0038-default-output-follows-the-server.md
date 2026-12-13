@@ -256,7 +256,7 @@ INFO default output is the same device as another output; the earlier control ow
 
 - 2026-12-13: Duplicate same-kind defaults now warn at configuration time (#255).
   Two controls of one kind that both set `device = "default"` want the same device
-  whenever the audio server has one, and point 2 gives it to the earlier control, so
+  whenever the audio server has one, and point 2 gives it to an earlier control, so
   the later control never controls anything. `apptrol check` and the log warn, as
   CFG-12 does for overlapping match lists, and name both controls and ids:
 
