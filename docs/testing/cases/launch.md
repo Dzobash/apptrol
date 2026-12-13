@@ -90,14 +90,17 @@ Type: Manual
   counts as not installed`, a `file.path` ending in `ghost.desktop` and
   `error.type=desktop_file_unreadable`
 - [ ] Create a second, unrelated dangling symlink, so the press has another rejected
-  file to ignore:
-  `ln -s "${XDG_DATA_HOME:-$HOME/.local/share}/applications/gone.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/stray.desktop"`
+  file to ignore (`-T` refuses to place the link inside an existing directory; if the
+  command fails because `stray.desktop` already exists, stop here and skip its removal
+  below, so nothing of yours is deleted):
+  `ln -sT "${XDG_DATA_HOME:-$HOME/.local/share}/applications/gone.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/stray.desktop"`
 - [ ] Press the record button ● → the journal has a second
   `desktop file could not be read; the app counts as not installed` record for the
   press, with a `file.path` ending in `ghost.desktop` — the pressed app's own file —
   and none ending in `stray.desktop`, followed by `app could not be started` with
   `error.type=app_start_failed`
-- [ ] Run `rm "${XDG_DATA_HOME:-$HOME/.local/share}/applications/stray.desktop"` → the
+- [ ] Only if the case created it above, run
+  `rm "${XDG_DATA_HOME:-$HOME/.local/share}/applications/stray.desktop"` → the
   unrelated symlink is removed
 - [ ] Run `mkdir -p /tmp/apptrol-test-share/applications` → `/tmp/apptrol-test-share/applications`
   exists

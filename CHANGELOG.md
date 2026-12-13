@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explained. A press warns only about the pressed app's own file; startup and a reload
   still warn about every rejected file. `apptrol list apps` and `apptrol check` print
   one `warning: skipped <file>: <reason>` line per rejected file on stderr, with
-  control characters and backslashes in a file name escaped, and leave their stdout
+  ASCII control characters and backslashes in a file name escaped, and leave their stdout
   unchanged (LAUNCH-02, LAUNCH-09, LAUNCH-10, ADR 0019, #269).
 - The package install check in containers now also compares the installed program's
   embedded commit with the checked-out source, so a stale package renamed to look like
