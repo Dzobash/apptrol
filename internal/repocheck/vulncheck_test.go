@@ -53,23 +53,57 @@ func vulncheckRecipe(t *testing.T, makefile string) []string {
 	return recipe
 }
 
-// checkMakeStep fails the test unless the block runs `make vulncheck` on one
-// non-comment line, and nothing on that line swallows a failure. Call it with
-// comment-free text (QA-11, ADR 0050).
+// checkMakeStep fails the test unless the block runs `make vulncheck` in a
+// `run:` line — a `run: make vulncheck` line or a line inside a `run: |`
+// block — and nothing on that line swallows a failure; a step `name:` line
+// mentioning the target satisfies nothing. Call it with comment-free text
+// (QA-11, ADR 0050).
 func checkMakeStep(t *testing.T, where, block string) {
 	t.Helper()
+	runIndent := -1
 	for _, line := range strings.Split(block, "\n") {
-		if !strings.Contains(line, "make vulncheck") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
 			continue
 		}
-		for _, swallow := range []string{"|| true", "|| :"} {
-			if strings.Contains(line, swallow) {
-				t.Errorf("%s must not swallow the make vulncheck failure with %q", where, swallow)
-			}
+		if after, ok := strings.CutPrefix(trimmed, "- "); ok {
+			trimmed = after
 		}
-		return
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if command, ok := strings.CutPrefix(trimmed, "run:"); ok {
+			command = strings.TrimSpace(command)
+			if command == "" || strings.HasPrefix(command, "|") || strings.HasPrefix(command, ">") {
+				runIndent = indent
+				continue
+			}
+			if runsMakeVulncheck(t, where, command) {
+				return
+			}
+			continue
+		}
+		if runIndent < 0 || indent <= runIndent {
+			runIndent = -1
+			continue
+		}
+		if runsMakeVulncheck(t, where, trimmed) {
+			return
+		}
 	}
 	t.Errorf("%s must run make vulncheck", where)
+}
+
+// runsMakeVulncheck reports whether line runs the target, failing the test
+// when something on it swallows a failure.
+func runsMakeVulncheck(t *testing.T, where, line string) bool {
+	if !strings.Contains(line, "make vulncheck") {
+		return false
+	}
+	for _, swallow := range []string{"|| true", "|| :"} {
+		if strings.Contains(line, swallow) {
+			t.Errorf("%s must not swallow the make vulncheck failure with %q", where, swallow)
+		}
+	}
+	return true
 }
 
 // TestQA01_VulncheckUsesPinnedScanner keeps the vulnerability scanner pinned: no
@@ -100,8 +134,9 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	}
 
 	// The scanner must run from a recipe line of the vulncheck target itself.
+	recipe := vulncheckRecipe(t, files["Makefile"])
 	scanner := ""
-	for _, line := range vulncheckRecipe(t, files["Makefile"]) {
+	for _, line := range recipe {
 		if strings.Contains(line, "golang.org/x/vuln/cmd/govulncheck") {
 			scanner = line
 			break
@@ -138,9 +173,9 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	if !inRecipe {
 		t.Errorf("the scanner recipe line must run %q from the tools module over the root module", strings.Join(run, " "))
 	}
-	for _, swallow := range []string{"|| true", "|| :"} {
-		if strings.Contains(scanner, swallow) {
-			t.Errorf("the scanner recipe line must not contain %q: a non-zero scanner exit must fail the vulncheck target", swallow)
+	for _, line := range recipe {
+		if strings.Contains(line, "||") {
+			t.Errorf("the vulncheck recipe line %q must not contain \"||\": a non-zero scanner exit must fail the vulncheck target", strings.TrimSpace(line))
 		}
 	}
 	for _, flag := range []string{"-format", "-json"} {
