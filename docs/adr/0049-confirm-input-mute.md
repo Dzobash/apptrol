@@ -42,9 +42,13 @@ guard sends it no more and leaves it to the mixer's retries, until a mute write 
 accepted or no control holds the input any more. A refused restore of the volume is
 logged and keeps the connection too, so a reconnect cannot send the mute before the
 backoff. Any other failure of a request, a timeout included, marks the connection
-lost and ends the session. The guard then sends nothing more on that connection; on
-the `KeepDevice` path M stays lit without a timed retry, and the reconnect snapshot
-applies the mute again.
+lost and ends the session. The guard then sends nothing more on that connection. If a
+mute restore was due, it is reported as unconfirmed and waiting for the reconnect: on
+a change notification the adapter sends `DeviceMuteUnconfirmed` before the session
+ends, and a `KeepDevice` answered while no connection exists fails as not connected.
+M stays lit without a timed retry, the final mute at shutdown covers the input, and
+the reconnect snapshot applies the mute again. A lost restore with no mute due, of
+the volume only, lights nothing.
 
 On shutdown the service reasserts the mute of each owned hold-to-talk microphone and
 of each input whose mute is still unconfirmed and still wanted after held states end

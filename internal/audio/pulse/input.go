@@ -2,6 +2,7 @@ package pulse
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -84,9 +85,19 @@ func (b *Backend) sourceEvent(k *conn, t *tracker, index uint32, removed bool, r
 					// logged too: ending the session would make the
 					// reconnect send that mute before the backoff
 					// (INPUT-03, ADR 0049).
+					// A restore lost with the connection ends the session; a
+					// mute restore it left unconfirmed is reported first,
+					// waiting for the reconnect, so M stays lit and the final
+					// mute covers the input (LED-04, SVC-07, SVC-04, ADR 0049).
 					var restore muteRestoreError
 					var volumeOnly VolumeRestoreError
+					var lost guardLost
 					switch {
+					case errors.As(err, &lost):
+						if !lost.mute {
+							return nil, err
+						}
+						return []mixer.Event{mixer.DeviceMuteUnconfirmed{Device: d.Name, Err: err, AwaitAudio: true}}, err
 					case errors.As(err, &restore) && isServerError(restore.err) &&
 						(restore.volume == nil || isServerError(restore.volume)):
 						unconfirmed = restore.err
@@ -150,8 +161,20 @@ func (b *Backend) keepDevice(name string, generation uint64) error {
 		d.Muted = *g.readMuted
 	}
 	k := b.cur
+	// Without a connection a due mute restore cannot be sent. It reads as
+	// ErrNotConnected, so the service keeps M lit until the reconnect
+	// snapshot and the final mute covers the input; nothing due keeps M as
+	// it is (LED-04, SVC-07, SVC-04, ADR 0049).
+	var muteDue bool
+	if k == nil {
+		_, muted, _ := g.due(d.Volume, d.Muted)
+		muteDue = muted != nil
+	}
 	b.mu.Unlock()
 	if k == nil {
+		if muteDue {
+			return fmt.Errorf("%w: the input's mute waits for the reconnect", ErrNotConnected)
+		}
 		return nil
 	}
 	return b.defendDevice(k, d)

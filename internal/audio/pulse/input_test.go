@@ -449,25 +449,30 @@ func TestINPUT03_RefusedVolumeRestoreStillRestoresMute(t *testing.T) {
 	})
 
 	// A connection failure in either restore ends the session even when the
-	// other was refused: the reconnect snapshot applies the mute again
-	// (SVC-04, ADR 0049).
+	// other was refused: the reconnect snapshot applies the mute again, and
+	// the mixer hears first that it is unconfirmed (SVC-04, LED-04,
+	// ADR 0049).
 	lost := errors.New("test connection failure")
 	t.Run("notification, volume connection lost", func(t *testing.T) {
 		r := guarded(t)
 		r.b.sourceWrite = func(string, int, float64) error { return lost }
 		r.d.Volume, r.d.Muted = 0.7, false
-		if evs, err := r.notify(); !errors.Is(err, lost) || evs != nil {
-			t.Fatalf("lost volume restore: events %v, err %v; want the connection failure", evs, err)
+		evs, err := r.notify()
+		if !errors.Is(err, lost) {
+			t.Fatalf("lost volume restore: err %v; want the connection failure", err)
 		}
+		wantMuteAwaitsReconnect(t, evs, r.d.Name)
 	})
 
 	t.Run("notification, volume refused, mute connection lost", func(t *testing.T) {
 		r := guarded(t)
 		r.b.sourceMuteWrite = func(string, bool) error { return lost }
 		r.d.Volume, r.d.Muted = 0.7, false
-		if evs, err := r.notify(); !errors.Is(err, lost) || evs != nil {
-			t.Fatalf("lost mute restore beside a refused volume: events %v, err %v; want the connection failure", evs, err)
+		evs, err := r.notify()
+		if !errors.Is(err, lost) {
+			t.Fatalf("lost mute restore beside a refused volume: err %v; want the connection failure", err)
 		}
+		wantMuteAwaitsReconnect(t, evs, r.d.Name)
 	})
 
 	t.Run("KeepDevice", func(t *testing.T) {
@@ -640,5 +645,131 @@ func TestINPUT03_RefusedVolumeAfterARefusedGuardMuteKeepsTheSession(t *testing.T
 	}
 	if !strings.Contains(logs.String(), "audio server refused to restore the volume of a new input") {
 		t.Errorf("refused volume restore not logged:\n%s", &logs)
+	}
+}
+
+// wantMuteAwaitsReconnect checks that the mixer hears of an input mute left
+// unconfirmed by a lost connection, waiting for the reconnect (LED-04,
+// SVC-04, ADR 0049).
+func wantMuteAwaitsReconnect(t *testing.T, evs []mixer.Event, device string) {
+	t.Helper()
+	if len(evs) != 1 {
+		t.Fatalf("events %#v; want one DeviceMuteUnconfirmed", evs)
+	}
+	u, ok := evs[0].(mixer.DeviceMuteUnconfirmed)
+	if !ok || u.Device != device || !u.AwaitAudio || !errors.Is(u.Err, ErrNotConnected) {
+		t.Fatalf("event %#v; want DeviceMuteUnconfirmed for %q awaiting the reconnect", evs[0], device)
+	}
+}
+
+// A guard restore lost with the connection ends the session, but a mute
+// restore it left unconfirmed reaches the mixer first: otherwise M stayed
+// dark while the server's unmute kept the microphone live through the
+// outage, and the final mute skipped it. A lost volume restore with no mute
+// due lights nothing (LED-04, SVC-07, SVC-04, ADR 0049).
+func TestLED04_LostGuardRestoreOnNotificationReportsTheMute(t *testing.T) {
+	lost := errors.New("test connection failure")
+	for _, tt := range []struct {
+		name                  string
+		volumeLost, muteLost  bool
+		unmuted, wantReported bool
+	}{
+		{name: "volume lost, mute due", volumeLost: true, unmuted: true, wantReported: true},
+		{name: "mute lost", muteLost: true, unmuted: true, wantReported: true},
+		{name: "volume lost, no mute due", volumeLost: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := guarded(t)
+			r.b.sourceWrite = func(string, int, float64) error {
+				if tt.volumeLost {
+					return lost
+				}
+				return nil
+			}
+			r.b.sourceMuteWrite = func(_ string, m bool) error {
+				if tt.muteLost {
+					return lost
+				}
+				r.mutes = append(r.mutes, m)
+				return nil
+			}
+			r.d.Volume, r.d.Muted = 0.7, !tt.unmuted
+			evs, err := r.notify()
+			if !errors.Is(err, lost) || !errors.Is(err, ErrNotConnected) {
+				t.Fatalf("lost restore: err %v; want the connection failure as ErrNotConnected", err)
+			}
+			if len(r.mutes) != 0 {
+				t.Errorf("mutes sent on the lost connection: %v; want none", r.mutes)
+			}
+			if !tt.wantReported {
+				if len(evs) != 0 {
+					t.Fatalf("lost volume restore with no mute due: events %#v; want none", evs)
+				}
+				return
+			}
+			wantMuteAwaitsReconnect(t, evs, r.d.Name)
+		})
+	}
+}
+
+// The session sends a failed notification's events before the error ends
+// it, so a lost guard mute reaches the mixer (LED-04, SVC-07, ADR 0049).
+func TestLED04_SessionSendsALostMuteBeforeItEnds(t *testing.T) {
+	lost := guardLost{err: errors.New("test connection failure"), mute: true}
+	unconfirmed := mixer.DeviceMuteUnconfirmed{Device: "test-mic", Err: lost, AwaitAudio: true}
+	var sent []mixer.Event
+	send := func(ev mixer.Event) error { sent = append(sent, ev); return nil }
+	if err := deliver(send, []mixer.Event{unconfirmed}, lost); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("deliver = %v, want the notification's error", err)
+	}
+	if len(sent) != 1 || sent[0] != mixer.Event(unconfirmed) {
+		t.Fatalf("sent before the session ended: %#v; want the DeviceMuteUnconfirmed", sent)
+	}
+}
+
+// A KeepDevice while disconnected cannot send a due mute restore: it reads as
+// ErrNotConnected, so the service keeps M lit until the reconnect and the
+// final mute covers the input. With no mute due it succeeds, so M does not
+// light for nothing (LED-04, SVC-07, SVC-04, ADR 0049).
+func TestLED04_KeepDeviceWhileDisconnectedReportsADueMute(t *testing.T) {
+	for _, tt := range []struct {
+		name               string
+		unmuted, windowEnd bool
+		wantErr            bool
+	}{
+		{name: "unmuted within the window", unmuted: true, wantErr: true},
+		{name: "unmute owed after the window", unmuted: true, windowEnd: true, wantErr: true},
+		{name: "still muted", unmuted: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newInputRig()
+			generation := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+			r.longWindow()
+			for _, a := range []mixer.Action{
+				mixer.SetDeviceMute{Device: r.d.Name, Muted: true},
+				mixer.KeepDevice{Device: r.d.Name, Generation: generation},
+			} {
+				if err := r.b.Apply(a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.d.Muted = true
+			r.report(t)
+			r.mutes = nil
+			// A description change re-adds the input; the server unmuted it.
+			r.d.Description, r.d.Muted = "Renamed test microphone", !tt.unmuted
+			latest := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+			if tt.windowEnd {
+				r.b.devGuard[r.d.Name].until = time.Now().Add(-time.Second)
+			}
+			r.b.setConn(nil)
+			err := r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: latest})
+			if tt.wantErr != errors.Is(err, ErrNotConnected) || (!tt.wantErr && err != nil) {
+				t.Fatalf("KeepDevice while disconnected = %v; want ErrNotConnected: %v", err, tt.wantErr)
+			}
+			if len(r.mutes) != 0 {
+				t.Errorf("mutes sent without a connection: %v", r.mutes)
+			}
+		})
 	}
 }

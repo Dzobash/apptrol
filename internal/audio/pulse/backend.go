@@ -91,6 +91,21 @@ func (g *guard) check(volume float64, muted bool) (setVol *float64, setMute *boo
 	return setVol, setMute, false
 }
 
+// due is check for an input, as defendDevice acts on it: a held mute debt
+// outlives the window, and a refused mute waits for the mixer's backoff. It
+// is called with Backend.mu held and changes nothing, so keepDevice can ask
+// it while disconnected (INPUT-03, INPUT-09, ADR 0038, ADR 0049).
+func (g *guard) due(volume float64, muted bool) (setVol *float64, setMute *bool, expired bool) {
+	setVol, setMute, expired = g.check(volume, muted)
+	if expired && g.owedMute && g.muted != nil && *g.muted != muted {
+		setMute = g.muted
+	}
+	if g.muteRefused {
+		setMute = nil // the mixer's backoff retries it (INPUT-03, ADR 0049)
+	}
+	return setVol, setMute, expired
+}
+
 func newGuardNow() *guard { return &guard{until: time.Now().Add(newGuard)} }
 
 // outputRecheck is how long after a volume or mute write within the new-output
@@ -359,28 +374,32 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) 
 			b.wire.Lock()
 			evs, err := b.handle(k, &t, e)
 			b.wire.Unlock()
-			if err != nil {
+			if err := deliver(send, evs, err); err != nil {
 				return err
-			}
-			for _, ev := range evs {
-				if err := send(ev); err != nil {
-					return err
-				}
 			}
 		case name := <-b.recheck:
 			b.wire.Lock()
 			evs, err := b.recheckOutput(k, &t, name)
 			b.wire.Unlock()
-			if err != nil {
+			if err := deliver(send, evs, err); err != nil {
 				return err
-			}
-			for _, ev := range evs {
-				if err := send(ev); err != nil {
-					return err
-				}
 			}
 		}
 	}
+}
+
+// deliver sends one notification's events, then returns its error, which
+// ends the session. Events come with an error only when the mixer must
+// learn of them before the reconnect: a guard mute restore lost with the
+// connection (sourceEvent). Dropping it kept M dark while the input could be
+// live, and the final mute skipped it (LED-04, SVC-07, SVC-04, ADR 0049).
+func deliver(send func(mixer.Event) error, evs []mixer.Event, err error) error {
+	for _, ev := range evs {
+		if err := send(ev); err != nil {
+			return err
+		}
+	}
+	return err
 }
 
 // recheckOutput reads an output again after a volume or mute write within the
@@ -545,7 +564,13 @@ func (b *Backend) sinkEvent(k *conn, t *tracker, index uint32, removed bool, rea
 		}
 		filtered = append(filtered, ev)
 	}
-	return filtered, err
+	if err != nil {
+		// The session sends a failed notification's events before it ends
+		// (deliver); an output's are left to the reconnect snapshot, as
+		// before (SVC-04, ADR 0049).
+		return nil, err
+	}
+	return filtered, nil
 }
 
 // sinkRead keeps what Apply needs about an output device just read: its
@@ -705,17 +730,11 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 		pending := g.generation != 0 && !g.answered
 		if !pending {
 			var expired bool
-			vol, muted, expired = g.check(d.Volume, d.Muted)
+			vol, muted, expired = g.due(d.Volume, d.Muted)
 			if expired {
-				if g.owedMute && g.muted != nil && *g.muted != d.Muted {
-					muted = g.muted
-				}
 				delete(b.devGuard, d.Name)
 			}
 			g.owedMute = false
-			if g.muteRefused {
-				muted = nil // the mixer's backoff retries it (INPUT-03, ADR 0049)
-			}
 		}
 	}
 	b.mu.Unlock()
@@ -732,7 +751,7 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 			logattr.KeyDeviceName, d.Name, logattr.KeyVolume, percent(d.Volume), logattr.KeyWanted, percent(*vol))
 		if err := b.setSourceVolume(k, d.Name, d.Channels, *vol); err != nil && !IsGone(err) {
 			if !isServerError(err) {
-				return guardConnLost(err)
+				return guardLost{err: err, mute: muted != nil}
 			}
 			volErr = err
 		}
@@ -742,7 +761,7 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 			logattr.KeyDeviceName, d.Name, logattr.KeyMuted, d.Muted, logattr.KeyWantMut, *muted)
 		if err := b.setSourceMute(k, d.Name, *muted); err != nil && !IsGone(err) {
 			if !isServerError(err) {
-				return guardConnLost(err)
+				return guardLost{err: err, mute: true}
 			}
 			return muteRestoreError{err: err, volume: volErr}
 		}
@@ -753,10 +772,20 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 	return nil
 }
 
-// guardConnLost marks a guard write that broke the connection as
+// guardLost is a guard write that broke the connection. It reads as
 // ErrNotConnected, so the service leaves it to the reconnect snapshot instead
 // of retrying it on a connection that is gone (SVC-04, INPUT-03, ADR 0049).
-func guardConnLost(err error) error { return fmt.Errorf("%w: %w", ErrNotConnected, err) }
+// mute says a mute restore was due and is now unconfirmed, whether its own
+// write or the volume's before it was lost: a change notification reports
+// it to the mixer before the session ends, so M stays lit through the
+// outage and the final mute covers the input (LED-04, SVC-07, ADR 0049).
+type guardLost struct {
+	err  error
+	mute bool
+}
+
+func (e guardLost) Error() string   { return ErrNotConnected.Error() + ": " + e.err.Error() }
+func (e guardLost) Unwrap() []error { return []error{ErrNotConnected, e.err} }
 
 // VolumeRestoreError is a failed guard restore of a new input's volume while
 // its mute restore, if one was due, was accepted. The mute is not in doubt,

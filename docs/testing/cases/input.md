@@ -126,7 +126,9 @@ mode changes, that a refused restore of a new microphone's mute is retried by th
 mixer's backoff alone, as is a refused M write of the mixer's, that a refused restore
 of its volume does not skip the mute restore, light M8 by itself or end the
 connection, that a restore lost with the connection sends nothing more on it and
-keeps M8 lit until the reconnect, that a refused write
+keeps M8 lit until the reconnect, also when it was due on a change notification or
+answered while disconnected, while a lost volume restore with no mute due lights
+nothing, that a refused write
 does not hide an outside change or Apptrol's own earlier echo, and that
 shutdown asks once more for an unconfirmed mute that is still wanted, also one
 reported just as Apptrol stops. A cough held
@@ -146,11 +148,15 @@ Automated: `TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff`,
 `TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges`,
 `TestINPUT09_MovingAKnobInputEndsItsOldMuteRetry`,
 `TestLED04_UnconfirmedMuteShowsTheMicrophoneMayBeLive`,
+`TestLED04_LostGuardRestoreOnNotificationReportsTheMute`,
+`TestLED04_SessionSendsALostMuteBeforeItEnds`,
+`TestLED04_KeepDeviceWhileDisconnectedReportsADueMute`,
 `TestMUTE07_ARefusedInputMuteDoesNotHideAnOutsideChange`,
 `TestMUTE07_ARefusedInputMuteKeepsAnEarlierEcho`,
 `TestSVC04_ReconnectReappliesAnUnconfirmedMicMute`,
 `TestSVC04_GuardLeavesALostConnectionToTheReconnect`,
 `TestSVC04_LostGuardRestoreKeepsMLitUntilTheReconnect`,
+`TestSVC04_FailedOutputDefenseSendsNoEvents`,
 `TestSVC07_ShutdownCoversAQueuedUnconfirmedMicMute`,
 `TestSVC07_ShutdownRetriesARefusedFinalMicMute`, and
 `TestSVC07_AFailedFinalUnmuteIsNotCalledLive`.

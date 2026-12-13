@@ -492,3 +492,21 @@ func TestOUT14_ChannelScaling(t *testing.T) {
 		})
 	}
 }
+
+// The session sends a failed notification's events before it ends (deliver),
+// so a failed output defense returns none: its mute change is left to the
+// reconnect snapshot, as before (SVC-04, ADR 0049).
+func TestSVC04_FailedOutputDefenseSendsNoEvents(t *testing.T) {
+	r := newBalanceRig(t)
+	r.move(0.5)
+	lost := errors.New("test connection failure")
+	r.b.outputWrite = func(string, proto.ChannelVolumes) error { return lost }
+	// The volume differs from the defended 50 %, and the mute changed.
+	r.d.Muted = true
+	r.b.wire.Lock()
+	evs, err := r.b.sinkEvent(r.b.cur, r.tr, r.d.Index, false, func(uint32) (SinkInfo, error) { return r.d, nil })
+	r.b.wire.Unlock()
+	if !errors.Is(err, lost) || evs != nil {
+		t.Fatalf("failed output defense: events %#v, err %v; want none and the failure", evs, err)
+	}
+}
