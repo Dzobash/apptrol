@@ -751,7 +751,12 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 			logattr.KeyDeviceName, d.Name, logattr.KeyVolume, percent(d.Volume), logattr.KeyWanted, percent(*vol))
 		if err := b.setSourceVolume(k, d.Name, d.Channels, *vol); err != nil && !IsGone(err) {
 			if !isServerError(err) {
-				return guardLost{err: err, mute: muted != nil}
+				if muted == nil {
+					// Only the volume was due: no mute is in doubt, so
+					// KeepDevice's caller lights nothing (LED-04, ADR 0049).
+					return VolumeRestoreError{Err: guardLost{err: err}}
+				}
+				return guardLost{err: err, mute: true}
 			}
 			volErr = err
 		}
@@ -790,7 +795,8 @@ func (e guardLost) Unwrap() []error { return []error{ErrNotConnected, e.err} }
 // VolumeRestoreError is a failed guard restore of a new input's volume while
 // its mute restore, if one was due, was accepted. The mute is not in doubt,
 // so the service logs it without reporting an unconfirmed mute (INPUT-03,
-// INPUT-09, ADR 0049).
+// INPUT-09, ADR 0049). It also wraps a volume-only restore lost with the
+// connection (a guardLost), which still reads as ErrNotConnected.
 type VolumeRestoreError struct{ Err error }
 
 func (e VolumeRestoreError) Error() string { return e.Err.Error() }

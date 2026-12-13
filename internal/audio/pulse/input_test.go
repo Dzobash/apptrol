@@ -546,20 +546,26 @@ func TestINPUT03_RefusedGuardMuteIsLeftToTheMixerBackoff(t *testing.T) {
 // of retrying on the backoff (SVC-04, INPUT-03, ADR 0049).
 func TestSVC04_GuardLeavesALostConnectionToTheReconnect(t *testing.T) {
 	lost := errors.New("test connection failure")
-	// renamed reports a new identity whose reading the server unmuted and
-	// set to 70 %, so KeepDevice restores both.
-	renamed := func(t *testing.T, r *inputRig) uint64 {
+	// renamed reports a new identity whose reading the server set to 70 %,
+	// and unmuted unless stillMuted, so KeepDevice restores both or only the
+	// volume.
+	renamed := func(t *testing.T, r *inputRig, stillMuted bool) uint64 {
 		t.Helper()
-		r.d.Description, r.d.Volume, r.d.Muted = "Renamed test microphone", 0.7, false
+		r.d.Description, r.d.Volume, r.d.Muted = "Renamed test microphone", 0.7, stillMuted
 		return r.report(t)[0].(mixer.DeviceAdded).Device.Generation
 	}
 	for _, tt := range []struct {
 		name             string
 		volumeLost, keep bool
-		wantMuteWrites   int
+		// stillMuted leaves no mute due: the lost restore is of the volume
+		// only and reads as VolumeRestoreError, so the service lights
+		// nothing (LED-04, ADR 0049).
+		stillMuted     bool
+		wantMuteWrites int
 	}{
 		{name: "notification, volume lost", volumeLost: true},
 		{name: "KeepDevice, volume lost", volumeLost: true, keep: true},
+		{name: "KeepDevice, volume lost, no mute due", volumeLost: true, keep: true, stillMuted: true},
 		{name: "KeepDevice, mute lost", keep: true, wantMuteWrites: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -578,7 +584,7 @@ func TestSVC04_GuardLeavesALostConnectionToTheReconnect(t *testing.T) {
 			}
 			var err error
 			if tt.keep {
-				generation := renamed(t, r)
+				generation := renamed(t, r, tt.stillMuted)
 				err = r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: generation})
 			} else {
 				r.d.Volume, r.d.Muted = 0.7, false
@@ -586,6 +592,10 @@ func TestSVC04_GuardLeavesALostConnectionToTheReconnect(t *testing.T) {
 			}
 			if !errors.Is(err, lost) || !errors.Is(err, ErrNotConnected) {
 				t.Errorf("lost restore: got %v, want the connection failure as ErrNotConnected", err)
+			}
+			var volumeOnly VolumeRestoreError
+			if got := errors.As(err, &volumeOnly); got != tt.stillMuted {
+				t.Errorf("lost restore read as VolumeRestoreError: %v, want %v (only a volume-only restore lights nothing)", got, tt.stillMuted)
 			}
 			if muteWrites != tt.wantMuteWrites {
 				t.Errorf("mute writes on the lost connection: %d, want %d", muteWrites, tt.wantMuteWrites)
