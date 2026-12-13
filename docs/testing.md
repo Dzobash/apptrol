@@ -42,7 +42,7 @@ Every push to `main` and every pull request runs [`.github/workflows/ci.yml`](ht
 | **Systemd in containers** | `make test-systemd AGENT=ci`: the shipped binary and service unit's Status line in rootless Ubuntu 26.04 and Fedora 44, with build and runtime limit proofs; a per-distro result/time table in the job summary and `.audit/` upload run even on failure (SVC-13, QA-16). A required check since 2026-10-29 (#172, [ADR 0034](adr/0034-containers-through-one-script.md#required-check--2026-10-29)). |
 | **Vulnerability check** | `make vulncheck`: govulncheck, pinned in `tools/` and kept current by Dependabot ([ADR 0050](adr/0050-pin-govulncheck-in-a-tools-module.md)) |
 | **Build** | Builds the Linux binary, runs `apptrol --version`, cross-compiles the portable packages for Windows without cgo (`make check-portable`, NFR-11), and checks third-party licenses |
-| **Packaging** | `goreleaser check`, then the whole release as a snapshot (`make snapshot`: binaries, archives, .deb, .rpm; nothing is published, no secrets), then `lintian` on the .deb. Lintian errors fail the job; warnings and informational tags are only printed. Suppressed tags, each with its reason, are in the job's comments (NFR-05, NFR-08, NFR-09, #146) |
+| **Packaging** | `make release-check` and `make snapshot` with the pinned GoReleaser, followed by checksums and internal Debian/RPM version ordering for amd64 and arm64. `lintian` checks the Debian packages. Errors fail the job. Warnings and informational tags are printed, and the job comments explain each suppression (NFR-05, NFR-08, NFR-09, #146, #312) |
 
 The Packaging job has no path filter: the ruleset on `main` wants its checks on every
 pull request, and a skipped job would count as missing. `go test ./packaging` also keeps
@@ -257,15 +257,17 @@ container starts from the same image and has no `apptrol` file yet (a leftover f
 the run). Inside, the check:
 
 - picks the one package for the container's own architecture whose file name carries
-  `snapshot.<hash>`, where the hash (seven or more digits, whatever length GoReleaser
-  chose) starts this checkout's full commit (`test/container/pick-package.sh`); a
+  `snapshot.g<hash>` or the older `snapshot.<hash>`, where the hash (seven or more
+  hex digits, whatever length GoReleaser chose) starts this checkout's full commit
+  (`test/container/pick-package.sh`); a
   snapshot left in `dist/` by an earlier commit, a second match or no match fails with
   "run make snapshot". The runner passes the full commit, because the length of Git's
   short form depends on the checkout's own `core.abbrev`;
 - installs it with `apt-get install --no-install-recommends` or
   `dnf install --disablerepo='*'`, which also runs the package's maintainer script;
 - checks that the package manager owns `/usr/bin/apptrol` and the unit
-  (`dpkg -S`, `rpm -qf`), that the package's version equals `apptrol --version`,
+  (`dpkg -S`, `rpm -qf`), that the package's `~snapshot` version matches the
+  `-snapshot` version in `apptrol --version`,
   and that the binary's embedded `(commit <rev>, built ...)` revision is at least
   7 hexadecimal digits and matches the start of this checkout's full commit
   (proving a 7-hex-digit / 28-bit prefix match, since `internal/version/version.go`

@@ -1334,25 +1334,27 @@ func TestQA17_InstallUsesTheSameSandboxAsStatus(t *testing.T) {
 
 // TestQA17_PickPackage checks which package a container accepts: its own type and
 // architecture, exactly one, from the checked-out commit whatever the length of the
-// abbreviation in the file name, never a link (QA-17, ADR 0034).
+// abbreviation in the file name, never a link (QA-17, ADR 0034). It accepts the
+// SemVer-safe g prefix and older snapshot filenames (QA-17, ADR 0013).
 func TestQA17_PickPackage(t *testing.T) {
-	const commit = "f5da4e0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const commit = "0123456aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name  string
 		files []string
 		link  string
 		want  string // file name printed, or "" when the pick must fail
 	}{
-		{"seven digits", []string{"apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"}, "", "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"},
-		{"twelve digits, as with core.abbrev=12", []string{"apptrol_0.2.3-snapshot.f5da4e0aaaaa_amd64.deb"}, "", "apptrol_0.2.3-snapshot.f5da4e0aaaaa_amd64.deb"},
-		{"rpm", []string{"apptrol-0.2.3-snapshot.f5da4e0-1.x86_64.rpm"}, "", "apptrol-0.2.3-snapshot.f5da4e0-1.x86_64.rpm"},
-		{"the other architecture is ignored", []string{"apptrol_0.2.3-snapshot.f5da4e0_arm64.deb", "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"}, "", "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"},
-		{"an earlier commit", []string{"apptrol_0.2.3-snapshot.0123456_amd64.deb"}, "", ""},
-		{"a hash that only looks like the commit", []string{"apptrol_0.2.3-snapshot.f5da4e1_amd64.deb"}, "", ""},
-		{"a hash shorter than seven digits", []string{"apptrol_0.2.3-snapshot.f5da4e_amd64.deb"}, "", ""},
-		{"two for one architecture", []string{"apptrol_0.2.3-snapshot.f5da4e0_amd64.deb", "apptrol_0.2.4-snapshot.f5da4e0aaaaa_amd64.deb"}, "", ""},
+		{"all-digit hash beginning with zero", []string{"apptrol_0.2.3-snapshot.g0123456_amd64.deb"}, "", "apptrol_0.2.3-snapshot.g0123456_amd64.deb"},
+		{"older filename", []string{"apptrol_0.2.3-snapshot.0123456_amd64.deb"}, "", "apptrol_0.2.3-snapshot.0123456_amd64.deb"},
+		{"twelve digits, as with core.abbrev=12", []string{"apptrol_0.2.3-snapshot.g0123456aaaaa_amd64.deb"}, "", "apptrol_0.2.3-snapshot.g0123456aaaaa_amd64.deb"},
+		{"rpm", []string{"apptrol-0.2.3-snapshot.g0123456-1.x86_64.rpm"}, "", "apptrol-0.2.3-snapshot.g0123456-1.x86_64.rpm"},
+		{"the other architecture is ignored", []string{"apptrol_0.2.3-snapshot.g0123456_arm64.deb", "apptrol_0.2.3-snapshot.g0123456_amd64.deb"}, "", "apptrol_0.2.3-snapshot.g0123456_amd64.deb"},
+		{"an earlier commit", []string{"apptrol_0.2.3-snapshot.gabcdef1_amd64.deb"}, "", ""},
+		{"a hash that only looks like the commit", []string{"apptrol_0.2.3-snapshot.g0123457_amd64.deb"}, "", ""},
+		{"a hash shorter than seven digits", []string{"apptrol_0.2.3-snapshot.g012345_amd64.deb"}, "", ""},
+		{"two for one architecture", []string{"apptrol_0.2.3-snapshot.g0123456_amd64.deb", "apptrol_0.2.4-snapshot.0123456aaaaa_amd64.deb"}, "", ""},
 		{"none", nil, "", ""},
-		{"a link", nil, "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb", ""},
+		{"a link", nil, "apptrol_0.2.3-snapshot.g0123456_amd64.deb", ""},
 		{"a release without a snapshot hash", []string{"apptrol_0.2.3_amd64.deb"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1448,10 +1450,11 @@ func TestQA17_InstallPassesTheFullCommit(t *testing.T) {
 // commit (proving the leading 7 hex digits match internal/version/version.go's
 // abbreviated display) and rejects stale, missing, or unusable revision
 // evidence even when the package filename and version match (QA-17, ADR 0034).
+// Package metadata uses ~snapshot while the binary uses -snapshot (QA-17, ADR 0013).
 func TestQA17_StatusPackageChecksBinaryRevision(t *testing.T) {
 	const (
 		commit     = "f5da4e0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		pkgVersion = "0.2.3-snapshot.f5da4e0"
+		pkgVersion = "0.2.3~snapshot.gf5da4e0"
 	)
 	for _, tc := range []struct {
 		name        string
@@ -1463,57 +1466,64 @@ func TestQA17_StatusPackageChecksBinaryRevision(t *testing.T) {
 		{
 			name:        "ubuntu matching revision",
 			distro:      "ubuntu",
-			pkgFile:     "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    true,
 		},
 		{
 			name:        "fedora matching revision",
 			distro:      "fedora",
-			pkgFile:     "apptrol-0.2.3-snapshot.f5da4e0-1.x86_64.rpm",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol-0.2.3-snapshot.gf5da4e0-1.x86_64.rpm",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    true,
+		},
+		{
+			name:        "matching revision with different package version",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.4-snapshot.gf5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
 		},
 		{
 			name:        "ubuntu stale revision with matching filename and version",
 			distro:      "ubuntu",
-			pkgFile:     "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit 0123456, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit 0123456, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    false,
 		},
 		{
 			name:        "fedora stale revision with matching filename and version",
 			distro:      "fedora",
-			pkgFile:     "apptrol-0.2.3-snapshot.f5da4e0-1.x86_64.rpm",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit 0123456, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol-0.2.3-snapshot.gf5da4e0-1.x86_64.rpm",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit 0123456, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    false,
 		},
 		{
 			name:        "missing revision unknown",
 			distro:      "ubuntu",
-			pkgFile:     "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit unknown, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit unknown, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    false,
 		},
 		{
 			name:        "short revision under seven hex digits",
 			distro:      "ubuntu",
-			pkgFile:     "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit f5da4e, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit f5da4e, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    false,
 		},
 		{
 			name:        "unusable non-hex revision",
 			distro:      "ubuntu",
-			pkgFile:     "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0 (commit nothex0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit nothex0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
 			wantPass:    false,
 		},
 		{
 			name:        "missing commit field",
 			distro:      "ubuntu",
-			pkgFile:     "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb",
-			versionLine: "apptrol v0.2.3-snapshot.f5da4e0",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0",
 			wantPass:    false,
 		},
 	} {
@@ -1568,7 +1578,8 @@ func TestQA17_StatusPackageChecksBinaryRevision(t *testing.T) {
 			write("bin/rpm", "#!/bin/sh\ncase \"$1\" in\n  -qf) echo apptrol ;;\n  -q) printf '%s' '"+pkgVersion+"' ;;\n  -ql) echo /usr/bin/apptrol ;;\n  *) exit 1 ;;\nesac\n", 0o755)
 			write("bin/uname", "#!/bin/sh\nif [ \"${1:-}\" = -m ]; then echo x86_64; else /bin/uname \"$@\"; fi\n", 0o755)
 			write("bin/journalctl", "#!/bin/sh\nexit 0\n", 0o755)
-			write("bin/runuser", "#!/bin/sh\nset -eu\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    show) if grep -q missing-app "+filepath.Join(root, "home/you/.config/apptrol/config.toml")+"; then echo \"v"+pkgVersion+" · waiting for a valid configuration\"; else echo \"v"+pkgVersion+" · controller not found\"; fi; exit 0 ;;\n  esac\n  shift\ndone\n", 0o755)
+			binaryVersion := strings.Fields(tc.versionLine)[1]
+			write("bin/runuser", "#!/bin/sh\nset -eu\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    show) if grep -q missing-app "+filepath.Join(root, "home/you/.config/apptrol/config.toml")+"; then echo \""+binaryVersion+" · waiting for a valid configuration\"; else echo \""+binaryVersion+" · controller not found\"; fi; exit 0 ;;\n  esac\n  shift\ndone\n", 0o755)
 
 			cmd := exec.Command("/bin/bash", filepath.Join(root, "test/container/status.sh"), "package", commit)
 			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"))

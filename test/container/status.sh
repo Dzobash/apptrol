@@ -24,7 +24,7 @@ diagnose() {
 }
 trap diagnose ERR
 install_package() {
-    local commit=$1 pkg name version_output binary_commit
+    local commit=$1 pkg name version_output package_version binary_version binary_commit
     [[ $commit =~ ^[0-9a-f]{40,64}$ ]] || {
         echo 'FAIL: the source commit must be a full hexadecimal hash' >&2
         return 1
@@ -64,9 +64,12 @@ install_package() {
         [[ $(owner "$name") == apptrol ]] || { echo "FAIL: $name does not belong to the package" >&2; return 1; }
     done
     version_output=$(/usr/bin/apptrol --version)
-    # The binary that runs is the one the package carries, not another build.
-    [[ v$(packaged_version) == "$(printf '%s\n' "$version_output" | cut -d ' ' -f2)" ]] || {
-        printf 'FAIL: package version %s differs from %s\n' "$(packaged_version)" "$version_output" >&2
+    package_version=$(packaged_version)
+    binary_version=$(printf '%s\n' "$version_output" | cut -d ' ' -f2)
+    # nFPM writes ~snapshot in package metadata while GoReleaser embeds
+    # -snapshot in the binary. Compare the same snapshot spelling (QA-17, ADR 0013).
+    [[ v${package_version/\~snapshot./-snapshot.} == "${binary_version/\~snapshot./-snapshot.}" ]] || {
+        printf 'FAIL: package version %s differs from %s\n' "$package_version" "$version_output" >&2
         return 1
     }
     # A renamed stale package still has matching package and binary versions, so
@@ -82,7 +85,7 @@ install_package() {
         printf 'FAIL: binary revision %s does not match source commit %s\n' "$binary_commit" "$commit" >&2
         return 1
     }
-    echo "PASS: apptrol installed by the package manager from $(packaged_version)"
+    echo "PASS: apptrol installed by the package manager from $package_version"
     echo "PASS: binary revision $binary_commit matches source commit ${commit:0:12}"
 }
 case $mode in

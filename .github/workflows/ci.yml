@@ -290,20 +290,55 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable   # as release.yml: release binaries are built with the latest stable Go
-      # Same GoReleaser as release.yml; only installed here, then run through make so
-      # CI and a developer's machine run the same commands. Pinned to one exact
-      # version, not "~> v2": v2.20.3 rejected the "~snapshot" version that apt and dnf
-      # need, and "~> v2" took it without anyone reviewing it (QA-01, ADR 0013, #194).
+      # The exact pin mirrors the Makefile and release.yml. Run through make so
+      # CI and developers use the same commands (QA-01, ADR 0013, #312).
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: v2.20.2
+          version: v2.20.6
           install-only: true
       - name: Check .goreleaser.yaml
         run: make release-check
       # Everything release.yml builds, without publishing and without secrets.
       - name: Snapshot build (binaries, archives, .deb, .rpm)
         run: make snapshot
+      - name: Check snapshot checksums and package version order
+        working-directory: dist
+        shell: bash
+        run: |
+          snapshot=$(jq -er '.version' metadata.json)
+          if [[ ! $snapshot =~ ^([0-9]+\.[0-9]+\.[0-9]+)-snapshot\.g[0-9a-f]{7,64}$ ]]; then
+            echo "Unexpected snapshot version: $snapshot" >&2
+            exit 1
+          fi
+          stable=${BASH_REMATCH[1]}
+          # nFPM moves the prerelease behind "~" inside both packages: the exact
+          # value ties the metadata to this snapshot's version and commit.
+          pre=${snapshot#"$stable"-}
+
+          # Check the GitHub-safe artifact names and hashes for both architectures (NFR-05, ADR 0013).
+          for file in apptrol_"$snapshot"_linux_{amd64,arm64}.tar.gz \
+                      apptrol_"$snapshot"_{amd64,arm64}.deb \
+                      apptrol-"$snapshot"-1.{x86_64,aarch64}.rpm; do
+            sha256sum "$file" | grep -Fx -f checksums.txt
+          done
+
+          for deb in ./*.deb; do
+            version=$(dpkg-deb -f "$deb" Version)
+            echo "$deb: comparing $version < $stable"
+            test "$version" = "$stable~$pre"
+            dpkg --compare-versions "$version" lt "$stable"
+          done
+
+          # ubuntu-latest provides rpm, whose Lua API compares epoch, version and release.
+          for package in ./*.rpm; do
+            evr=$(rpm -qp --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' "$package")
+            echo "$package: comparing $evr < 0:$stable-1"
+            test "$evr" = "0:$stable~$pre-1"
+            order=$(RPM_SNAPSHOT_EVR="$evr" RPM_STABLE_EVR="0:$stable-1" \
+              rpm --eval '%{lua:print(rpm.vercmp(os.getenv("RPM_SNAPSHOT_EVR"), os.getenv("RPM_STABLE_EVR")))}')
+            test "$order" = -1
+          done
       - name: Lintian on the .deb (errors fail, warnings are only printed)
         run: |
           sudo apt-get update -qq
