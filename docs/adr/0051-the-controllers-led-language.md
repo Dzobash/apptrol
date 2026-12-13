@@ -32,7 +32,7 @@ whatever the owner picked. At a glance:
 | D7 | Do sliders and knobs work in the menu? | A: yes, and the menu stays open | 7 |
 | D8 | When does an idle menu close? | B: after 30 s | 7 |
 | D9 | Lock screen and other screen states? | A: everything shows the same, the menu opens too | 8 |
-| Fixed | When is M on a microphone column dark? | only while Apptrol has confirmed the mute (INPUT-09's owner exception aside); a muted microphone shows M lit, normally for under a second, at start and after a reconnect, and also for the whole audio outage and after a failed mute write until a later write or read confirms it | 3.1 |
+| Fixed | When is M on a microphone column dark? | only while the mixer wants the microphone muted and Apptrol has confirmed that mute (INPUT-09's owner exception aside); a muted microphone shows M lit, normally for under a second, at start and after a reconnect, and also for the whole audio outage and after a failed mute write until a later write or read confirms it | 3.1 |
 
 ## Context
 
@@ -247,7 +247,7 @@ the player stops at 0.8 s (R2's own state: off):
 - The answer only covers the LED; it never stores what was below it. The LED's own
   state keeps following events underneath, and when the answer ends the LED shows its
   **newest** state. A player that stopped during the answer leaves R dark.
-- An answer lasts its 1.2 s (or 300 ms) from its start and is never shown later. Only
+- An answer lasts up to its 1.2 s (or 300 ms) from its start and is never shown later. Only
   the menu is above it (section 3): a menu that opens while an answer runs ends it
   early, and so do a new answer that replaces it and its column becoming a microphone
   column (section 1).
@@ -259,7 +259,8 @@ slider controls an input, S, M and R always show LED-04, whatever else runs: a p
 pattern, the menu, any page. Two details:
 
 - **When Apptrol cannot tell**, M shows the microphone as **live (lit)**: M is dark
-  only while the mute is confirmed (INPUT-09's exception aside, section 3.1).
+  only while the mixer wants the microphone muted and Apptrol has confirmed that mute
+  (INPUT-09's exception aside, section 3.1).
 
 - **Releases always arrive.** A button's release always reaches its normal job, also
   while the menu is open or a pattern runs; it never closes the menu and is never
@@ -271,7 +272,7 @@ pattern, the menu, any page. Two details:
 
 ```text
 1 service menu         whole controller, except microphone columns
-2 short answer         one LED, 1.2 s (or the 300 ms flash)
+2 short answer         one LED, up to 1.2 s (or the 300 ms flash)
 3 problem pattern      column LEDs, except microphone columns
 4 blink / double pulse one LED
 5 steady               today
@@ -301,8 +302,8 @@ new highest problem while the menu is open  menu closes, problem   menu closes, 
   pattern runs. Cost: no menu exactly when something is wrong.
 
 D2 is only about the menu. Short answers follow the order above in both options:
-Marker Set's answer shows on R over a running problem pattern, for its 1.2 s unless
-the menu or a new answer ends it.
+Marker Set's answer shows on R over a running problem pattern; a problem pattern never
+ends it early (only the menu, a new answer or a reload can, section 2).
 
 In both, **a new highest problem that starts while the menu is open closes the menu** (close
 reason `problem`), so a new fault is never hidden behind a menu, even one left open.
@@ -318,12 +319,13 @@ reason `problem`), so a new fault is never hidden behind a menu, even one left o
 **Decided: A.** Exit cost: low; switching to B later is one condition in the menu's
 entry check.
 
-### 3.1 The microphone mute: M is dark only when Apptrol has confirmed it (fixed rule, LED-04)
+### 3.1 The microphone mute: M is dark only when Apptrol has confirmed the mute it wants (fixed rule, LED-04)
 
 **The guarantee.** On a microphone column, M is dark for the column's own mute **only
 while the mixer wants the microphone muted and Apptrol has confirmed that mute since**,
 for the current device: the write of that mute was accepted, or a fresh read shows it
-muted, and no read since has shown the microphone live (the order rule below).
+muted, and no read handled since has shown the microphone live (the order rule
+below).
 Otherwise M is lit. A wrong "live" makes you careful; a
 wrong "muted" could make you speak into a live microphone. Apptrol can only promise what
 it can confirm, so the guarantee is worded that way.
@@ -353,7 +355,12 @@ confirmation counts only for the mixer's current wish to mute, and only if nothi
 newer contradicts it:** the accepted write of that mute, or a read taken after that
 wish that shows the microphone muted. A muted read from before the wish, from before
 Apptrol's unmute write, or from before a read that showed the microphone live never
-confirms, even when it is handled after them. A read that passes this rule is *fresh*;
+confirms, even when it is handled after them. **An outside mute confirms itself
+(MUTE-07):** when a fresh read shows the microphone muted from outside Apptrol (a mute
+key, the desktop's sound settings) and the mixer takes that mute over as its wish, that
+same read both sets the wish and confirms it, with no write needed; in `hold_to_talk`
+nothing is taken over (INPUT-03), so this does not apply there. A read that passes this
+rule is *fresh*;
 "a read shows it muted" means a fresh read everywhere in this ADR, also in the table
 below. When the mixer wants the microphone live, M is lit at once, and no read can
 darken it until the mixer wants it muted again. A read that shows the microphone live
@@ -832,7 +839,7 @@ does.
 
 | ID | Accepted wording (short) |
 |---|---|
-| LED-10 | LEDs MUST use only the shapes of ADR 0051 (steady, flash, blink, triple answer, running light; double pulse and alternating columns reserved). Animation MUST be timed by the service; endless patterns MUST share one 100 ms counter. A short answer MUST start at its own beginning, a new press MUST replace it (one at a time), and when it ends the LED MUST show its newest state. The mixer MUST NOT hold a clock (ADR 0015). |
+| LED-10 | LEDs MUST use only the shapes of ADR 0051 (steady, flash, blink, triple answer, running light; double pulse and alternating columns reserved). Animation MUST be timed by the service; endless patterns MUST share one 100 ms counter. A short answer MUST start at its own beginning, a new answer MUST replace it (one at a time), and when it ends the LED MUST show its newest state. The mixer MUST NOT hold a clock (ADR 0015). |
 | LED-11 | When patterns meet, the order of ADR 0051 section 3 MUST apply (D2). While the service menu, a short answer or a problem pattern covers an LED, it MUST show that pattern instead of its steady-state requirement (LED-01 … LED-03, OUT-10, MEDIA-09, MEDIA-11's LED clause); what buttons send to players and launchers stays as MEDIA-11 and LAUNCH-13 say. The mixer MUST resolve this order and send one pattern per LED. Opening the service menu MUST end a running short answer, and a new answer MUST replace it (LED-10), so ▶'s answer and the Record flash (LAUNCH-08, LED-06's ● part) may be cut short; when a column becomes a microphone column, the mixer MUST end a short answer running on that column's LEDs. Microphone columns MUST always show LED-04, with no short answer on S, M or R, and a release MUST always reach its job. A problem pattern that starts and becomes the highest problem MUST close the service menu; one that starts below a running higher problem MUST NOT. |
 | LED-12 | While no valid configuration is loaded, the column LEDs MUST show the running light with S, M and R. An audio outage MUST open with the adapter's first `AudioLost` (at start, and when a connection attempt ends) and close only with an `AudioSnapshot`; when no snapshot follows within 2 s, the column LEDs except microphone columns MUST show the running light with M and R (D3, D4). A further `AudioLost` in the same outage MUST change nothing. Each pattern MUST end at once when the problem ends, followed by LED-07's re-send. With inputs on all eight sliders the audio pattern has no column; the desktop notification and the logs report it. |
 | SOLO-08 | While the soloed app has not played for 2 s (section 5's table; not while its state is unknown), its S LED MUST blink; it MUST be steady again at once when the app plays. Solo itself MUST NOT change. When S is pressed, or a saved solo is restored, and the app is not playing, one info record MUST say so with `paused` or `not_running`, at once, or when the state is first known. |
@@ -857,10 +864,11 @@ launcher, Record and the Marker buttons do nothing" changes with Marker Set's
 Excepted, through LED-11 only while a higher pattern covers the LED: **LED-01 …
 LED-03**, **OUT-10** (e.g. S lit on an output column by a pattern or the menu),
 **MEDIA-09** (e.g. R answers for a paused player, or blinks as a launcher on menu
-page 1), **MEDIA-11**'s clause that the ▶ and R LEDs keep following the players, and
-**LED-06**'s ● part with **LAUNCH-08** (the Record flash may be cut short when the
-menu opens or a new answer replaces it). Unchanged: LAUNCH-13 … LAUNCH-15, MEDIA-11's
-gate (nothing sent while `inactive`), SVC-13.
+page 1) and **MEDIA-11**'s clause that the ▶ and R LEDs keep following the players.
+Also excepted, through LED-10 and LED-11 whether or not anything covers ●: **LED-06**'s
+● part with **LAUNCH-08** (the Record flash may be cut short when the menu opens or a
+new answer on R or ▶ replaces it). Unchanged: LAUNCH-13 … LAUNCH-15, MEDIA-11's gate
+(nothing sent while `inactive`), SVC-13.
 
 ### 12. Order of work: one small PR each
 
@@ -868,19 +876,22 @@ gate (nothing sent while `inactive`), SVC-13.
 1  animation + waits      After/Elapsed with reason and key replaces HoldPauseLED;
                           short answers; Record flash moved in.  No visible change.
                           Animation as D1 A: SetLED with a pattern; new
-                          internal/leds driver
+                          internal/leds driver; LED-10
 2  #101 silent solo       AudioLost from the Pulse adapter (section 4's outage rules,
                           no pattern yet); streams and players known or unknown;
                           S blinks after 2 s; logs; ADR 0006 note; SOLO-08
 3  #103 show_player       Marker Set answers; R-or-▶ rule; config mode; MEDIA-13, CFG-25,
                           LAUNCH-01;
-                          LED-11's short-answer part (exceptions to LED-06 for ▶,
-                          MEDIA-09 and MEDIA-11's LED clause), so the answer and
-                          the rules agree
+                          LED-11's short-answer part (LED-06's change for ▶; the
+                          exceptions to MEDIA-09, MEDIA-11's LED clause and
+                          LAUNCH-08 / LED-06's ●, which a new answer can cut short),
+                          so the answer and the rules agree
 4  #100 problem patterns  the microphone mute confirmation from the Pulse adapter
                           (section 3.1);
                           running lights on AudioLost; priority; microphone columns;
-                          LED-11's problem-pattern part, LED-12, LED-04, LED-05
+                          LED-11's problem-pattern part (with ending an answer on a
+                          column that becomes a microphone column), LED-12, LED-04,
+                          LED-05
 5  #108 menu, part 1      transport releases; held buttons; Cycle as modifier;
                           open/leave/idle; page 1; LED-11's menu part, BTN-02, BTN-03
 6  #108 menu, later pages Health, Apps (each its own PR)
