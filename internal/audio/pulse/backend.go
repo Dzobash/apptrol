@@ -61,6 +61,13 @@ type guard struct {
 	// MUTE-07, ADR 0038 point 6). The mixer ignores changes on a device no
 	// control holds, and a control that takes it over writes its own mute.
 	released bool
+	// muteRefused says the server refused the input guard's own restore of
+	// the mute, which was reported as DeviceMuteUnconfirmed: the mixer
+	// retries it on its backoff, so the guard sends that mute no more until
+	// a mute write is accepted. Otherwise every notification within the
+	// window, a volume change too, would send it again at once (INPUT-03,
+	// INPUT-09, ADR 0049).
+	muteRefused bool
 	// Only the newest reported identity's answer can resume device defense
 	// (INPUT-09, ADR 0038; OUT-05, ADR 0027).
 	// Volume-only notifications do not answer it (CTRL-06, ADR 0027).
@@ -705,6 +712,9 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 				delete(b.devGuard, d.Name)
 			}
 			g.owedMute = false
+			if g.muteRefused {
+				muted = nil // the mixer's backoff retries it (INPUT-03, ADR 0049)
+			}
 		}
 	}
 	b.mu.Unlock()
@@ -724,11 +734,30 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 		b.log.Debug("audio server changed the mute of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyMuted, d.Muted, logattr.KeyWantMut, *muted)
 		if err := b.setSourceMute(k, d.Name, *muted); err != nil && !IsGone(err) {
+			if isServerError(err) {
+				b.mu.Lock()
+				if g := b.devGuard[d.Name]; g != nil {
+					g.muteRefused = true
+				}
+				b.mu.Unlock()
+			}
 			return muteRestoreError{err: err, volume: volErr}
 		}
 	}
-	return volErr
+	if volErr != nil {
+		return VolumeRestoreError{Err: volErr}
+	}
+	return nil
 }
+
+// VolumeRestoreError is a failed guard restore of a new input's volume while
+// its mute restore, if one was due, was accepted. The mute is not in doubt,
+// so the service logs it without reporting an unconfirmed mute (INPUT-03,
+// INPUT-09, ADR 0049).
+type VolumeRestoreError struct{ Err error }
+
+func (e VolumeRestoreError) Error() string { return e.Err.Error() }
+func (e VolumeRestoreError) Unwrap() error { return e.Err }
 
 // muteRestoreError marks a failed guard restore of an input's mute, so a
 // change notification can report a refusal to the mixer instead of ending

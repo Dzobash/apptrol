@@ -36,7 +36,11 @@ server stays connected, `DeviceMuteUnconfirmed` is reported and the mixer treats
 like a refused write of the owner's current mute: M stays lit and the retry rules
 above apply. Both restore paths report it: the service for a restore made on the
 mixer's `KeepDevice` answer, and the adapter for a restore made on a change
-notification, where a refusal no longer ends the connection.
+notification, where a refusal no longer ends the connection. After such a refusal
+the guard sends that mute no more and leaves it to the mixer's retries, until a
+mute write is accepted. Any other failure of a request, a timeout included, marks
+the connection lost and ends the session, so the reconnect snapshot applies the
+mute again.
 
 On shutdown the service reasserts the mute of each owned hold-to-talk microphone and
 of each input whose mute is still unconfirmed and still wanted after held states end

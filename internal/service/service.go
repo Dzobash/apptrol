@@ -601,8 +601,10 @@ func (s *service) handle(ev mixer.Event) {
 				queue = append(queue, mixer.DeviceMuteResult{Device: a.Device, Muted: a.Muted, Err: err, AwaitAudio: awaitAudio(err)})
 			case mixer.KeepDevice:
 				// A failed guard restore can leave the microphone live; the
-				// mixer asks again for its own mute (INPUT-03, ADR 0049).
-				if err := s.applyAudio(a); err != nil && !awaitAudio(err) {
+				// mixer asks again for its own mute. A failed volume restore
+				// whose mute was accepted is only logged (INPUT-03, ADR 0049).
+				var volumeOnly pulse.VolumeRestoreError
+				if err := s.applyAudio(a); err != nil && !awaitAudio(err) && !errors.As(err, &volumeOnly) {
 					queue = append(queue, mixer.DeviceMuteUnconfirmed{Device: a.Device, Err: err})
 				}
 			default:

@@ -122,8 +122,9 @@ Type: Automated
 A live audio server cannot be made to refuse a mute write on demand, so this case is
 automated only. The tests imitate the refusal and check that M8 stays lit while the
 mute is unconfirmed, that retries back off and stop on confirmation, ownership or
-mode changes, that a refused restore of a new microphone's mute is retried, that a
-refused restore of its volume does not skip the mute restore, that a refused write
+mode changes, that a refused restore of a new microphone's mute is retried by the
+mixer's backoff alone, that a refused restore of its volume does not skip the mute
+restore or light M8 by itself, that a refused write
 does not hide an outside change or Apptrol's own earlier echo, and that
 shutdown asks once more for an unconfirmed mute that is still wanted. A cough held
 at shutdown ends first, so its refused mute gets one unmute instead, and an unmute
@@ -132,6 +133,8 @@ that fails is logged as leaving the microphone muted, not live.
 Automated: `TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff`,
 `TestINPUT03_RefusedGuardRestoreIsRetried`, `TestINPUT03_RefusedGuardRestoreOnNotificationIsReported`,
 `TestINPUT03_RefusedVolumeRestoreStillRestoresMute`,
+`TestINPUT03_RefusedGuardMuteIsLeftToTheMixerBackoff`,
+`TestINPUT03_FailedGuardVolumeRestoreIsNotAnUnconfirmedMute`,
 `TestINPUT03_StaleMuteResultDoesNotScheduleAWrite`,
 `TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute`,
 `TestINPUT07_ShutdownDuringARefusedCoughOnlyUnmutes`,

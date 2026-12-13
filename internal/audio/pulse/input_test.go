@@ -66,6 +66,18 @@ func (r *inputRig) report(t *testing.T) []mixer.Event {
 	return evs
 }
 
+// notify is report for tests that check a notification's error (INPUT-03,
+// ADR 0049).
+func (r *inputRig) notify() ([]mixer.Event, error) {
+	r.b.wire.Lock()
+	defer r.b.wire.Unlock()
+	return r.b.sourceEvent(r.b.cur, r.tr, 1, false, func(uint32) (SourceInfo, bool, error) { return r.d, true, nil })
+}
+
+// longWindow keeps the new-input guard's window open for the rest of the
+// test, so a slow run cannot end it early (INPUT-09, ADR 0038).
+func (r *inputRig) longWindow() { r.b.devGuard[r.d.Name].until = time.Now().Add(time.Hour) }
+
 func TestINPUT09_GuardDefendsRestoresAndReleases(t *testing.T) {
 	r := newInputRig()
 	ev := r.report(t)[0].(mixer.DeviceAdded)
@@ -348,17 +360,23 @@ func TestINPUT03_RefusedGuardRestoreOnNotificationIsReported(t *testing.T) {
 	}
 	r.d.Muted = true
 	r.report(t)
-	notify := func() ([]mixer.Event, error) {
-		r.b.wire.Lock()
-		defer r.b.wire.Unlock()
-		return r.b.sourceEvent(r.b.cur, r.tr, 1, false, func(uint32) (SourceInfo, bool, error) { return r.d, true, nil })
+	r.longWindow()
+	// A failure of the connection itself ends the session (SVC-04). It comes
+	// first: after a refusal the guard leaves the mute to the mixer.
+	lost := errors.New("test connection failure")
+	r.b.sourceMuteWrite = func(string, bool) error { return lost }
+	r.d.Muted = false
+	if _, err := r.notify(); !errors.Is(err, lost) {
+		t.Fatalf("connection failure during restore: got %v, want it returned", err)
 	}
 	// The server unmutes the new microphone and refuses the guard's restore:
 	// the connection stays, and the mixer hears the mute is unconfirmed so
 	// M stays lit and the retry runs (INPUT-03, INPUT-09, ADR 0049).
 	r.b.sourceMuteWrite = func(string, bool) error { return proto.ErrAccessDenied }
+	r.d.Muted = true
+	r.report(t)
 	r.d.Muted = false
-	evs, err := notify()
+	evs, err := r.notify()
 	if err != nil {
 		t.Fatalf("refused restore dropped the connection: %v", err)
 	}
@@ -367,12 +385,6 @@ func TestINPUT03_RefusedGuardRestoreOnNotificationIsReported(t *testing.T) {
 	}
 	if u, ok := evs[0].(mixer.DeviceMuteUnconfirmed); !ok || u.Device != r.d.Name || !errors.Is(u.Err, proto.ErrAccessDenied) {
 		t.Fatalf("event after a refused restore: %#v; want DeviceMuteUnconfirmed for %q", evs[0], r.d.Name)
-	}
-	// A failure of the connection itself still ends the session (SVC-04).
-	lost := errors.New("test connection failure")
-	r.b.sourceMuteWrite = func(string, bool) error { return lost }
-	if _, err := notify(); !errors.Is(err, lost) {
-		t.Fatalf("connection failure during restore: got %v, want it returned", err)
 	}
 }
 
@@ -385,6 +397,7 @@ func TestINPUT03_RefusedVolumeRestoreStillRestoresMute(t *testing.T) {
 		t.Helper()
 		r := newInputRig()
 		generation := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+		r.longWindow()
 		for _, a := range []mixer.Action{
 			mixer.SetDeviceVolume{Device: r.d.Name, Volume: 0.4},
 			mixer.SetDeviceMute{Device: r.d.Name, Muted: true},
@@ -400,17 +413,11 @@ func TestINPUT03_RefusedVolumeRestoreStillRestoresMute(t *testing.T) {
 		r.b.sourceWrite = func(string, int, float64) error { return proto.ErrAccessDenied }
 		return r
 	}
-	notify := func(r *inputRig) ([]mixer.Event, error) {
-		r.b.wire.Lock()
-		defer r.b.wire.Unlock()
-		return r.b.sourceEvent(r.b.cur, r.tr, 1, false, func(uint32) (SourceInfo, bool, error) { return r.d, true, nil })
-	}
-
 	t.Run("notification, mute accepted", func(t *testing.T) {
 		r := guarded(t)
 		r.d.Volume, r.d.Muted = 0.7, false
 		// The volume refusal keeps its handling; the mute is restored first.
-		if _, err := notify(r); !errors.Is(err, proto.ErrAccessDenied) {
+		if _, err := r.notify(); !errors.Is(err, proto.ErrAccessDenied) {
 			t.Fatalf("refused volume restore: got %v, want it returned", err)
 		}
 		if !slices.Equal(r.mutes, []bool{true}) {
@@ -423,7 +430,7 @@ func TestINPUT03_RefusedVolumeRestoreStillRestoresMute(t *testing.T) {
 		var attempts int
 		r.b.sourceMuteWrite = func(string, bool) error { attempts++; return proto.ErrAccessDenied }
 		r.d.Volume, r.d.Muted = 0.7, false
-		evs, err := notify(r)
+		evs, err := r.notify()
 		if err != nil {
 			t.Fatalf("refused restores dropped the connection: %v", err)
 		}
@@ -438,16 +445,90 @@ func TestINPUT03_RefusedVolumeRestoreStillRestoresMute(t *testing.T) {
 		}
 	})
 
+	// A connection failure in either restore ends the session even when the
+	// other was refused: the reconnect snapshot applies the mute again
+	// (SVC-04, ADR 0049).
+	lost := errors.New("test connection failure")
+	t.Run("notification, volume connection lost, mute refused", func(t *testing.T) {
+		r := guarded(t)
+		r.b.sourceWrite = func(string, int, float64) error { return lost }
+		r.b.sourceMuteWrite = func(string, bool) error { return proto.ErrAccessDenied }
+		r.d.Volume, r.d.Muted = 0.7, false
+		if evs, err := r.notify(); !errors.Is(err, lost) || evs != nil {
+			t.Fatalf("lost volume restore beside a refused mute: events %v, err %v; want the connection failure", evs, err)
+		}
+	})
+
+	t.Run("notification, volume refused, mute connection lost", func(t *testing.T) {
+		r := guarded(t)
+		r.b.sourceMuteWrite = func(string, bool) error { return lost }
+		r.d.Volume, r.d.Muted = 0.7, false
+		if evs, err := r.notify(); !errors.Is(err, lost) || evs != nil {
+			t.Fatalf("lost mute restore beside a refused volume: events %v, err %v; want the connection failure", evs, err)
+		}
+	})
+
 	t.Run("KeepDevice", func(t *testing.T) {
 		r := guarded(t)
 		r.d.Description, r.d.Volume, r.d.Muted = "Renamed test microphone", 0.7, false
 		latest := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
-		// The service reports any KeepDevice failure as an unconfirmed mute.
-		if err := r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: latest}); !errors.Is(err, proto.ErrAccessDenied) {
-			t.Fatalf("KeepDevice with a refused volume restore: got %v, want the refusal", err)
+		// The mute was accepted, so the service only logs the volume's
+		// refusal and reports no unconfirmed mute.
+		var volumeOnly VolumeRestoreError
+		if err := r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: latest}); !errors.Is(err, proto.ErrAccessDenied) || !errors.As(err, &volumeOnly) {
+			t.Fatalf("KeepDevice with a refused volume restore: got %#v, want the refusal as a VolumeRestoreError", err)
 		}
 		if !slices.Equal(r.mutes, []bool{true}) {
 			t.Fatalf("mute restores after a refused volume restore: %v; want [true]", r.mutes)
 		}
 	})
+}
+
+// Once the guard's restore of a new input's mute was refused and reported as
+// unconfirmed, retrying it is the mixer's job, on its backoff: further
+// notifications within the window must not send the mute again. A mixer
+// retry the server accepts lets the guard defend later server changes again
+// (INPUT-03, INPUT-09, ADR 0049).
+func TestINPUT03_RefusedGuardMuteIsLeftToTheMixerBackoff(t *testing.T) {
+	r := newInputRig()
+	generation := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+	r.longWindow()
+	for _, a := range []mixer.Action{
+		mixer.SetDeviceMute{Device: r.d.Name, Muted: true},
+		mixer.KeepDevice{Device: r.d.Name, Generation: generation},
+	} {
+		if err := r.b.Apply(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.d.Muted = true
+	r.report(t)
+	r.mutes = nil
+
+	var refused int
+	r.b.sourceMuteWrite = func(string, bool) error { refused++; return proto.ErrAccessDenied }
+	r.d.Muted = false
+	if evs, err := r.notify(); err != nil || len(evs) != 1 {
+		t.Fatalf("refused restore: events %v, err %v; want one DeviceMuteUnconfirmed", evs, err)
+	}
+	// Only the volume changes; the reading stays unmuted.
+	r.d.Volume = 0.6
+	evs, err := r.notify()
+	if err != nil || len(evs) != 0 || refused != 1 {
+		t.Fatalf("notification after a refused restore: events %v, err %v, mute writes %d; want no events and 1 write", evs, err, refused)
+	}
+
+	// The mixer's retry is the next mute write. Accepted, its echo is
+	// expected, and the guard sets a later server unmute right again.
+	r.b.sourceMuteWrite = func(_ string, v bool) error { r.mutes = append(r.mutes, v); return nil }
+	if err := r.b.Apply(mixer.SetDeviceMute{Device: r.d.Name, Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.d.Muted = true
+	r.report(t)
+	r.d.Muted = false
+	r.report(t)
+	if refused != 1 || !slices.Equal(r.mutes, []bool{true, true}) {
+		t.Fatalf("after the mixer's retry: refused writes %d, accepted mutes %v; want 1 and [true true]", refused, r.mutes)
+	}
 }

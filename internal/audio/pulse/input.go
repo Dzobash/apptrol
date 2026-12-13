@@ -175,7 +175,9 @@ func (b *Backend) setSourceMute(k *conn, name string, muted bool) error {
 		b.devMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
 	}
 	if g := b.devGuard[name]; g != nil {
-		g.readMuted, g.owedMute = &muted, false
+		// An accepted write, such as the mixer's retry, lets the guard defend
+		// the mute again (INPUT-03, INPUT-09, ADR 0049).
+		g.readMuted, g.owedMute, g.muteRefused = &muted, false, false
 	}
 	b.mu.Unlock()
 	return nil

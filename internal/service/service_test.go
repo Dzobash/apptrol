@@ -1006,6 +1006,34 @@ func TestINPUT03_RefusedGuardRestoreIsRetried(t *testing.T) {
 	}
 }
 
+// A guard restore that failed only for the volume, its mute accepted, leaves
+// no mute in doubt: it is logged, M stays dark and no mute is retried
+// (INPUT-03, LED-04, ADR 0049).
+func TestINPUT03_FailedGuardVolumeRestoreIsNotAnUnconfirmedMute(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool {
+		t.Fatal("a failed volume restore scheduled a mute retry")
+		return nil
+	}
+	s.handle(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	var writes []bool
+	audio.apply = func(a mixer.Action) error {
+		switch a := a.(type) {
+		case mixer.KeepDevice:
+			return pulse.VolumeRestoreError{Err: errors.New("test server refused the restored volume")}
+		case mixer.SetDeviceMute:
+			writes = append(writes, a.Muted)
+		}
+		return nil
+	}
+	s.handle(mixer.DeviceAdded{Device: mixer.Device{Name: "test-mic", Generation: 2}})
+	if ctl.led(m8) || len(writes) != 0 {
+		t.Errorf("after a failed volume restore: M8 lit=%v, mute writes %v; want M8 off and no writes", ctl.led(m8), writes)
+	}
+}
+
 func TestSVC04_ReconnectReappliesAnUnconfirmedMicMute(t *testing.T) {
 	s, _, audio, _ := holdToTalkService(t)
 	ctl := s.ctl.(*fakeController)
