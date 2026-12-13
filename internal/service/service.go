@@ -264,7 +264,7 @@ func Run(ctx context.Context, o Options) error {
 		case <-ctx.Done():
 			s.stopping = true
 			s.updateStatus()
-			s.shutdown()
+			s.finish(events)
 			stopAdapters()
 			waitTimeout(&wg, 3*time.Second)
 			if o.Status != nil {
@@ -602,10 +602,13 @@ func (s *service) handle(ev mixer.Event) {
 			case mixer.KeepDevice:
 				// A failed guard restore can leave the microphone live; the
 				// mixer asks again for its own mute. A failed volume restore
-				// whose mute was accepted is only logged (INPUT-03, ADR 0049).
+				// whose mute was accepted is only logged. A lost connection
+				// keeps M lit until the reconnect snapshot applies the mute
+				// again, without a retry on the backoff (INPUT-03, SVC-04,
+				// ADR 0049).
 				var volumeOnly pulse.VolumeRestoreError
-				if err := s.applyAudio(a); err != nil && !awaitAudio(err) && !errors.As(err, &volumeOnly) {
-					queue = append(queue, mixer.DeviceMuteUnconfirmed{Device: a.Device, Err: err})
+				if err := s.applyAudio(a); err != nil && !pulse.IsGone(err) && !errors.As(err, &volumeOnly) {
+					queue = append(queue, mixer.DeviceMuteUnconfirmed{Device: a.Device, Err: err, AwaitAudio: awaitAudio(err)})
 				}
 			default:
 				s.do(a)
@@ -768,6 +771,30 @@ func (s *service) logButtons(cfg *config.Config) {
 		}
 		log.Info("button configured", attrs...)
 	}
+}
+
+// finish handles the events already queued when the service stops, then
+// shuts down. The stop can win the main loop's select over a queued
+// DeviceMuteUnconfirmed: unhandled, its device would miss the final mute
+// and the microphone could stay live (INPUT-03, SVC-07, ADR 0049). Only
+// what is queued now is taken, so adapters that keep sending cannot hold
+// the stop up.
+func (s *service) finish(queued <-chan mixer.Event) {
+	var batch []mixer.Event
+drain:
+	for range len(queued) {
+		select {
+		case e := <-queued:
+			batch = append(batch, e)
+		default:
+			break drain
+		}
+	}
+	for _, e := range Coalesce(batch) {
+		s.trackController(e)
+		s.handle(e)
+	}
+	s.shutdown()
 }
 
 // shutdown saves the state (SVC-05), ends solo so no app stays silenced by it

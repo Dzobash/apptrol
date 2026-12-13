@@ -168,8 +168,9 @@ type DeviceMuteResult struct {
 // on a new device (KeepDevice). The device may hold a mute Apptrol did not
 // ask for (INPUT-03, ADR 0049).
 type DeviceMuteUnconfirmed struct {
-	Device string
-	Err    error
+	Device     string
+	Err        error
+	AwaitAudio bool // the connection broke: a reconnect snapshot settles it (SVC-04)
 }
 
 // DeviceMuteRetry asks the mixer to reconsider an unconfirmed mute (ADR 0049).

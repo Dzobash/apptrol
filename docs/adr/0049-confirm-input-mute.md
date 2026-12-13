@@ -36,15 +36,21 @@ server stays connected, `DeviceMuteUnconfirmed` is reported and the mixer treats
 like a refused write of the owner's current mute: M stays lit and the retry rules
 above apply. Both restore paths report it: the service for a restore made on the
 mixer's `KeepDevice` answer, and the adapter for a restore made on a change
-notification, where a refusal no longer ends the connection. After such a refusal
-the guard sends that mute no more and leaves it to the mixer's retries, until a
-mute write is accepted. Any other failure of a request, a timeout included, marks
-the connection lost and ends the session, so the reconnect snapshot applies the
-mute again.
+notification, where a refusal no longer ends the connection. After the server
+refuses a write of that mute, the guard's restore or the mixer's own write, the
+guard sends it no more and leaves it to the mixer's retries, until a mute write is
+accepted or no control holds the input any more. A refused restore of the volume is
+logged and keeps the connection too, so a reconnect cannot send the mute before the
+backoff. Any other failure of a request, a timeout included, marks the connection
+lost and ends the session. The guard then sends nothing more on that connection; on
+the `KeepDevice` path M stays lit without a timed retry, and the reconnect snapshot
+applies the mute again.
 
 On shutdown the service reasserts the mute of each owned hold-to-talk microphone and
 of each input whose mute is still unconfirmed and still wanted after held states end
-(a cough ended at stop wants the microphone live). If a final input mute write fails,
+(a cough ended at stop wants the microphone live). Events already queued when the
+stop arrives are handled first, so a mute reported unconfirmed just then is
+included. If a final input mute write fails,
 it retries once immediately before closing audio. A failed final unmute, when a held
 cough ends at stop, leaves the microphone muted and is logged as a warning.
 

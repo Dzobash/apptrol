@@ -61,11 +61,12 @@ type guard struct {
 	// MUTE-07, ADR 0038 point 6). The mixer ignores changes on a device no
 	// control holds, and a control that takes it over writes its own mute.
 	released bool
-	// muteRefused says the server refused the input guard's own restore of
-	// the mute, which was reported as DeviceMuteUnconfirmed: the mixer
-	// retries it on its backoff, so the guard sends that mute no more until
-	// a mute write is accepted. Otherwise every notification within the
-	// window, a volume change too, would send it again at once (INPUT-03,
+	// muteRefused says the server refused a write of the input's mute: the
+	// guard's own restore, reported as DeviceMuteUnconfirmed, or the mixer's
+	// SetDeviceMute. The mixer retries it on its backoff, so the guard sends
+	// that mute no more until a mute write is accepted or the input is
+	// released. Otherwise every notification within the window, a volume
+	// change too, and a KeepDevice would send it again at once (INPUT-03,
 	// INPUT-09, ADR 0049).
 	muteRefused bool
 	// Only the newest reported identity's answer can resume device defense
@@ -719,14 +720,20 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 	}
 	b.mu.Unlock()
 
-	// A failed volume restore must not skip the mute restore: the mute keeps
-	// the microphone silent, so it is always attempted, and the volume's
-	// error is returned after it (INPUT-03, INPUT-09, ADR 0049).
+	// A refused volume restore must not skip the mute restore: the mute
+	// keeps the microphone silent, so it is still attempted, and the
+	// volume's error is returned after it (INPUT-03, INPUT-09, ADR 0049).
+	// A write that failed without a server answer broke the connection
+	// (conn.request marks it lost): a mute sent on it now cannot help, and
+	// the reconnect snapshot applies it again (SVC-04, INPUT-03, ADR 0049).
 	var volErr error
 	if vol != nil {
 		b.log.Debug("audio server changed the volume of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyVolume, percent(d.Volume), logattr.KeyWanted, percent(*vol))
 		if err := b.setSourceVolume(k, d.Name, d.Channels, *vol); err != nil && !IsGone(err) {
+			if !isServerError(err) {
+				return guardConnLost(err)
+			}
 			volErr = err
 		}
 	}
@@ -734,12 +741,8 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 		b.log.Debug("audio server changed the mute of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyMuted, d.Muted, logattr.KeyWantMut, *muted)
 		if err := b.setSourceMute(k, d.Name, *muted); err != nil && !IsGone(err) {
-			if isServerError(err) {
-				b.mu.Lock()
-				if g := b.devGuard[d.Name]; g != nil {
-					g.muteRefused = true
-				}
-				b.mu.Unlock()
+			if !isServerError(err) {
+				return guardConnLost(err)
 			}
 			return muteRestoreError{err: err, volume: volErr}
 		}
@@ -749,6 +752,11 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 	}
 	return nil
 }
+
+// guardConnLost marks a guard write that broke the connection as
+// ErrNotConnected, so the service leaves it to the reconnect snapshot instead
+// of retrying it on a connection that is gone (SVC-04, INPUT-03, ADR 0049).
+func guardConnLost(err error) error { return fmt.Errorf("%w: %w", ErrNotConnected, err) }
 
 // VolumeRestoreError is a failed guard restore of a new input's volume while
 // its mute restore, if one was due, was accepted. The mute is not in doubt,
@@ -1238,7 +1246,9 @@ func (b *Backend) Apply(a mixer.Action) error {
 	case mixer.ReleaseDevice:
 		if g := b.devGuard[a.Device]; g != nil {
 			if g.generation == a.Generation {
-				g.volume, g.muted, g.owedMute = nil, nil, false
+				// No control asks for a mute any more, so no refusal waits
+				// for the mixer's backoff (INPUT-03, ADR 0049).
+				g.volume, g.muted, g.owedMute, g.muteRefused = nil, nil, false, false
 				g.answered, g.released = true, true
 			} else {
 				current := g.generation

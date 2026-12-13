@@ -869,11 +869,20 @@ func TestSVC05_SVC07_Shutdown(t *testing.T) {
 
 func holdToTalkService(t *testing.T) (s *service, events chan mixer.Event, audio *fakeAudio, logs *syncBuf) {
 	t.Helper()
+	s, events, audio, logs = micService(t, mixer.ModeHoldToTalk)
+	s.handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+	return s, events, audio, logs
+}
+
+// micService runs the mixer without the main loop for one microphone on
+// column 8 whose M button has mode.
+func micService(t *testing.T, mode mixer.Mode) (s *service, events chan mixer.Event, audio *fakeAudio, logs *syncBuf) {
+	t.Helper()
 	device := mixer.Device{Name: "test-mic"}
 	setup := mixer.Setup{
 		Assignments: map[mixer.Control]string{{Kind: mixer.Slider, Column: 8}: "mic"},
 		Targets:     map[string]mixer.Target{"mic": {Kind: mixer.Input, Match: []string{device.Name}}},
-		Buttons:     map[mixer.LED]mixer.Button{{Button: mixer.ButtonM, Column: 8}: {Mode: mixer.ModeHoldToTalk}},
+		Buttons:     map[mixer.LED]mixer.Button{{Button: mixer.ButtonM, Column: 8}: {Mode: mode}},
 	}
 	audio, logs = &fakeAudio{}, &syncBuf{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -889,7 +898,6 @@ func holdToTalkService(t *testing.T) (s *service, events chan mixer.Event, audio
 		actx:   t.Context(),
 	}
 	s.handle(mixer.AudioSnapshot{Devices: []mixer.Device{device}})
-	s.handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
 	return s, events, audio, logs
 }
 
@@ -1102,6 +1110,65 @@ func TestSVC07_AFailedFinalUnmuteIsNotCalledLive(t *testing.T) {
 	if !strings.Contains(output, `level=WARN msg="final microphone unmute failed; the microphone may stay muted"`) ||
 		strings.Contains(output, "may still be live") {
 		t.Errorf("unexpected log for a failed final unmute:\n%s", output)
+	}
+}
+
+// The stop can win the main loop's select over a DeviceMuteUnconfirmed
+// already queued. The final mute must still cover that microphone, or it
+// could stay live after Apptrol stops (INPUT-03, SVC-07, ADR 0049).
+func TestSVC07_ShutdownCoversAQueuedUnconfirmedMicMute(t *testing.T) {
+	s, events, audio, _ := micService(t, mixer.ModeMute)
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool { return func() bool { return true } }
+	mute := mixer.SetDeviceMute{Device: "test-mic", Muted: true}
+	s.handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+	if !audio.has(mute) {
+		t.Fatal("M did not mute the microphone")
+	}
+	audio.mu.Lock()
+	audio.applied = nil
+	audio.mu.Unlock()
+	events <- mixer.DeviceMuteUnconfirmed{Device: "test-mic", Err: errors.New("test server refused the restored mute")}
+	s.finish(events)
+	if !audio.has(mute) {
+		t.Error("shutdown skipped the final mute of a microphone whose mute was reported unconfirmed")
+	}
+}
+
+// A guard restore that broke the connection keeps M lit, and the reconnect
+// snapshot applies the mute again; no retry runs on the backoff against a
+// connection that is gone (INPUT-03, LED-04, SVC-04, ADR 0049).
+func TestSVC04_LostGuardRestoreKeepsMLitUntilTheReconnect(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool {
+		t.Fatal("a lost connection scheduled a mute retry")
+		return nil
+	}
+	s.handle(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if ctl.led(m8) {
+		t.Fatal("M8 lit after an accepted mute")
+	}
+	audio.apply = func(a mixer.Action) error {
+		if _, ok := a.(mixer.KeepDevice); ok {
+			return fmt.Errorf("%w: %w", pulse.ErrNotConnected, errors.New("test connection failure"))
+		}
+		return nil
+	}
+	s.handle(mixer.DeviceAdded{Device: mixer.Device{Name: "test-mic", Generation: 2}})
+	if !ctl.led(m8) {
+		t.Error("M8 shows muted after the guard's restore was lost with the connection")
+	}
+	var muted bool
+	audio.apply = func(a mixer.Action) error {
+		if m, ok := a.(mixer.SetDeviceMute); ok && m.Device == "test-mic" {
+			muted = m.Muted
+		}
+		return nil
+	}
+	s.handle(mixer.AudioSnapshot{Devices: []mixer.Device{{Name: "test-mic"}}})
+	if !muted || ctl.led(m8) {
+		t.Errorf("after reconnect: muted=%v, M8 lit=%v; want the mute applied and M8 off", muted, ctl.led(m8))
 	}
 }
 

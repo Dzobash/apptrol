@@ -174,7 +174,7 @@ func (m *Mixer) deviceMuteUnconfirmed(a *actions, e DeviceMuteUnconfirmed) {
 		if m.deviceFor[id] == e.Device {
 			want := m.effectiveMute(id)
 			m.deviceMutePending[e.Device] = want
-			m.deviceMuteResult(a, DeviceMuteResult{Device: e.Device, Muted: want, Err: e.Err})
+			m.deviceMuteResult(a, DeviceMuteResult{Device: e.Device, Muted: want, Err: e.Err, AwaitAudio: e.AwaitAudio})
 			return
 		}
 	}

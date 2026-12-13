@@ -79,15 +79,24 @@ func (b *Backend) sourceEvent(k *conn, t *tracker, index uint32, removed bool, r
 					// logged, not returned, so the mute's report is not lost
 					// with the session. A broken connection still ends the
 					// session (INPUT-03, INPUT-09, ADR 0049).
+					// A refused volume restore whose mute was accepted, or
+					// left to the mixer's backoff after a refusal, is
+					// logged too: ending the session would make the
+					// reconnect send that mute before the backoff
+					// (INPUT-03, ADR 0049).
 					var restore muteRestoreError
-					if !errors.As(err, &restore) || !isServerError(restore.err) ||
-						(restore.volume != nil && !isServerError(restore.volume)) {
+					var volumeOnly VolumeRestoreError
+					switch {
+					case errors.As(err, &restore) && isServerError(restore.err) &&
+						(restore.volume == nil || isServerError(restore.volume)):
+						unconfirmed = restore.err
+						if restore.volume != nil {
+							b.logVolumeRefused(d.Name, restore.volume)
+						}
+					case errors.As(err, &volumeOnly) && isServerError(volumeOnly.Err):
+						b.logVolumeRefused(d.Name, volumeOnly.Err)
+					default:
 						return nil, err
-					}
-					unconfirmed = restore.err
-					if restore.volume != nil {
-						b.log.Warn("audio server refused to restore the volume of a new input",
-							logattr.KeyDeviceName, d.Name, logattr.Error(logattr.ErrAudioApply, restore.volume))
 					}
 				}
 			}
@@ -148,6 +157,13 @@ func (b *Backend) keepDevice(name string, generation uint64) error {
 	return b.defendDevice(k, d)
 }
 
+// logVolumeRefused logs a guard volume restore the server refused, which
+// keeps the session (INPUT-03, ADR 0049).
+func (b *Backend) logVolumeRefused(name string, err error) {
+	b.log.Warn("audio server refused to restore the volume of a new input",
+		logattr.KeyDeviceName, name, logattr.Error(logattr.ErrAudioApply, err))
+}
+
 // logInputAnswer makes stale input decisions visible (INPUT-09, ADR 0038).
 func (b *Backend) logInputAnswer(action, name string, answer, current uint64) {
 	b.log.Debug("input ownership answer ignored; a newer identity was reported",
@@ -168,6 +184,16 @@ func (b *Backend) setSourceMute(k *conn, name string, muted bool) error {
 		// A refused write has no echo, and an earlier accepted write's echo
 		// is still due. Its notification waits for wire, so recording only
 		// after success misses nothing (MUTE-07, ADR 0049).
+		// A server's refusal, of the mixer's write or the guard's, is
+		// retried on the mixer's backoff: the guard must not send it again
+		// before (INPUT-03, INPUT-09, ADR 0049).
+		if isServerError(err) && !IsGone(err) {
+			b.mu.Lock()
+			if g := b.devGuard[name]; g != nil {
+				g.muteRefused = true
+			}
+			b.mu.Unlock()
+		}
 		return err
 	}
 	b.mu.Lock()
