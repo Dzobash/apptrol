@@ -312,6 +312,9 @@ jobs:
             exit 1
           fi
           stable=${BASH_REMATCH[1]}
+          # nFPM moves the prerelease behind "~" inside both packages: the exact
+          # value ties the metadata to this snapshot's version and commit.
+          pre=${snapshot#"$stable"-}
 
           # Check the GitHub-safe artifact names and hashes for both architectures (NFR-05, ADR 0013).
           for file in apptrol_"$snapshot"_linux_{amd64,arm64}.tar.gz \
@@ -323,6 +326,7 @@ jobs:
           for deb in ./*.deb; do
             version=$(dpkg-deb -f "$deb" Version)
             echo "$deb: comparing $version < $stable"
+            test "$version" = "$stable~$pre"
             dpkg --compare-versions "$version" lt "$stable"
           done
 
@@ -330,6 +334,7 @@ jobs:
           for package in ./*.rpm; do
             evr=$(rpm -qp --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' "$package")
             echo "$package: comparing $evr < 0:$stable-1"
+            test "$evr" = "0:$stable~$pre-1"
             order=$(RPM_SNAPSHOT_EVR="$evr" RPM_STABLE_EVR="0:$stable-1" \
               rpm --eval '%{lua:print(rpm.vercmp(os.getenv("RPM_SNAPSHOT_EVR"), os.getenv("RPM_STABLE_EVR")))}')
             test "$order" = -1

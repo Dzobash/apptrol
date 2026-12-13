@@ -92,7 +92,11 @@ process should be repeatable and not depend on anyone's machine.
 
   The upstream release publishes `checksums.txt`, a Sigstore bundle and a release
   attestation. `goreleaser-action` v7.1+ verifies the archive checksum and verifies
-  the checksum file's signature when `cosign` is available on `PATH`. The local
+  the checksum file's signature when `cosign` is available on `PATH`. Neither workflow
+  installs `cosign`, and the runner image does not ship it, so CI and releases verify
+  only the download against that release's `checksums.txt` today: it catches a damaged
+  download, not a forged release. Adding `cosign` is a new dependency and a signing
+  decision of its own, left out of #312. The local
   install uses a versioned `go install` with Go's module checksum verification.
   [Action verification](https://github.com/goreleaser/goreleaser-action#verification)
 

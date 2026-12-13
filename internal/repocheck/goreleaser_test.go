@@ -61,12 +61,21 @@ func TestQA01_CheckGoReleaserVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := goreleaserPin(t, commentFree(string(readRepoFile(t, "Makefile"))))
+	// banner is what `goreleaser --version` really prints: ASCII art first,
+	// then fields padded with spaces, so the parser must pick the GitVersion
+	// line out of it (QA-01, ADR 0013).
+	banner := "  ____       ____      _\n / ___| ___ |  _ \\ ___| | ___  __ _ ___  ___ _ __\n" +
+		"goreleaser: Release engineering, simplified.\nhttps://goreleaser.com\n\n" +
+		"GitVersion:    " + pin + "\nGitCommit:     unknown\nGitTreeState:  unknown\n" +
+		"BuildDate:     unknown\nGoVersion:     go1.27.5\nPlatform:      linux/amd64\n"
 	for _, tc := range []struct {
 		name    string
 		version string
+		output  string // the whole --version output, when not just the GitVersion line
 		wantErr string
 	}{
 		{name: "go install reports module tag", version: pin},
+		{name: "real output with banner and padded fields", version: pin, output: banner},
 		{name: "official release reports version without v", version: strings.TrimPrefix(pin, "v")},
 		{name: "stale", version: "v0.0.0", wantErr: "Found: v0.0.0"},
 		{name: "prerelease", version: pin + "-rc.1", wantErr: "Found: " + pin + "-rc.1"},
@@ -79,6 +88,10 @@ func TestQA01_CheckGoReleaserVersion(t *testing.T) {
 			}
 			if tc.version != "" {
 				fake := "#!/bin/sh\n[ \"$*\" = --version ] || exit 1\nprintf 'GitVersion:\\t%s\\n' '" + tc.version + "'\n"
+				if tc.output != "" {
+					// printf is a shell builtin: PATH holds only awk here.
+					fake = "#!/bin/sh\n[ \"$*\" = --version ] || exit 1\nprintf '%s' '" + tc.output + "'\n"
+				}
 				if err := os.WriteFile(filepath.Join(bin, "goreleaser"), []byte(fake), 0o755); err != nil {
 					t.Fatal(err)
 				}

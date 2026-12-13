@@ -161,6 +161,9 @@ can fetch the required toolchain. If the executable is missing or the version di
 Make stops before validating or building and prints the install command.
 To roll back on a checkout using the previous pin, rerun the `go install` command
 with that checkout's exact `GORELEASER_VERSION`, then verify `GitVersion` again.
+A checkout from before #312 has no `GORELEASER_VERSION`; its pin is the `version:` of
+CI's *Packaging* job (v2.20.2), which is affected by
+[GHSA-qx28-5g8c-9fw6](https://github.com/goreleaser/goreleaser/security/advisories/GHSA-qx28-5g8c-9fw6).
 
 A snapshot version such as `0.3.1-snapshot.gabcdef0` appears in the binary and the file
 names. The Debian package's `Version` is `0.3.1~snapshot.gabcdef0`. The RPM version is
