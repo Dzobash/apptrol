@@ -349,7 +349,8 @@ Details under A:
   for the desktop notification and the logs.
 - **Not visible with inputs on all eight sliders.** The running light skips microphone
   columns, so it has no column left, and the microphone columns show LED-04 with M lit
-  (not confirmed, section 3): if every microphone was live, the controller looks exactly as
+  (not confirmed, section 3; a column whose device an earlier control owns keeps its
+  dark M): if every microphone was live, the controller looks exactly as
   before the loss. LED-04 wins; the desktop notification and the logs report the loss.
   (No valid configuration means no microphone columns, so that pattern always shows.)
 
@@ -799,8 +800,9 @@ MEDIA-11's gate (nothing sent while `inactive`), SVC-13.
                           no pattern yet); streams and players known or unknown;
                           S blinks after 2 s; logs; ADR 0006 note; SOLO-08
 3  #103 show_player       Marker Set answers; R-or-▶ rule; config mode; MEDIA-13, CFG-25;
-                          LED-11's short-answer part (exceptions to MEDIA-09 and
-                          MEDIA-11's LED clause), so the answer and the rules agree
+                          LED-11's short-answer part (exceptions to LED-06 for ▶,
+                          MEDIA-09 and MEDIA-11's LED clause), so the answer and
+                          the rules agree
 4  #100 problem patterns  the microphone mute confirmation from the Pulse adapter;
                           running lights on AudioLost; priority; microphone columns;
                           the rest of LED-11, LED-12, LED-04, LED-05
