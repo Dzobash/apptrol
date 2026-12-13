@@ -53,57 +53,23 @@ func vulncheckRecipe(t *testing.T, makefile string) []string {
 	return recipe
 }
 
-// checkMakeStep fails the test unless the block runs `make vulncheck` in a
-// `run:` line — a `run: make vulncheck` line or a line inside a `run: |`
-// block — and nothing on that line swallows a failure; a step `name:` line
-// mentioning the target satisfies nothing. Call it with comment-free text
-// (QA-11, ADR 0050).
+// checkMakeStep fails the test unless the block contains a step line that,
+// after TrimSpace and stripping one optional leading "- ", is exactly
+// "run: make vulncheck". The repository has no YAML parser, so the test
+// requires the one plain form both workflows use; any other form — a block
+// scalar, extra commands, "||", or an echo — fails loudly and must be changed
+// back or the test updated deliberately (QA-01, QA-05, ADR 0050). Call it with
+// comment-free text (QA-11).
 func checkMakeStep(t *testing.T, where, block string) {
 	t.Helper()
-	runIndent := -1
 	for _, line := range strings.Split(block, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if after, ok := strings.CutPrefix(trimmed, "- "); ok {
-			trimmed = after
-		}
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		if command, ok := strings.CutPrefix(trimmed, "run:"); ok {
-			command = strings.TrimSpace(command)
-			if command == "" || strings.HasPrefix(command, "|") || strings.HasPrefix(command, ">") {
-				runIndent = indent
-				continue
-			}
-			if runsMakeVulncheck(t, where, command) {
-				return
-			}
-			continue
-		}
-		if runIndent < 0 || indent <= runIndent {
-			runIndent = -1
-			continue
-		}
-		if runsMakeVulncheck(t, where, trimmed) {
+		trimmed = strings.TrimPrefix(trimmed, "- ")
+		if trimmed == "run: make vulncheck" {
 			return
 		}
 	}
-	t.Errorf("%s must run make vulncheck", where)
-}
-
-// runsMakeVulncheck reports whether line runs the target, failing the test
-// when something on it swallows a failure.
-func runsMakeVulncheck(t *testing.T, where, line string) bool {
-	if !strings.Contains(line, "make vulncheck") {
-		return false
-	}
-	for _, swallow := range []string{"|| true", "|| :"} {
-		if strings.Contains(line, swallow) {
-			t.Errorf("%s must not swallow the make vulncheck failure with %q", where, swallow)
-		}
-	}
-	return true
+	t.Errorf("%s must contain the step line %q exactly", where, "run: make vulncheck")
 }
 
 // TestQA01_VulncheckUsesPinnedScanner keeps the vulnerability scanner pinned: no
