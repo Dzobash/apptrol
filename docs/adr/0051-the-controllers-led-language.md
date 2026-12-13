@@ -241,7 +241,7 @@ the player stops at 0.8 s (R2's own state: off):
 - An endless pattern (blink, double pulse, running light) takes its phase from one
   shared counter, so two blinking LEDs blink together (calmer to look at).
 - A short answer starts at its own first tick when it is asked for, never in the middle.
-- **One answer at a time.** A new press replaces the running answer at once, wherever
+- **One answer at a time.** A new answer replaces the running one at once, wherever
   it is: if the media keys moved from Chrome (R2) to VLC (R5), R2 stops answering and
   R5 starts.
 - The answer only covers the LED; it never stores what was below it. The LED's own
@@ -303,7 +303,8 @@ new highest problem while the menu is open  menu closes, problem   menu closes, 
 
 D2 is only about the menu. Short answers follow the order above in both options:
 Marker Set's answer shows on R over a running problem pattern; a problem pattern never
-ends it early (only the menu, a new answer or a reload can, section 2).
+ends it early (only the menu, a new answer or its column becoming a microphone column
+can, section 2).
 
 In both, **a new highest problem that starts while the menu is open closes the menu** (close
 reason `problem`), so a new fault is never hidden behind a menu, even one left open.
@@ -352,20 +353,28 @@ INPUT-09's ownership answers).
 
 **The order rule.** Only a confirmation is ordered; a withdrawal is not. **A
 confirmation counts only for the mixer's current wish to mute, and only if nothing
-newer contradicts it:** the accepted write of that mute, or a read taken after that
-wish that shows the microphone muted. A muted read from before the wish, from before
-Apptrol's unmute write, or from before a read that showed the microphone live never
-confirms, even when it is handled after them. **An outside mute confirms itself
-(MUTE-07):** when a fresh read shows the microphone muted from outside Apptrol (a mute
-key, the desktop's sound settings) and the mixer takes that mute over as its wish, that
-same read both sets the wish and confirms it, with no write needed; in `hold_to_talk`
-nothing is taken over (INPUT-03), so this does not apply there. A read that passes this
-rule is *fresh*;
-"a read shows it muted" means a fresh read everywhere in this ADR, also in the table
-below. When the mixer wants the microphone live, M is lit at once, and no read can
-darken it until the mixer wants it muted again. A read that shows the microphone live
-withdraws the confirmation whatever its age, so a mistake can only leave M lit. The
-mechanism (for example a sequence per device) is settled in PR 4.
+newer contradicts it.** Three things confirm:
+
+- the accepted write of that mute;
+- a read taken after that wish that shows the microphone muted;
+- **an outside mute (MUTE-07):** the read that shows the microphone muted from outside
+  Apptrol (a mute key, the desktop's sound settings) and that the mixer takes over as
+  its wish. That read creates the wish, so it cannot come after it; it sets the wish
+  and confirms it at once, with no write needed. In `hold_to_talk` nothing is taken
+  over (INPUT-03), so this case does not exist there.
+
+Every confirming read must also belong to the current device identity and be newer
+than Apptrol's last unmute write and the last read that showed the microphone live; a
+muted read from before the wish (other than the outside-mute read itself), from before
+that unmute write or from before that live read never confirms, even when it is
+handled after them. A read that passes this rule is *fresh*; "a read shows it muted"
+means a fresh read everywhere in this ADR, also in the table below.
+
+When the mixer wants the microphone live, M is lit at once, and no read can darken it
+until the mixer wants it muted again (by its own action, or by taking over an outside
+mute, above). A read that shows the microphone live withdraws the confirmation whatever
+its age, so a mistake can only leave M lit. The mechanism (for example a sequence per
+device) is settled in PR 4.
 
 A confirmation must not outlive the facts. Today `setSourceMute` does not update the
 mute `sourceEvent` last read, so after an accepted write an outside unmute that arrives
@@ -850,7 +859,7 @@ does.
 
 Changed: **LED-04** (on a microphone column M is dark only while the mixer wants the
 microphone muted and Apptrol has confirmed that mute since, by an accepted write or a
-fresh read, with no live read since (section 3.1); otherwise lit, so a muted
+fresh read, with no live read handled since (section 3.1); otherwise lit, so a muted
 microphone shows M lit, normally for under a second, at start and after a reconnect,
 and for the whole audio outage and after a failed mute write until a later write or
 read confirms it, as the owner accepted; on a column whose device an earlier control
