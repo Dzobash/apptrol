@@ -371,13 +371,14 @@ func (h skippedHandler) Handle(_ context.Context, r slog.Record) error {
 // escapeControl keeps one rejected file on one stderr line: a Linux file
 // name may contain a newline or another control character, which would break
 // the line in two or make it unreadable. Bytes below 0x20 and the 0x7f byte
-// are escaped as in a Go string literal (\n, \r, \t and \xHH for the rest);
-// everything else, including UTF-8 text, is kept as it is (LAUNCH-09,
-// LAUNCH-10, #269).
+// are escaped as in a Go string literal (\n, \r, \t and \xHH for the rest),
+// and so is a backslash (\\), so a name with a newline and one with a real
+// backslash and "n" never print the same; everything else, including UTF-8
+// text, is kept as it is (LAUNCH-09, LAUNCH-10, #269).
 func escapeControl(s string) string {
 	clean := true
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c == 0x7f {
+		if c := s[i]; c < 0x20 || c == 0x7f || c == '\\' {
 			clean = false
 			break
 		}
@@ -388,6 +389,8 @@ func escapeControl(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; c {
+		case '\\':
+			b.WriteString(`\\`)
 		case '\n':
 			b.WriteString(`\n`)
 		case '\r':

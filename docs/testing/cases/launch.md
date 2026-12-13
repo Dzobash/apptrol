@@ -89,11 +89,16 @@ Type: Manual
   the restart>`) → one record with the message `desktop file could not be read; the app
   counts as not installed`, a `file.path` ending in `ghost.desktop` and
   `error.type=desktop_file_unreadable`
+- [ ] Create a second, unrelated dangling symlink, so the press has another rejected
+  file to ignore:
+  `ln -s "${XDG_DATA_HOME:-$HOME/.local/share}/applications/gone.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/stray.desktop"`
 - [ ] Press the record button ● → the journal has a second
   `desktop file could not be read; the app counts as not installed` record for the
-  press, with a `file.path` ending in `ghost.desktop` — the pressed app's own file,
-  and no other skipped file — followed by `app could not be started` with
+  press, with a `file.path` ending in `ghost.desktop` — the pressed app's own file —
+  and none ending in `stray.desktop`, followed by `app could not be started` with
   `error.type=app_start_failed`
+- [ ] Run `rm "${XDG_DATA_HOME:-$HOME/.local/share}/applications/stray.desktop"` → the
+  unrelated symlink is removed
 - [ ] Run `mkdir -p /tmp/apptrol-test-share/applications` → `/tmp/apptrol-test-share/applications`
   exists
 - [ ] Run `printf '[Desktop Entry]\nType=Application\nName=Ghost\nExec=/bin/true\n' > /tmp/apptrol-test-share/applications/ghost.desktop` →

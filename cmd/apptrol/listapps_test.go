@@ -158,22 +158,31 @@ func TestLAUNCH09_ANewlineInAFileNameKeepsOneLine(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "gone.desktop"), filepath.Join(dir, "we\nird.desktop")); err != nil {
 		t.Fatal(err)
 	}
+	// A second one whose name holds a real backslash and "n": it must not
+	// print the same as the first, so the backslash is escaped too.
+	if err := os.Symlink(filepath.Join(dir, "gone.desktop"), filepath.Join(dir, `we\nird.desktop`)); err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"list", "apps"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
 	}
 	errs := stderr.String()
-	// The newline is escaped as in a Go string literal, in the path and in
-	// the reason, which repeats it.
-	want := "warning: skipped " + dir + "/we\\nird.desktop:"
-	if !strings.Contains(errs, want) {
-		t.Errorf("stderr = %q; want it to contain %q", errs, want)
+	// The newline is escaped as in a Go string literal, and a real backslash
+	// as \\, so the two paths stay distinct.
+	for _, want := range []string{
+		"warning: skipped " + dir + `/we\nird.desktop:`,
+		"warning: skipped " + dir + `/we\\nird.desktop:`,
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr = %q; want it to contain %q", errs, want)
+		}
 	}
 	if strings.Contains(errs, "we\nird") {
 		t.Errorf("stderr has a raw newline inside the file name: %q", errs)
 	}
-	if n := strings.Count(errs, "\n"); n != 1 {
-		t.Errorf("stderr has %d line breaks, want one: one line per rejected file\n%q", n, errs)
+	if n := strings.Count(errs, "\n"); n != 2 {
+		t.Errorf("stderr has %d line breaks, want two: one line per rejected file\n%q", n, errs)
 	}
 }
 
