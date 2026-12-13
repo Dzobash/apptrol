@@ -159,3 +159,32 @@ volume is covered by [TC-OUT-003](out.md); following the default output by
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-CFG-009 — Two defaults of one kind in one layout warn
+
+Covers: CFG-12, CFG-20 · Phase 1.6
+Config: none (Go test)
+Type: Automated
+
+Test: `TestCFG12_DuplicateDefaultOutputsWarn`, `TestCFG12_DuplicateDefaultInputsWarn`,
+`TestCFG12_DefaultAndFixedDoNotWarn`, `TestCFG12_DefaultsOfDifferentKindsDoNotWarn` and
+`TestCFG12_DuplicateDefaultsInDifferentLayoutsDoNotWarn` in
+`internal/config/overlap_test.go`; `TestCFG12_CheckWarnsAboutDuplicateDefaults` in
+`cmd/apptrol/main_test.go` and `TestCFG12_DuplicateDefaultsAreLoggedOnStartAndReload` in
+`internal/service/service_test.go` for `apptrol check` and the log.
+
+Two controls of one kind that both set `device = "default"` want the same device
+whenever the audio server has one, so the later control never controls anything. The
+file stays valid and the warning names both controls and ids, as for overlapping match
+lists:
+
+```text
+warning: outputs "main" (slider1) and "aux" (slider2) both follow the default output device; the earlier control always owns it, so "aux" on slider2 never controls anything
+```
+
+A default and a fixed target, defaults of different kinds, and defaults in two layouts
+get no such warning; the mixer handles a default/fixed overlap at runtime (OUT-04,
+ADR 0038). `TestCFG12_OverlapWarnings` keeps the match-overlap warning unchanged.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

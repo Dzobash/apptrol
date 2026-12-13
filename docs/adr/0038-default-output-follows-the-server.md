@@ -253,3 +253,17 @@ INFO default output is the same device as another output; the earlier control ow
   DEBUG output mute change not taken over: the new-output guard holds the mute apptrol.device.name=<headphones> apptrol.muted=true apptrol.audio.guard.state=released
   DEBUG output volume no longer defended; the new owner sets none until it is moved apptrol.device.name=<headphones>
   ```
+
+- 2026-12-13: Duplicate same-kind defaults now warn at configuration time (#255).
+  Two controls of one kind that both set `device = "default"` want the same device
+  whenever the audio server has one, and point 2 gives it to the earlier control, so
+  the later control never controls anything. `apptrol check` and the log warn, as
+  CFG-12 does for overlapping match lists, and name both controls and ids:
+
+  ```text
+  warning: outputs "main" (slider1) and "aux" (slider2) both follow the default output device; the earlier control always owns it, so "aux" on slider2 never controls anything
+  ```
+
+  A default and a fixed target, which overlap only while the default is that very
+  device, stay allowed without a warning: point 2's runtime handling of that overlap
+  is unchanged (CFG-12, CFG-20, OUT-04, INPUT-09).
