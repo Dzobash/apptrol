@@ -54,11 +54,11 @@ func vulncheckRecipe(t *testing.T, makefile string) []string {
 }
 
 // jobBlock returns the body of the workflow job <name>: the lines after the
-// "\n  <name>:\n" line, up to (not including) the next line that starts with
-// exactly two spaces followed by a non-space, non-'#' character (the next
-// job key at the same indentation) — or the end of the file. A step moved
-// into another job therefore cannot satisfy the checks (QA-01, ADR 0050).
-// Call it with comment-free text (QA-11).
+// "\n  <name>:\n" line, up to (not including) the next non-blank line
+// indented by fewer than three spaces — the next job key, or a top-level key
+// after jobs: — or the end of the file. A step moved into another job or
+// section therefore cannot satisfy the checks (QA-01, ADR 0050). Call it
+// with comment-free text (QA-11).
 func jobBlock(t *testing.T, text, name string) string {
 	t.Helper()
 	_, job, ok := strings.Cut(text, "\n  "+name+":\n")
@@ -67,11 +67,24 @@ func jobBlock(t *testing.T, text, name string) string {
 	}
 	lines := strings.Split(job, "\n")
 	for i, line := range lines {
-		if len(line) > 2 && line[0] == ' ' && line[1] == ' ' && line[2] != ' ' && line[2] != '#' {
+		if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "   ") {
 			return strings.Join(lines[:i], "\n")
 		}
 	}
 	return job
+}
+
+// checkNoGuardKeys fails the test if the block uses if: or continue-on-error:
+// anywhere — on the job, on a step, as a step's first key ("- if:"), or with
+// spaces before the colon, which YAML accepts — because any value could skip
+// the scan or hide its failure (QA-01, QA-05, ADR 0050).
+func checkNoGuardKeys(t *testing.T, where, block string) {
+	t.Helper()
+	for _, key := range []string{"continue-on-error", "if"} {
+		if regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?` + key + `[ \t]*:`).MatchString(block) {
+			t.Errorf("%s must not use %s: any value could let a failed scan stay invisible", where, key+":")
+		}
+	}
 }
 
 // checkMakeStep fails the test unless the block contains a step line that,
@@ -210,11 +223,7 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 		t.Error("the required check must keep its name: Vulnerability check")
 	}
 	checkMakeStep(t, "the vulncheck job", job)
-	for _, key := range []string{"continue-on-error:", "if:"} {
-		if regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?` + key).MatchString(job) {
-			t.Errorf("the vulncheck job must not use %s: any value could let a failed scan stay invisible", key)
-		}
-	}
+	checkNoGuardKeys(t, "the vulncheck job", job)
 
 	// The weekly schedule runs the target even in weeks without changes.
 	schedule := commentFree(files[filepath.Join(".github", "workflows", "vulncheck-schedule.yml")])
@@ -225,11 +234,7 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	}
 	schedJob := jobBlock(t, schedule, "vulncheck")
 	checkMakeStep(t, "the scheduled vulncheck job", schedJob)
-	for _, key := range []string{"continue-on-error:", "if:"} {
-		if regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?` + key).MatchString(schedJob) {
-			t.Errorf("the scheduled vulncheck job must not use %s: any value could let a failed scan stay invisible", key)
-		}
-	}
+	checkNoGuardKeys(t, "the scheduled vulncheck job", schedJob)
 
 	// Dependabot watches the tools module as its own update stream.
 	if !regexp.MustCompile(`(?s)package-ecosystem: gomod[^\n]*\n[ \t]*directory: /tools`).MatchString(string(readRepoFile(t, ".github", "dependabot.yml"))) {
