@@ -76,8 +76,11 @@ func jobBlock(t *testing.T, text, name string) string {
 
 // checkNoGuardKeys fails the test if the block uses if: or continue-on-error:
 // anywhere — on the job, on a step, as a step's first key ("- if:"), or with
-// spaces before the colon, which YAML accepts — because any value could skip
-// the scan or hide its failure (QA-01, QA-05, ADR 0050).
+// spaces before the colon, which YAML accepts — because a value could skip
+// the scan or hide its failure. The ban is deliberately blanket: even a
+// harmless "continue-on-error: false" fails, so no value needs judging. It
+// matches plain keys at a line start, not quoted keys (QA-01, QA-05,
+// ADR 0050).
 func checkNoGuardKeys(t *testing.T, where, block string) {
 	t.Helper()
 	for _, key := range []string{"continue-on-error", "if"} {
@@ -87,25 +90,23 @@ func checkNoGuardKeys(t *testing.T, where, block string) {
 	}
 }
 
-// checkMakeStep fails the test unless the block contains a step line that,
-// after TrimSpace and stripping one optional leading "- ", is exactly
-// "run: make vulncheck". The repository has no YAML parser, so the test
-// cannot tell scalar content from a key: it requires the exact plain line
-// to be present somewhere in the block, which both workflows use, and
-// which a block scalar would have to reproduce verbatim to sneak past.
-// Extra commands, "||", or an echo fail loudly and must be changed back or
-// the test updated deliberately (QA-01, QA-05, ADR 0050). Call it with
-// comment-free text (QA-11).
+// checkMakeStep fails the test unless the block contains the line
+// "run: make vulncheck" at a step key's indentation, as both workflows write
+// it: "      - run: make vulncheck" or "        run: make vulncheck". The
+// repository has no YAML parser, so the test requires that exact line: a
+// deeper line (say, under the previous step's with:) is only an unknown
+// input, and extra commands, "||", an echo or a block scalar fail loudly and
+// must be changed back or the test updated deliberately (QA-01, QA-05,
+// ADR 0050). Call it with comment-free text (QA-11).
 func checkMakeStep(t *testing.T, where, block string) {
 	t.Helper()
 	for _, line := range strings.Split(block, "\n") {
-		trimmed := strings.TrimSpace(line)
-		trimmed = strings.TrimPrefix(trimmed, "- ")
-		if trimmed == "run: make vulncheck" {
+		line = strings.TrimRight(line, " \t")
+		if line == "      - run: make vulncheck" || line == "        run: make vulncheck" {
 			return
 		}
 	}
-	t.Errorf("%s must contain the step line %q exactly", where, "run: make vulncheck")
+	t.Errorf("%s must contain the step line %q exactly, at a step key's indentation", where, "run: make vulncheck")
 }
 
 // TestQA01_VulncheckUsesPinnedScanner keeps the vulnerability scanner pinned: no
