@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that section of `apptrol list`, so a name for a match list can be found without
   scrolling through the whole listing. An unknown word after `list` now names the valid
   ones (#227).
+- `apptrol check` and the log now warn when two controls of one kind in the layout both
+  use `device = "default"` (two `[outputs]` or two `[inputs]` entries): an earlier
+  control always owns the default device, so the later control never controls anything.
+  The warning names both controls and ids. A default and a fixed target still overlap
+  without a warning, as before (CFG-12, OUT-04, INPUT-09, #255).
 
 ### Changed
 - Text logs now use full level names: `DEBUG` and `ERROR` replace `DEBU` and

@@ -245,3 +245,35 @@ slider1 = "speakers"
 		t.Errorf("missing %q in %s", want, &stdout)
 	}
 }
+
+// Two controls of one kind that both follow the default device always collide,
+// unlike a default and a fixed target, so `apptrol check` warns and still
+// succeeds (CFG-12, OUT-04, INPUT-09, ADR 0038).
+func TestCFG12_CheckWarnsAboutDuplicateDefaults(t *testing.T) {
+	const src = `[inputs.mic]
+device = "default"
+[inputs.mic2]
+device = "default"
+[outputs.main]
+device = "default"
+[outputs.headphones]
+match = ["test-headphones"]
+[layouts.default]
+slider1 = "main"
+knob1   = "headphones"
+slider7 = "mic"
+slider8 = "mic2"
+`
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--config", writeConfig(t, src), "check"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("code=%d, stderr=%s", code, &stderr)
+	}
+	want := `warning: inputs "mic" (slider7) and "mic2" (slider8) both follow the default input device; an earlier control always owns it, so "mic2" on slider8 never controls anything`
+	if !strings.Contains(stdout.String(), want) {
+		t.Errorf("missing %q in %s", want, &stdout)
+	}
+	if strings.Contains(stdout.String(), "the default output device") {
+		t.Errorf("a default and a fixed output warned: %s", &stdout)
+	}
+}

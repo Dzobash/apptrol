@@ -1001,6 +1001,25 @@ func TestCFG21_MonitorWarningsAreLoggedOnStartAndReload(t *testing.T) {
 	e.eventually("monitor warnings repeated on reload", func() bool { return strings.Count(e.out.String(), message) == 4 })
 }
 
+// Two outputs that both follow the default output always collide, so the
+// warning reaches the log at startup and on every reload (CFG-12, OUT-04,
+// ADR 0038).
+func TestCFG12_DuplicateDefaultWarningsAreLoggedOnStartAndReload(t *testing.T) {
+	src := strings.Replace(testConfig, `slider8 = "mic"`, "slider8 = \"mic\"\nknob1   = \"main\"\nknob2   = \"aux\"", 1)
+	src += "\n[outputs.main]\ndevice = \"default\"\n[outputs.aux]\ndevice = \"default\"\n"
+	e := newEnv(t, src).start()
+	const warning = "both follow the default output device"
+	e.waitLog(`msg="configuration warning" apptrol.component=config file.path=` + e.cfg)
+	e.eventually("the duplicate-default warning at startup", func() bool {
+		return strings.Count(e.out.String(), warning) == 1
+	})
+	e.write(src + "\n# reload\n")
+	e.waitLog("configuration reloaded")
+	e.eventually("the duplicate-default warning repeated on reload", func() bool {
+		return strings.Count(e.out.String(), warning) == 2
+	})
+}
+
 // An invalid output selector cannot replace a working config; the shared
 // validator logs its reason with config_invalid (CFG-20, CFG-07, ADR 0016).
 func TestCFG20_InvalidOutputReloadKeepsConfiguration(t *testing.T) {

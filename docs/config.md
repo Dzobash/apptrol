@@ -206,6 +206,10 @@ mute back. For 3 seconds after a microphone appears, the adapter defends the own
 volume and mute against the server's late restore; after that, outside mutes are taken
 over normally (`hold_to_talk` still decides its own mute).
 
+Two inputs that both use `device = "default"` always collide in the same way: an earlier
+control owns the default microphone whenever there is one, so the later control never
+controls anything, and `apptrol check` and the log warn about it, naming both controls.
+
 ### What an output control does
 
 A slider or knob on a fixed output (`match`) sets that output device's volume, from 0
@@ -359,6 +363,10 @@ Put the main volume on an earlier control than your fixed outputs if it should a
 work; on a later one, it does nothing while the default is a device an earlier control
 holds.
 
+Two outputs that both use `device = "default"` are not this case: they want the same
+device whenever there is one, so the later control never controls anything, and
+`apptrol check` and the log warn about it, naming both controls.
+
 Read [Hearing safety](#hearing-safety) before you put your speakers or headphones on a
 control: the first move sets their volume at once.
 
@@ -508,6 +516,13 @@ control, in the order slider1 to slider8, then knob1 to knob8; the other app's c
 nothing for it. `apptrol check` and the log warn when two match lists overlap in this way
 (one fragment contains the other, such as `"fire"` and `"firefox"`).
 
+**Two controls that follow the default device always collide.** Two outputs, or two inputs,
+that both set `device = "default"` want the same device whenever the audio server has one,
+and an earlier control owns it (in the order slider1–slider8, then knob1–knob8), so the
+later control never controls anything. `apptrol check` and the log warn about that too,
+naming both controls. A default and a fixed target may still share a device; the sections
+on the default input and the default output above say how that behaves.
+
 Run `apptrol list` to see the exact names of everything that is currently playing, every
 input and every output device, and which control each one is on.
 
@@ -532,6 +547,8 @@ Rules checked on load:
 - A target may be assigned to only one control per layout.
 - Unassigned controls do nothing.
 - Apps whose match lists overlap get a warning (see "One app per stream" above).
+- Two controls of one kind that both follow the default device get a warning too (see
+  "One app per stream" above).
 
 ## `[layouts.<name>.buttons]`
 
