@@ -100,8 +100,11 @@ appstream: ## Validate the AppStream metadata (skipped without appstreamcli)
 		appstreamcli validate --no-net packaging/appstream/*.metainfo.xml; \
 	else echo "appstreamcli not installed; AppStream check skipped (CI runs it)"; fi
 
-vulncheck: ## Check dependencies for known vulnerabilities
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+# govulncheck is pinned in the tools module and kept current by Dependabot, so
+# no @latest here (STD-32); the scanner exits non-zero on findings or errors,
+# and that fails the target (QA-01, QA-05, ADR 0050).
+vulncheck: ## Check dependencies for known vulnerabilities with the govulncheck pinned in tools/
+	GOENV=off GOWORK=off GOFLAGS=-mod=readonly go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...
 
 third-party-licenses: ## Write THIRD_PARTY_LICENSES: every bundled library's license, and Go's; fail on an unknown or restricted license
 	go run $(GO_LICENSES) check ./cmd/apptrol --ignore $(PKG) --disallowed_types=forbidden,restricted,unknown

@@ -15,6 +15,20 @@ updates:
       go-minor-and-patch:
         update-types: [minor, patch]
 
+  # The pinned govulncheck in the tools module: its own update stream, so a
+  # scanner update never mixes with an app dependency update (ADR 0050).
+  - package-ecosystem: gomod
+    directory: /tools
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # One pull request for all minor and patch updates; major updates separately.
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
