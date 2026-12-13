@@ -709,30 +709,46 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 	}
 	b.mu.Unlock()
 
+	// A failed volume restore must not skip the mute restore: the mute keeps
+	// the microphone silent, so it is always attempted, and the volume's
+	// error is returned after it (INPUT-03, INPUT-09, ADR 0049).
+	var volErr error
 	if vol != nil {
 		b.log.Debug("audio server changed the volume of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyVolume, percent(d.Volume), logattr.KeyWanted, percent(*vol))
 		if err := b.setSourceVolume(k, d.Name, d.Channels, *vol); err != nil && !IsGone(err) {
-			return err
+			volErr = err
 		}
 	}
 	if muted != nil {
 		b.log.Debug("audio server changed the mute of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyMuted, d.Muted, logattr.KeyWantMut, *muted)
 		if err := b.setSourceMute(k, d.Name, *muted); err != nil && !IsGone(err) {
-			return muteRestoreError{err}
+			return muteRestoreError{err: err, volume: volErr}
 		}
 	}
-	return nil
+	return volErr
 }
 
 // muteRestoreError marks a failed guard restore of an input's mute, so a
 // change notification can report a refusal to the mixer instead of ending
-// the session (INPUT-03, INPUT-09, ADR 0049).
-type muteRestoreError struct{ err error }
+// the session. volume is the failed volume restore before it, if any
+// (INPUT-03, INPUT-09, ADR 0049).
+type muteRestoreError struct{ err, volume error }
 
-func (e muteRestoreError) Error() string { return e.err.Error() }
-func (e muteRestoreError) Unwrap() error { return e.err }
+func (e muteRestoreError) Error() string {
+	if e.volume != nil {
+		return e.err.Error() + "; volume: " + e.volume.Error()
+	}
+	return e.err.Error()
+}
+
+func (e muteRestoreError) Unwrap() []error {
+	if e.volume != nil {
+		return []error{e.err, e.volume}
+	}
+	return []error{e.err}
+}
 
 // defendOutput is defendDevice for output devices: their volume and mute,
 // which Apptrol sets (OUT-01, OUT-05, OUT-06, ADR 0027, #177).

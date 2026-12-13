@@ -75,13 +75,20 @@ func (b *Backend) sourceEvent(k *conn, t *tracker, index uint32, removed bool, r
 				if err := b.defendDevice(k, d); err != nil {
 					// A refused mute restore may leave the microphone live:
 					// report it as KeepDevice's failure is, so M stays lit
-					// and the mixer retries. A broken connection still ends
-					// the session (INPUT-03, INPUT-09, ADR 0049).
+					// and the mixer retries. A volume refusal beside it is
+					// logged, not returned, so the mute's report is not lost
+					// with the session. A broken connection still ends the
+					// session (INPUT-03, INPUT-09, ADR 0049).
 					var restore muteRestoreError
-					if !errors.As(err, &restore) || !isServerError(err) {
+					if !errors.As(err, &restore) || !isServerError(restore.err) ||
+						(restore.volume != nil && !isServerError(restore.volume)) {
 						return nil, err
 					}
 					unconfirmed = restore.err
+					if restore.volume != nil {
+						b.log.Warn("audio server refused to restore the volume of a new input",
+							logattr.KeyDeviceName, d.Name, logattr.Error(logattr.ErrAudioApply, restore.volume))
+					}
 				}
 			}
 			var evs []mixer.Event

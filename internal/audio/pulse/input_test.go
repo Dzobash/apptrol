@@ -375,3 +375,79 @@ func TestINPUT03_RefusedGuardRestoreOnNotificationIsReported(t *testing.T) {
 		t.Fatalf("connection failure during restore: got %v, want it returned", err)
 	}
 }
+
+// A refused volume restore must not keep the guard from restoring the mute:
+// a new microphone the server unmuted could otherwise stay live with M dark
+// (INPUT-03, INPUT-09, ADR 0049).
+func TestINPUT03_RefusedVolumeRestoreStillRestoresMute(t *testing.T) {
+	// guarded returns a rig whose new input Apptrol set to 40 % and muted.
+	guarded := func(t *testing.T) *inputRig {
+		t.Helper()
+		r := newInputRig()
+		generation := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+		for _, a := range []mixer.Action{
+			mixer.SetDeviceVolume{Device: r.d.Name, Volume: 0.4},
+			mixer.SetDeviceMute{Device: r.d.Name, Muted: true},
+			mixer.KeepDevice{Device: r.d.Name, Generation: generation},
+		} {
+			if err := r.b.Apply(a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.d.Volume, r.d.Muted = 0.4, true
+		r.report(t)
+		r.volumes, r.mutes = nil, nil
+		r.b.sourceWrite = func(string, int, float64) error { return proto.ErrAccessDenied }
+		return r
+	}
+	notify := func(r *inputRig) ([]mixer.Event, error) {
+		r.b.wire.Lock()
+		defer r.b.wire.Unlock()
+		return r.b.sourceEvent(r.b.cur, r.tr, 1, false, func(uint32) (SourceInfo, bool, error) { return r.d, true, nil })
+	}
+
+	t.Run("notification, mute accepted", func(t *testing.T) {
+		r := guarded(t)
+		r.d.Volume, r.d.Muted = 0.7, false
+		// The volume refusal keeps its handling; the mute is restored first.
+		if _, err := notify(r); !errors.Is(err, proto.ErrAccessDenied) {
+			t.Fatalf("refused volume restore: got %v, want it returned", err)
+		}
+		if !slices.Equal(r.mutes, []bool{true}) {
+			t.Fatalf("mute restores after a refused volume restore: %v; want [true]", r.mutes)
+		}
+	})
+
+	t.Run("notification, mute refused too", func(t *testing.T) {
+		r := guarded(t)
+		var attempts int
+		r.b.sourceMuteWrite = func(string, bool) error { attempts++; return proto.ErrAccessDenied }
+		r.d.Volume, r.d.Muted = 0.7, false
+		evs, err := notify(r)
+		if err != nil {
+			t.Fatalf("refused restores dropped the connection: %v", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("mute restore attempts: %d; want 1", attempts)
+		}
+		if len(evs) != 1 {
+			t.Fatalf("events after refused restores: %v; want one DeviceMuteUnconfirmed", evs)
+		}
+		if u, ok := evs[0].(mixer.DeviceMuteUnconfirmed); !ok || u.Device != r.d.Name || !errors.Is(u.Err, proto.ErrAccessDenied) {
+			t.Fatalf("event after refused restores: %#v; want DeviceMuteUnconfirmed for %q", evs[0], r.d.Name)
+		}
+	})
+
+	t.Run("KeepDevice", func(t *testing.T) {
+		r := guarded(t)
+		r.d.Description, r.d.Volume, r.d.Muted = "Renamed test microphone", 0.7, false
+		latest := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
+		// The service reports any KeepDevice failure as an unconfirmed mute.
+		if err := r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: latest}); !errors.Is(err, proto.ErrAccessDenied) {
+			t.Fatalf("KeepDevice with a refused volume restore: got %v, want the refusal", err)
+		}
+		if !slices.Equal(r.mutes, []bool{true}) {
+			t.Fatalf("mute restores after a refused volume restore: %v; want [true]", r.mutes)
+		}
+	})
+}
