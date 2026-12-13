@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -196,6 +197,42 @@ func TestLAUNCH11_FailuresAreLogged(t *testing.T) {
 			if !strings.Contains(log.String(), want) {
 				t.Errorf("%s: log lacks %q:\n%s", tc.name, want, log.String())
 			}
+		}
+	}
+}
+
+// TestLAUNCH02_APressLogsRejectedDesktopFiles: a press for a desktop ID
+// whose file broke after the start logs the desktop_file_unreadable warning
+// that explains the later app_start_failed, the same records as the startup
+// and reload discovery (LAUNCH-02, ADR 0019, #269).
+func TestLAUNCH02_APressLogsRejectedDesktopFiles(t *testing.T) {
+	// A desktop file that broke after the start: the walk finds the symlink,
+	// but it cannot be opened.
+	home, _, _, _ := dataDirs(t)
+	t.Setenv("XDG_DATA_DIRS", t.TempDir()) // keep the real system folders out of the test
+	if err := os.MkdirAll(filepath.Join(home, "applications"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "applications", "ghost.desktop")
+	if err := os.Symlink(filepath.Join(home, "applications", "gone.desktop"), link); err != nil {
+		t.Fatal(err)
+	}
+	// NewStarter's own apps function runs the discovery, so the press warns
+	// about the rejected file with the same record as at startup (ADR 0016:
+	// the attributes keep their OpenTelemetry names).
+	var log bytes.Buffer
+	s := NewStarter(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	s.start(launchOf("ghost"))
+	out := log.String()
+	for _, want := range []string{
+		"desktop file could not be read; the app counts as not installed",
+		"ghost.desktop", "error.type=desktop_file_unreadable",
+		"apptrol.component=launcher",
+		// The press fails on the file the warning explains (LAUNCH-02).
+		"app could not be started", "error.type=app_start_failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
 		}
 	}
 }

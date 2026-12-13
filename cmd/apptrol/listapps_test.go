@@ -103,6 +103,44 @@ func TestLAUNCH09_ListAppsHintExample(t *testing.T) {
 	}
 }
 
+// TestLAUNCH09_ListAppsWarnsAboutSkippedFilesOnStderr: a desktop file that
+// cannot be read is one warning line on stderr, while stdout keeps listing
+// only the installed apps, so scripts reading it see no change (LAUNCH-09,
+// LAUNCH-02, ADR 0019, #269).
+func TestLAUNCH09_ListAppsWarnsAboutSkippedFilesOnStderr(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	dir := filepath.Join(data, "applications")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "org.kde.konsole.desktop"),
+		[]byte("[Desktop Entry]\nType=Application\nName=Konsole\nExec=konsole\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An oversized desktop file: rejected like one that cannot be read (#260).
+	big := "[Desktop Entry]\nType=Application\nName=Big\nExec=big\n" + strings.Repeat("#", 5<<20)
+	if err := os.WriteFile(filepath.Join(dir, "big.desktop"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"list", "apps"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+	}
+	out, errs := stdout.String(), stderr.String()
+	if !strings.Contains(out, "org.kde.konsole") || strings.Contains(out, "warning: skipped") {
+		t.Errorf("stdout = %q; want the table of installed apps and no skipped-file warning", out)
+	}
+	want := "warning: skipped " + filepath.Join(dir, "big.desktop") + ": desktop file is larger than 4 MiB\n"
+	if !strings.Contains(errs, want) {
+		t.Errorf("stderr = %q; want it to contain %q", errs, want)
+	}
+	if n := strings.Count(errs, "warning: skipped"); n != 1 {
+		t.Errorf("stderr has %d warning lines, want one per rejected file:\n%s", n, errs)
+	}
+}
+
 func TestLAUNCH09_ListAppsCommand(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)

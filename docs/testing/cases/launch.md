@@ -80,13 +80,18 @@ Type: Manual
 
 **Steps**
 - [ ] Run `apptrol check` → a warning that `layouts.default.buttons.record: desktop ID
-  "ghost" is not installed …`, and the rest of the configuration is valid
-- [ ] Run `apptrol list apps ghost` → no app is listed
+  "ghost" is not installed …`, and the rest of the configuration is valid; one line
+  on stderr: `warning: skipped <user applications folder>/ghost.desktop: …`
+- [ ] Run `apptrol list apps ghost` → no app is listed; one line on stderr:
+  `warning: skipped <user applications folder>/ghost.desktop: …`
 - [ ] Run `systemctl --user restart apptrol` → Apptrol is active again
 - [ ] Read the journal since that restart (`journalctl --user -u apptrol --since <time of
   the restart>`) → one record with the message `desktop file could not be read; the app
   counts as not installed`, a `file.path` ending in `ghost.desktop` and
   `error.type=desktop_file_unreadable`
+- [ ] Press the record button ● → the journal has a second
+  `desktop file could not be read; the app counts as not installed` record for the
+  press, followed by `app could not be started` with `error.type=app_start_failed`
 - [ ] Run `mkdir -p /tmp/apptrol-test-share/applications` → `/tmp/apptrol-test-share/applications`
   exists
 - [ ] Run `printf '[Desktop Entry]\nType=Application\nName=Ghost\nExec=/bin/true\n' > /tmp/apptrol-test-share/applications/ghost.desktop` →

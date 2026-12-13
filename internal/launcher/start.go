@@ -41,9 +41,17 @@ type Starter struct {
 	procDir  string // where the running processes are listed: /proc
 }
 
-// NewStarter returns a Starter for the user's systemd and session bus.
+// NewStarter returns a Starter for the user's systemd and session bus. The
+// installed apps are read with the starter's logger, so a desktop file
+// rejected as unreadable is warned about on a press too, the same records as
+// at startup and on a reload: a press-time app_start_failed then has the
+// desktop_file_unreadable warning that explains it (LAUNCH-02, ADR 0019,
+// #269). Every press reads the apps again, so every press also warns about
+// every rejected file again; presses are user actions that each log what
+// happened anyway, so the log grows with presses, not on its own.
 func NewStarter(log *slog.Logger) *Starter {
-	return &Starter{log: log.With(logattr.Component(logattr.Launcher)), apps: Installed,
+	log = log.With(logattr.Component(logattr.Launcher))
+	return &Starter{log: log, apps: func() Apps { return InstalledLogged(log) },
 		connect: connectSystemd, activate: activateDBus, procDir: "/proc"}
 }
 
