@@ -5,7 +5,8 @@
 #
 #   pick-package.sh <deb|rpm> <architecture in the file name> <full commit>
 #
-# The file name carries GoReleaser's abbreviation of the commit (`snapshot.<hash>`).
+# The file name carries GoReleaser's abbreviation of the commit (`snapshot.g<hash>`).
+# Accept older `snapshot.<hash>` names too (QA-17, ADR 0013).
 # Its length is GoReleaser's choice and the host Git's `core.abbrev` is another, so
 # the check accepts any abbreviation of seven or more digits that starts the full
 # commit, instead of comparing two abbreviations.
@@ -16,7 +17,7 @@ ext=$1 arch=$2 commit=$3
 found=()
 for file in /src/dist/apptrol[_-]*."$ext"; do
     [[ -f $file && ! -L $file && $file == *"$arch"* ]] || continue
-    [[ ${file##*/} =~ snapshot\.([0-9a-f]{7,64})[_-] ]] || continue
+    [[ ${file##*/} =~ snapshot\.g?([0-9a-f]{7,64})[_-] ]] || continue
     [[ $commit == "${BASH_REMATCH[1]}"* ]] && found+=("$file")
 done
 if ((${#found[@]} != 1)); then

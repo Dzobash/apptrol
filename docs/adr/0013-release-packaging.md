@@ -76,3 +76,40 @@ process should be repeatable and not depend on anyone's machine.
   `no-changelog` (we ship `CHANGELOG.md`, not `changelog.Debian.gz`) and
   `statically-linked-binary` (the static binary is intended, above). A test keeps the MIT
   text in `packaging/debian/copyright` equal to `LICENSE`.
+- 2026-12-13: Pin [GoReleaser v2.20.6](https://github.com/goreleaser/goreleaser/releases/tag/v2.20.6),
+  released 2026-12-10 and marked Latest (#312, STD-32). Upstream is active and the
+  release lists its maintainers and contributors. The owner approved adopting it
+  before the proposed seven-day wait in #194. Upstream supports the most recent
+  stable release and takes private reports through GitHub advisories.
+  [Upstream security policy](https://github.com/goreleaser/goreleaser/security/policy)
+
+  Upstream fixed [GHSA-qx28-5g8c-9fw6](https://github.com/goreleaser/goreleaser/security/advisories/GHSA-qx28-5g8c-9fw6)
+  (affected v2.0.0 through v2.20.2) in v2.20.3, then published fixes for
+  [GHSA-9r5f-rcwj-xjr9](https://github.com/goreleaser/goreleaser/security/advisories/GHSA-9r5f-rcwj-xjr9)
+  in v2.20.4, [GHSA-79fr-fm79-p6hc](https://github.com/goreleaser/goreleaser/security/advisories/GHSA-79fr-fm79-p6hc)
+  in v2.20.5, and [GHSA-5gw7-cgm7-rvfg](https://github.com/goreleaser/goreleaser/security/advisories/GHSA-5gw7-cgm7-rvfg)
+  in v2.20.6.
+
+  The upstream release publishes `checksums.txt`, a Sigstore bundle and a release
+  attestation. `goreleaser-action` v7.1+ verifies the archive checksum and verifies
+  the checksum file's signature when `cosign` is available on `PATH`. The local
+  install uses a versioned `go install` with Go's module checksum verification.
+  [Action verification](https://github.com/goreleaser/goreleaser-action#verification)
+
+  GoReleaser's snapshot template now uses
+  `{{ incpatch .Version }}-snapshot.g{{ .ShortCommit }}` because its version
+  validator excludes `~`. The `g` prefix keeps all-digit commit abbreviations
+  with leading zeros valid as SemVer prerelease identifiers. The bundled nFPM v2.49.1
+  parses the prerelease and writes `~snapshot.g<commit>` inside Debian and RPM packages. Both package
+  managers sort that before the stable version. The GitHub-safe file names and
+  checksums keep the hyphen (#74). CI checks both package formats and architectures.
+  [Snapshot docs](https://goreleaser.com/customization/publish/snapshots/),
+  [SemVer prereleases](https://semver.org/#spec-item-9),
+  [nFPM integration](https://goreleaser.com/customization/package/nfpm/),
+  [Debian version ordering](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version),
+  [RPM version ordering](https://rpm.org/docs/6.0.x/man/rpm-version.7)
+
+  `make snapshot` and `make release-check` check the local GoReleaser's `GitVersion`
+  against the Makefile pin before invoking either operation. The repository test
+  keeps both workflow pins in sync with it.
+  [Install, verify, and update the pin](../releasing.md#trying-it-locally-first)

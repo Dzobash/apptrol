@@ -144,20 +144,32 @@ Before a new version, publish a release candidate and test the installed package
 ## Trying it locally first
 
 `make snapshot` runs the whole release build without publishing anything and puts the
-results in `dist/`. It needs [GoReleaser](https://goreleaser.com/install/) installed.
-`make release-check` only validates `.goreleaser.yaml`.
+results in `dist/`. `make release-check` validates `.goreleaser.yaml`.
+Both targets require the same GoReleaser version as CI and tagged builds, **v2.20.6**.
+Install or update it with Go's normal module checksum verification enabled:
 
-CI and releases use one pinned GoReleaser version (`version:` in
-[`ci.yml`](https://github.com/Dzobash/apptrol/blob/main/.github/workflows/ci.yml) and
-[`release.yml`](https://github.com/Dzobash/apptrol/blob/main/.github/workflows/release.yml),
-currently v2.20.2; #194). Install the same version for `make snapshot`: a newer GoReleaser
-may build something CI never tried, or reject the `~snapshot` version.
+```bash
+go install github.com/goreleaser/goreleaser/v2@v2.20.6
+goreleaser --version
+```
 
-CI's *Packaging* job already does this on every pull request: `goreleaser check`, a
-snapshot build and `lintian` on the .deb, where errors fail and warnings and informational tags are printed
-([testing.md](testing.md#what-runs-in-ci)). It cannot test installing the package, so the
-manual run on a candidate stays. To look at the same on your machine, when `lintian` is
-available, check the snapshot deb before installing it:
+Make sure your Go binary directory (`GOBIN`, or `GOPATH/bin` by default) comes first
+on `PATH`. `GitVersion` should be `v2.20.6` for the Go installation. The official
+release binary reports `2.20.6`. The [GoReleaser module](https://github.com/goreleaser/goreleaser/blob/v2.20.6/go.mod)
+requires Go 1.27.4 or newer. With automatic toolchain selection enabled, `go install`
+can fetch the required toolchain. If the executable is missing or the version differs,
+Make stops before validating or building and prints the install command.
+To roll back on a checkout using the previous pin, rerun the `go install` command
+with that checkout's exact `GORELEASER_VERSION`, then verify `GitVersion` again.
+
+A snapshot version such as `0.3.1-snapshot.gabcdef0` appears in the binary and the file
+names. The Debian package's `Version` is `0.3.1~snapshot.gabcdef0`. The RPM version is
+`0.3.1~snapshot.gabcdef0` with release `1`. Both sort before the corresponding stable
+package. CI's *Packaging* job checks the internal order, the names and checksums for
+both architectures, and runs `lintian` on the Debian packages. Lintian errors fail the
+job. Warnings and informational tags are printed. [CI checks](testing.md#what-runs-in-ci)
+
+When `lintian` is available, check the snapshot deb before installing it:
 
 ```bash
 make snapshot
@@ -179,6 +191,19 @@ Install a locally built package to try it:
 ```bash
 sudo apt install ./dist/apptrol_*_amd64.deb
 ```
+
+### Moving the GoReleaser pin
+
+1. Review the upstream release notes, published advisories and provenance under STD-32.
+   Record the decision in [ADR 0013](adr/0013-release-packaging.md#notes).
+2. Update `GORELEASER_VERSION` in the [Makefile](../Makefile), the GoReleaser `version:`
+   in the [Packaging job](../.github/workflows/ci.yml) and the
+   [Release workflow](../.github/workflows/release.yml), and the version and install
+   command above. `make check` runs `TestQA01_GoReleaserPinsMatch` and fails if the
+   Makefile and workflow pins differ.
+3. Install and verify the proposed pin, run `make release-check` and `make snapshot`,
+   and confirm the pull request's Packaging job passes with both architectures. Run
+   `make test-install` to try the packages from that same commit (QA-17).
 
 ## Repository settings
 

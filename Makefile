@@ -18,6 +18,9 @@ COVERAGE_MIN ?= 75
 # go-licenses lists the libraries compiled into the binary with their licenses (#33).
 GO_LICENSES := github.com/google/go-licenses/v2@v2.0.1
 
+# The workflow pins mirror this version (QA-01, ADR 0013).
+override GORELEASER_VERSION := v2.20.6
+
 .PHONY: all check check-portable appstream build test test-audio test-desktop test-launcher cover vet fmt lint vulncheck third-party-licenses snapshot release-check clean help
 
 all: check build ## Run all checks, then build
@@ -128,10 +131,29 @@ third-party-licenses: ## Write THIRD_PARTY_LICENSES: every bundled library's lic
 		cat packaging/licenses/go.LICENSE; } >> THIRD_PARTY_LICENSES
 	@echo "THIRD_PARTY_LICENSES: $$(grep -c '^License:' THIRD_PARTY_LICENSES) components"
 
-snapshot: ## Trial release build into dist/, publishes nothing (needs the goreleaser version CI pins, docs/releasing.md)
+# Go module installs report the tag with "v", official binaries report the bare version.
+.PHONY: check-goreleaser-version
+check-goreleaser-version:
+	@found='goreleaser not found on PATH'; \
+	if command -v goreleaser >/dev/null 2>&1; then \
+		if output=$$(goreleaser --version 2>/dev/null); then \
+			found=$$(printf '%s\n' "$$output" | awk '$$1 == "GitVersion:" && NF == 2 { print $$2 }'); \
+			found=$${found:-no GitVersion reported}; \
+		else \
+			found='goreleaser --version failed'; \
+		fi; \
+	fi; \
+	if [ "$${found#v}" != "$(patsubst v%,%,$(GORELEASER_VERSION))" ]; then \
+		printf 'GoReleaser required: %s. Found: %s\n' '$(GORELEASER_VERSION)' "$$found" >&2; \
+		echo 'Install: go install github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)' >&2; \
+		echo 'Select that binary on PATH. See docs/releasing.md#trying-it-locally-first.' >&2; \
+		exit 1; \
+	fi
+
+snapshot: check-goreleaser-version ## Trial release build into dist/, publishes nothing (needs the goreleaser version CI pins, docs/releasing.md)
 	goreleaser release --snapshot --clean
 
-release-check: ## Validate .goreleaser.yaml (needs the goreleaser version CI pins, docs/releasing.md)
+release-check: check-goreleaser-version ## Validate .goreleaser.yaml (needs the goreleaser version CI pins, docs/releasing.md)
 	goreleaser check
 
 clean: ## Remove build and coverage output

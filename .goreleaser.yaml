@@ -105,7 +105,10 @@ nfpms:
         recommends: [pipewire-pulseaudio]
 
 snapshot:
-  version_template: "{{ incpatch .Version }}~snapshot.{{ .ShortCommit }}"
+  # nFPM converts the SemVer prerelease to "~snapshot" inside both packages
+  # so they sort before the stable release. The "g" keeps an all-digit hash
+  # with a leading zero valid in SemVer (NFR-05, ADR 0013).
+  version_template: "{{ incpatch .Version }}-snapshot.g{{ .ShortCommit }}"
 
 release:
   github:
