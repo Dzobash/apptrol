@@ -1,7 +1,10 @@
 # 0051. The controller's LED language: shapes, ticks from the service, and who wins
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-13
+
+Decided by the owner on 2026-12-13 after an independent multi-model council: D1 A,
+D2 A, D3 A, D4 A, D5 A, D6 A, D7 A, D8 B (30 s), D9 A.
 
 Covers [#100](https://github.com/Dzobash/apptrol/issues/100),
 [#101](https://github.com/Dzobash/apptrol/issues/101),
@@ -13,21 +16,23 @@ ADR 0033 (R and ▶ ignore short pauses) and ADR 0045 (a player list on outputs)
 room for Phase 2's blinking M (pick-up) and the pinned layout on Cycle
 ([#216](https://github.com/Dzobash/apptrol/issues/216)).
 
-Every point marked **Owner decision needed** has options and one recommendation. Points
-marked **Fixed rule** are not choices: they protect something earlier ADRs promise and
-hold whatever the owner picks. At a glance:
+Every point marked **Owner decision** names the chosen option ("Decided: A") and keeps
+the rejected options with their costs as the record of alternatives. Points marked
+**Fixed rule** are not choices: they protect something earlier ADRs promise and hold
+whatever the owner picked. At a glance:
 
-| # | Question | Recommendation | Section |
+| # | Question | Decided | Section |
 |---|---|---|---|
-| D1 | How do ticks reach the LEDs? *(architectural)* | the mixer says the pattern, the service animates | 1 |
-| D2 | Does a running problem stop the menu from opening? | no: the menu opens over it; a *new* problem closes the menu | 3 |
-| D3 | Which problems get a pattern? | two: no valid configuration, no audio server; third shape reserved | 4 |
-| D4 | Does a problem pattern cover mute and solo LEDs? | yes, on app and output columns; microphone columns never | 4 |
-| D5 | Marker Set without configuration? | `show_player` by default | 6 |
-| D6 | Cycle as a modifier: does the order matter? | Cycle first, always | 7 |
-| D7 | Do sliders and knobs work in the menu? | yes, and the menu stays open | 7 |
-| D8 | When does an idle menu close? | after 30 s | 7 |
-| D9 | Lock screen and other screen states? | everything shows the same, the menu opens too | 8 |
+| D1 | How do ticks reach the LEDs? *(architectural)* | A: the mixer says the pattern, the service animates | 1 |
+| D2 | Does a running problem stop the menu from opening? | A: no, the menu opens over it; a *new highest* problem closes the menu | 3 |
+| D3 | Which problems get a pattern? | A: two, no valid configuration and no audio server; third shape reserved | 4 |
+| D4 | Does a problem pattern cover mute and solo LEDs? | A: yes, on app and output columns; microphone columns never | 4 |
+| D5 | Marker Set without configuration? | A: `show_player` by default | 6 |
+| D6 | Cycle as a modifier: does the order matter? | A: Cycle first, always | 7 |
+| D7 | Do sliders and knobs work in the menu? | A: yes, and the menu stays open | 7 |
+| D8 | When does an idle menu close? | B: after 30 s | 7 |
+| D9 | Lock screen and other screen states? | A: everything shows the same, the menu opens too | 8 |
+| Fixed | When is M on a microphone column dark? | only while Apptrol has confirmed the mute (INPUT-09's owner exception aside); a muted microphone shows M lit for under a second at start and after a reconnect | 3.1 |
 
 ## Context
 
@@ -124,8 +129,8 @@ service ──Elapsed{pause, <VLC>,    42}──► mixer   still waiting for 42
 
 `HoldPauseLED` / `PlayerPauseSettled` become the `pause` reason of it.
 
-For animation, **Owner decision needed (D1, architectural):** how do ticks reach the
-LEDs?
+For animation, **Owner decision (D1, architectural):** how do ticks reach the
+LEDs? **Decided: A.**
 
 ```text
 A. the mixer says WHAT, the service animates
@@ -139,21 +144,33 @@ C. one timer per flip
    mixer ──After{S5 off in 500 ms}──► service ──Elapsed──► mixer ──After{S5 on…}──► …
 ```
 
-| | A. Mixer says the pattern, the service animates (recommended) | B. Ticks into the mixer | C. One timer per flip |
+| | A. Mixer says the pattern, the service animates (decided) | B. Ticks into the mixer (rejected) | C. One timer per flip (rejected) |
 |---|---|---|---|
 | How | `SetLED` carries a pattern (`Steady`, `Blink`, …); short answers are their own action. A small LED driver (new pure package, e.g. `internal/leds`: frame = f(patterns, tick)) runs in the service loop and sends only LEDs that change. | The mixer asks for ticks while anything moves; the service sends `Tick{n}` events every 100 ms; `ledStates` computes each frame. | Generalise the wait above: a delayed event for every on/off change. |
 | Mixer | Stays clockless, as for the Record flash today. Tests check "S5 is `Blink`", not frames. | Stays clockless too (ADR 0015 allows events from the service), but keeps more state: which tick each pattern started on. Every blinking test feeds ticks. | Clockless, but books a `Seq` per LED flip. |
 | Cost | `SetLED` changes shape; the driver needs fake-clock tests; the Record flash moves into the driver. | 10 events per second through the event loop, batching, `Coalesce` and the fuzz test while anything blinks; more mixer state. | Many timers. Each flip must still land on the shared 100 ms grid (the fixed rule in section 2, LED-10); chained relative waits drift, so the service must hand the mixer a shared phase reference (exact fields settled in PR 1) and the mixer computes every next flip from it: most bookkeeping. |
 | Exit cost | Low: the pattern list and frame function live in one package; moving them into the mixer later (B) is a contained change. | Medium: blinking logic spreads into the mixer and its tests. | High: timer bookkeeping everywhere. |
 
-**Recommendation: A.** It keeps the line ADR 0015 already draws for the Record flash:
-the mixer decides *what* each LED shows, the service decides *when* it is on.
+**Decided: A.** It keeps the line ADR 0015 already draws for the Record flash: the
+mixer decides *what* each LED shows, the service decides *when* it is on. Below, "the
+LED driver" means the new package, `internal/leds`.
 
-In every option, on a controller connect, after sleep and after the audio server
-reconnects (LED-07, LED-09), every LED is sent as it is in the current frame; on stop
-and when another user comes to the front (LED-08, SVC-09) everything turns off and the
-ticking stops. Below, "the LED driver" means whatever animates: the new package under
-A, the mixer's frame code under B and C.
+**One place decides each LED (fixed rule).** The mixer resolves the order of section 3
+and enforces LED-04's microphone rule (section 3.1); it sends **one pattern per LED**.
+The LED driver decides nothing about meaning. It only:
+
+- animates the patterns it gets on the shared 100 ms grid (section 2);
+- draws a short answer (section 2) over the pattern of its one LED, for the answer's
+  length. The mixer never asks for an answer on a microphone column's M, and the only
+  layer above an answer is the menu: when the menu opens, the mixer ends a running
+  answer;
+- holds each short answer's start tick, so the answer runs from its own beginning;
+- sends only LEDs that change, and clears that record of what it sent on a controller
+  connect, after sleep and after the audio server reconnects (LED-07, LED-09), so every
+  LED is sent again as it is in the current frame.
+
+On stop and when another user comes to the front (LED-08, SVC-09) everything turns off
+and the ticking stops.
 
 ### 2. The shapes
 
@@ -188,6 +205,9 @@ S+M+R lit in the moving column  →  no valid configuration
   M+R lit, S stays dark         →  no connection to the audio server
 ```
 
+The two running lights differ only in the S row, so the docs PR that describes the LEDs
+(there is no LED page yet) shows a picture of **both**, side by side.
+
 How they stay apart:
 
 - **Blink vs. double pulse**: same length of cycle, different rhythm (one long glow vs.
@@ -218,8 +238,9 @@ the player stops at 0.8 s (R2's own state: off):
 - The answer only covers the LED; it never stores what was below it. The LED's own
   state keeps following events underneath, and when the answer ends the LED shows its
   **newest** state. A player that stopped during the answer leaves R dark.
-- An answer lasts its 1.2 s (or 300 ms) from its start, also while something higher
-  (section 3) covers it. If it ends while covered, it is gone; it is not shown later.
+- An answer lasts its 1.2 s (or 300 ms) from its start and is never shown later. Only
+  the menu is above it (section 3); a menu that opens while an answer runs ends it
+  (section 1).
 
 ### 3. Who wins when patterns meet
 
@@ -227,39 +248,8 @@ the player stops at 0.8 s (R2's own state: off):
 slider controls an input, S, M and R always show LED-04, whatever else runs: a problem
 pattern, the menu, any page. Two details:
 
-- **When Apptrol cannot tell**, M shows the microphone as **live (lit)**. A wrong
-  "live" makes you careful; a wrong "muted" could make you speak into a live
-  microphone. For the column's own mute, M may be dark only while the mute is
-  **confirmed**. One exception stays as INPUT-09 has it: on a column whose device an
-  earlier control owns, M is dark and its press does nothing, so that dark M says
-  "another column controls this microphone", **not** "muted"; the owner's M shows the
-  truth. Today the
-  mixer darkens M as soon as it *wants* the mute, so the Pulse adapter gets one new
-  answer per microphone: **confirmed muted**, or **not confirmed**. A confirmation
-  belongs to one device identity (name and generation, as INPUT-09's ownership
-  answers) and comes from an accepted mute write or a read that shows it muted.
-
-  A confirmation must not outlive the facts. Today `setSourceMute` does not update
-  the mute `sourceEvent` last read, so after an accepted write an outside unmute that
-  arrives before Pulse's next read can look like "no change" and send no
-  `DeviceMuteChanged`. The adapter therefore compares every read with the
-  confirmation, not with its last read, and withdraws it on **any** read that shows
-  the microphone live, also a read the new-input guard holds back from saved-mute
-  handling or treats as an echo (INPUT-09, ADR 0038). The mute is not confirmed, and
-  M lit, in these cases:
-
-  ```text
-  Apptrol starts                  until confirmed; a ControllerConnected that comes
-                                  before any audio event already shows M lit
-  AudioSnapshot, new identity     a snapshot or a new generation carries no mute:
-                                  until a write after it is accepted
-  the mixer wants it live         at once, before the unmute write is answered
-  a read shows it live            at once, whatever the guard does with that read
-  a mute write fails (connected)  until a later write is accepted or a read shows it muted
-  AudioLost (section 4)           until the next AudioSnapshot and an accepted write
-  ```
-
-  When in doubt, M is lit. The exact answer and fields are settled in PR 4.
+- **When Apptrol cannot tell**, M shows the microphone as **live (lit)**: M is dark
+  only while the mute is confirmed (section 3.1).
 
 - **Releases always arrive.** A button's release always reaches its normal job, also
   while the menu is open or a pattern runs; it never closes the menu and is never
@@ -268,7 +258,8 @@ pattern, the menu, any page. Two details:
 
 This holds for every option of D2, D4 and D7.
 
-**The order on all other LEDs** (as the earlier version proposed, unchanged):
+**The order on all other LEDs**, resolved by the mixer, which sends one pattern per LED
+(section 1):
 
 ```text
 1 service menu         whole controller, except microphone columns
@@ -284,54 +275,105 @@ Problem patterns use only column LEDs; the transport LEDs (▶, ●, Cycle) keep
 meaning, so ▶'s answer always shows.
 
 The order only says what an LED shows. Whether a problem stops the menu is a separate
-question. **Owner decision needed (D2):** does a running problem stop the service menu
-from opening?
+question. **Owner decision (D2):** does a running problem stop the service menu from
+opening? **Decided: A.**
 
 ```text
-                                    A (recommended)          B
+                                    A (decided)              B (rejected)
 problem running, hold Cycle + Set   menu opens over it       nothing opens (debug record)
 new problem while the menu is open  menu closes, problem     menu closes, problem
                                     shows                    shows
 ```
 
-- **A. The menu opens over a problem.** The menu is most useful when something is
-  wrong, and a later "Health" page will say what. When the menu closes, the problem
-  pattern shows again.
-- **B. Problems keep the menu shut.** The menu cannot open while a problem pattern
-  runs. Cost: no menu exactly when something is wrong.
+- **A. The menu opens over a problem (decided).** The menu is most useful when
+  something is wrong, and a later "Health" page will say what. When the menu closes,
+  the problem pattern shows again.
+- **B (rejected). Problems keep the menu shut.** The menu cannot open while a problem
+  pattern runs. Cost: no menu exactly when something is wrong.
 
 D2 is only about the menu. Short answers follow the order above in both options:
 Marker Set's answer shows on R over a running problem pattern, for its 1.2 s.
 
 In both, **a problem that starts while the menu is open closes the menu** (close
 reason `problem`), so a new fault is never hidden behind a menu, even one left open.
-"Starts" means the pattern begins: the audio-server pattern starts only after 2 s and
-at most once per outage (section 4), so a PipeWire restart does not throw you out of
-the menu, and a menu reopened over a running pattern stays open.
+"Starts" means a pattern begins **and becomes the highest problem**:
 
-**Recommendation: A.** Exit cost: low; switching to B later is one condition in the
-menu's entry check.
+- The audio-server pattern starts only after 2 s and at most once per outage
+  (section 4), so a PipeWire restart does not throw you out of the menu, and a menu
+  reopened over a running pattern stays open.
+- An `audio_server_lost` pattern that begins while `config_invalid` already runs is
+  not the highest problem (no valid configuration wins, above), so it does not close a
+  menu opened over `config_invalid`. Only a new highest problem closes the menu.
+
+**Decided: A.** Exit cost: low; switching to B later is one condition in the menu's
+entry check.
+
+### 3.1 The microphone mute: M is dark only when Apptrol has confirmed it (fixed rule, LED-04)
+
+**The guarantee.** On a microphone column, M is dark for the column's own mute **only
+while Apptrol has confirmed the mute** for the current device: an accepted mute write,
+or a read that shows it muted. Otherwise M is lit. A wrong "live" makes you careful; a
+wrong "muted" could make you speak into a live microphone. Apptrol can only promise what
+it can confirm, so the guarantee is worded that way.
+
+**The one exception, INPUT-09.** On a column whose device an earlier control owns, M is
+dark and its press does nothing. That dark M says "another column controls this
+microphone", **not** "muted"; the owner's M shows the truth.
+
+**What you see (accepted by the owner, 2026-12-13).** A muted microphone shows M **lit
+for under a second** at start and after a reconnect to the audio server, until Apptrol
+has confirmed the mute; then M turns dark.
+
+**What Apptrol cannot see at once.** When something outside Apptrol unmutes the
+microphone (another app, the desktop's sound settings), M stays dark for the short
+interval until the audio server reports the change; as soon as Apptrol reads it, the
+confirmation is withdrawn and M turns lit.
+
+**How (details for PR 4).** Today the mixer darkens M as soon as it *wants* the mute, so
+the Pulse adapter gets one new answer per microphone: **confirmed muted**, or **not
+confirmed**. A confirmation belongs to one device identity (name and generation, as
+INPUT-09's ownership answers).
+
+A confirmation must not outlive the facts. Today `setSourceMute` does not update the
+mute `sourceEvent` last read, so after an accepted write an outside unmute that arrives
+before Pulse's next read can look like "no change" and send no `DeviceMuteChanged`. The
+adapter therefore compares every read with the confirmation, not with its last read,
+and withdraws it on **any** read that shows the microphone live, also a read the
+new-input guard holds back from saved-mute handling or treats as an echo (INPUT-09,
+ADR 0038). The mute is not confirmed, and M lit, in these cases:
+
+```text
+Apptrol starts                  until confirmed; a ControllerConnected that comes
+                                before any audio event already shows M lit
+AudioSnapshot, new identity     a snapshot or a new generation carries no mute:
+                                until a write after it is accepted
+the mixer wants it live         at once, before the unmute write is answered
+a read shows it live            at once, whatever the guard does with that read
+a mute write fails (connected)  until a later write is accepted or a read shows it muted
+AudioLost (section 4)           until the next AudioSnapshot and an accepted write
+```
+
+When in doubt, M is lit. The exact answer and fields are settled in PR 4.
 
 ### 4. Problem patterns (#100)
 
-**Owner decision needed (D3):** which problems get a pattern?
+**Owner decision (D3):** which problems get a pattern? **Decided: A**, together with its
+guiding rule: **a pattern across the controller only when it cannot set volumes and
+mutes** (its main job). Everything else goes to logs, the Status line and Phase 1.7's
+desktop notifications (ADR 0021).
 
-A guiding rule, proposed: **a pattern across the controller only for problems where the
-controller cannot do its main job** (set volumes and mutes). Everything else goes to
-logs, the Status line and Phase 1.7's desktop notifications (ADR 0021).
-
-- **A. Two problems, and the third shape reserved (recommended).** Running light S+M+R:
+- **A. Two problems, and the third shape reserved (decided).** Running light S+M+R:
   *no valid configuration is loaded* (at start: invalid, unreadable or missing, CFG-07;
   ADR 0025's `NewWithoutConfig`). Running light M+R: *no connection to the audio
   server*. Alternating columns stays unused. Phase 1.8's "OBS offline"
   ([#212](https://github.com/Dzobash/apptrol/issues/212)) then decides in its own ADR
   whether it takes the reserved shape or a pattern on ● only; under the rule above, ●
   only fits better, because volumes keep working while OBS is away.
-- **B. Add a third now: "screen state unknown"** (no system bus; launchers blocked,
+- **B (rejected). Add a third now: "screen state unknown"** (no system bus; launchers blocked,
   ADR 0024). Cost: everything except launchers works, so a pattern across the
   controller would hide working LEDs for a minor problem; on a setup without logind it
   would run all day.
-- **C. Add a third now: "media players unavailable"** (session bus lost). Cost: R and ▶
+- **C (rejected). Add a third now: "media players unavailable"** (session bus lost). Cost: R and ▶
   stop working, volumes do not; same objection as B.
 
 Exit cost of A: adding a problem later is cheap (its shape is reserved); taking one away
@@ -349,7 +391,7 @@ Details under A:
   for the desktop notification and the logs.
 - **Not visible with inputs on all eight sliders.** The running light skips microphone
   columns, so it has no column left, and the microphone columns show LED-04 with M lit
-  (not confirmed, section 3; a column whose device an earlier control owns keeps its
+  (not confirmed, section 3.1; a column whose device an earlier control owns keeps its
   dark M): if every microphone was live, the controller looks exactly as
   before the loss. LED-04 wins; the desktop notification and the logs report the loss.
   (No valid configuration means no microphone columns, so that pattern always shows.)
@@ -380,21 +422,22 @@ pattern running ── AudioSnapshot ──────────────�
 - The mixer treats audio as unknown from its start (section 3, section 5), without
   waiting for the first `AudioLost`.
 
-**Owner decision needed (D4):** while a problem pattern runs, what happens to the
-mute and solo LEDs of app and output columns? (Microphone columns keep LED-04 in every
-option, section 3.)
+**Owner decision (D4):** while a problem pattern runs, what happens to the mute and
+solo LEDs of app and output columns? (Microphone columns keep LED-04 in every option,
+section 3.) **Decided: A.**
 
-- **A. The pattern replaces those column LEDs (recommended).** Without a configuration
+- **A. The pattern replaces those column LEDs (decided).** Without a configuration
   they are all dark anyway (LED-05). Without the audio server no mute or solo can be
   applied, so the LEDs would show wishes, not facts. The shape stays whole and
   recognisable. Cost: you cannot see app mutes until the server is back; they are kept
   and come back with the re-send.
-- **B. Only LEDs that are off take part.** App mutes stay visible. Cost: a running
+- **B (rejected). Only LEDs that are off take part.** App mutes stay visible. Cost: a running
   light with holes where M is lit; the shape breaks up and is hard to read.
-- **C. Take turns**: the pattern runs for 3 s, then the normal LEDs for 5 s, and so on.
+- **C (rejected). Take turns**: the pattern runs for 3 s, then the normal LEDs for 5 s, and so on.
   Cost: a third timing to learn, and neither view is ever steady.
 
-Exit cost: low for all three; it is one rule in the LED driver.
+Exit cost: low for all three; it is one rule in the mixer's order (section 3), which
+picks the one pattern each LED gets.
 
 ### 5. Solo on an app that is not playing (#101)
 
@@ -499,13 +542,13 @@ So R answers only on a column whose R follows this player. The answer still ligh
 for a paused player, where MEDIA-09 says off; LED-11 (section 11) makes the short
 answer an explicit exception for its 1.2 s.
 
-**Owner decision needed (D5):** what does Marker Set do when the configuration says
-nothing about it?
+**Owner decision (D5):** what does Marker Set do when the configuration says nothing
+about it? **Decided: A.**
 
-- **A. `show_player` is the default (recommended).** A configured launcher on
+- **A. `show_player` is the default (decided).** A configured launcher on
   `marker_set` keeps working exactly as today; `mode = "off"` turns it off. Cost:
   Marker Set gains a job for everyone after the upgrade (harmless: it only blinks).
-- **B. Opt-in only.** `marker_set = { mode = "show_player" }` must be written.
+- **B (rejected). Opt-in only.** `marker_set = { mode = "show_player" }` must be written.
   Cost: few people will find it; the example configuration has to advertise it.
 
 Exit cost: a default is shipped behaviour. Changing it later (A to B, or B to A) changes
@@ -533,8 +576,9 @@ Cycle held, then Set held, 3 s   → menu opens on page 1        (Cycle LED blin
 in the menu: ◀ Track / Track ▶   → previous / next page; ◀ on the first or ▶ on the
                                    last page does nothing
 in the menu: Cycle held + Set    → leave
-30 s without a press (D8)        → leave
-a new problem pattern (D2)       → leave
+30 s idle (D8)                   → leave; every button press and every slider or
+                                   knob move in the menu restarts the 30 s
+a new highest problem (D2)       → leave
 ```
 
 **Holding buttons (fixed rule).** The mixer keeps track of which buttons are down. For
@@ -555,25 +599,26 @@ that the controller adapter must report the release of **every** transport butto
 The pin toggle itself comes in Phase 2; this ADR only fixes when it may fire, so the
 menu PR builds the tracking it needs.
 
-**Cycle as a modifier. Owner decision needed (D6):**
+**Cycle as a modifier. Owner decision (D6): Decided: A.**
 
-- **A. Cycle first, always (recommended).** While Cycle is held, Set's own job (launcher
+- **A. Cycle first, always (decided).** While Cycle is held, Set's own job (launcher
   or `show_player`) does not run; holding both for 3 s opens the menu. Set pressed first
-  does its job at once, as today, and Cycle pressed afterwards opens nothing. One rule
-  to learn.
-- **B. Any order, unless Set is a launcher.** With `show_player` or `off` on Set, Set
+  does its job at once, as today, and Cycle pressed afterwards opens nothing; that Cycle
+  press writes one debug record (the menu was not opened because Set came first). One
+  rule to learn.
+- **B (rejected). Any order, unless Set is a launcher.** With `show_player` or `off` on Set, Set
   then Cycle also opens the menu (the triple answer just shows first). Cost: two rules,
   depending on the configuration.
-- **C. Any order, always; Set acts on release.** Set waits to see whether Cycle
+- **C (rejected). Any order, always; Set acts on release.** Set waits to see whether Cycle
   follows. Cost: a launcher on Set starts on release instead of press, slower and a
   change to ADR 0019's behaviour; the screen state must be remembered from press to
   release (section 8).
 
 | | Which press starts the 3 s wait | Chord let go before 3 s |
 |---|---|---|
-| A | Set going down while Cycle is held | nothing; Set's job stays skipped, no tap |
-| B | as A; also Cycle going down while Set is held, if Set is not a launcher | nothing more; a Set-first answer has already shown |
-| C | the second of the two going down, in either order | nothing; Set's job does not run, no tap |
+| A (decided) | Set going down while Cycle is held | nothing; Set's job stays skipped, no tap |
+| B (rejected) | as A; also Cycle going down while Set is held, if Set is not a launcher | nothing more; a Set-first answer has already shown |
+| C (rejected) | the second of the two going down, in either order | nothing; Set's job does not run, no tap |
 
 Exit cost: A to B later only loosens a rule; going from B or C back to A breaks habits.
 
@@ -585,7 +630,8 @@ cancel the tap (Cycle + S / M / R was dropped in #216).
 - Track ◀ ▶ change the page; ◀ on the first page and ▶ on the last page do nothing
   (debug record), so the page markers always show where you are. With page 1 as the
   only page, Track stays on it.
-- Cycle by itself does nothing in the menu; Set pressed while Cycle is held leaves.
+- Cycle by itself does nothing in the menu, and a Cycle press or release inside the menu
+  never counts as a Cycle tap (BTN-02); Set pressed while Cycle is held leaves.
 - **Every other press** (S, M, R, Set alone, the media keys, Record, Marker ◀ ▶)
   **closes the menu and then does its normal job**, so a microphone mute is never one
   step away.
@@ -611,35 +657,39 @@ documentation page.
 Inside the menu, the meanings of section 2 are suspended; the blinking Cycle LED says
 so. That is why page 1 may reuse **Blink** for "launcher".
 
-**Owner decision needed (D7):** do sliders and knobs keep working inside the menu?
-(Buttons follow the fixed rule above in every option.)
+**Owner decision (D7):** do sliders and knobs keep working inside the menu? (Buttons
+follow the fixed rule above in every option.) **Decided: A.**
 
-- **A. Yes, and the menu stays open (recommended).** The menu only shows; a slider
+- **A. Yes, and the menu stays open (decided).** The menu only shows; a slider
   bumped while reading a page still changes the volume, as expected from a volume
   controller. Cost: a volume change is not visible on the LEDs while the menu is open.
-- **B. Yes, and moving one closes the menu.** Cost: a small bump ends the menu while
-  you read it.
-- **C. No, they are ignored in the menu.** Cost: the volume jumps at the next touch
+- **B (rejected). Yes, and moving one closes the menu.** Cost: a small bump ends the
+  menu while you read it.
+- **C (rejected). No, they are ignored in the menu.** Cost: the volume jumps at the next touch
   after leaving (the controller has priority, ADR 0005), and you cannot turn music down
   quickly.
 
 Exit cost: low; one condition in the mixer.
 
-**Owner decision needed (D8):** how long until an idle menu closes?
+**Owner decision (D8):** how long until an idle menu closes? **Decided: B, 30 s.**
 
-- **A. 15 s.** Cost: too short to read 8 columns and compare with the configuration.
-- **B. 30 s (recommended).** Long enough to read a page; short enough that a forgotten
+- **A (rejected). 15 s.** Cost: too short to read 8 columns and compare with the
+  configuration.
+- **B. 30 s (decided).** Long enough to read a page; short enough that a forgotten
   menu does not leave the LEDs wrong for long.
-- **C. No idle close.** Cost: a forgotten menu keeps the normal LEDs hidden until
+- **C (rejected). No idle close.** Cost: a forgotten menu keeps the normal LEDs hidden until
   someone presses Cycle + Set (a new problem still closes it, D2).
+
+**What counts as activity.** Every button press in the menu restarts the 30 s, also
+Track ◀ on the first page and ▶ on the last, which otherwise do nothing; so does every
+slider or knob move (D7 A). A press that closes the menu ends the timer with it.
 
 Exit cost: 15 s and 30 s are a code constant; adding or removing the idle close is a
 visible change.
 
-The menu also closes when the controller disconnects, when Apptrol stops, when the
-controller is released to another user (SVC-09), and under D9 B or C when the screen
-locks. A configuration reload while it is
-open redraws the current page.
+The menu also closes when the controller disconnects, when Apptrol stops and when the
+controller is released to another user (SVC-09). It stays open when the screen locks
+(D9 A). A configuration reload while it is open redraws the current page.
 
 ### 8. Screen states
 
@@ -647,22 +697,10 @@ open redraws the current page.
 
 - **Set's own job keeps today's screen gates.** A launcher on Set starts while
   unlocked; with `when_locked = true` also while locked or `inactive` (LAUNCH-14); while
-  the screen state is `unknown`, no launcher starts (LAUNCH-13). Under D6 A and B the
-  gates and LAUNCH-15's warning work on press, as today.
-- **Under D6 C, Set's job runs on release, so the press is remembered.** The screen
-  state is captured when Set goes down; a launcher starts only if the gates allow it
-  both at the press and at the release (fail closed). LAUNCH-15's one warning per press
-  is written when the outcome is known, if the screen was locked or `inactive` at the
-  press or at the release: on release (started or not), when Cycle turns the press into
-  a chord, or when the press is forgotten (disconnect, release to another user, stop)
-  with no release. The last two say nothing started.
-
-  ```text
-  Set down while locked, up after unlock      → nothing starts (unless when_locked);
-                                                 one warning: … locked; nothing started
-  Set down while locked, then Cycle           → one warning at Cycle: nothing started
-  Set down while unlocked, up while locked    → as LAUNCH-13 and LAUNCH-15 on release
-  ```
+  the screen state is `unknown`, no launcher starts (LAUNCH-13). Under D6 A the gates
+  and LAUNCH-15's warning work on press, as today. (Rejected D6 C would have run Set's
+  job on release and had to remember the screen state from press to release, starting a
+  launcher only if both allowed it.)
 - **A Set press swallowed by Cycle still warns.** While locked or `inactive`, every
   press is one warning (LAUNCH-15). Today a launcher's warning is written where it is
   started, and the general warning skips launchers; a swallowed press reaches neither.
@@ -675,18 +713,21 @@ open redraws the current page.
   keys would control, but ▶, ■, ◀◀, ▶▶ and R still send nothing while `inactive`.
   Marker Set sends nothing, so it is not a media button.
 
-**Owner decision needed (D9):** do the patterns, the answer and the menu depend on the
-screen state (ADR 0024, ADR 0030)?
+**Owner decision (D9):** do the patterns, the answer and the menu depend on the screen
+state (ADR 0024, ADR 0030)? **Decided: A.**
 
-- **A. Same in every state (recommended).** Locked, `inactive` or `unknown`: every
+- **A. Same in every state (decided).** Locked, `inactive` or `unknown`: every
   pattern shows, Marker Set answers, the menu opens. All of them only show and start
   nothing, which is the line ADR 0024 draws (launchers are blocked because they start
   something unseen). Presses are still warned about while locked or `inactive`
-  (LAUNCH-15), so a menu opened at the lock screen appears in the log.
-- **B. The menu does not open while locked or `inactive`**; patterns show everywhere.
-  Cost: one more exception to remember; the menu reveals little (which columns have
-  launchers).
-- **C. No endless patterns while locked or `inactive`, and no menu.** The blinking S
+  (LAUNCH-15), so a menu opened at the lock screen appears in the log. **Accepted
+  costs:** the menu at the lock screen shows which columns have launchers (page 1), and
+  a problem pattern can run all night at a locked desk. Both are accepted; switching to
+  B or C later is one check.
+- **B (rejected). The menu does not open while locked or `inactive`**; patterns show
+  everywhere. Cost: one more exception to remember; the menu reveals little (which
+  columns have launchers).
+- **C (rejected). No endless patterns while locked or `inactive`, and no menu.** The blinking S
   shows steady and a problem pattern is not drawn (the LEDs show as without it); both
   come back, on the shared phase, when the screen is unlocked again. Short answers
   still show, because they answer a press: the Record flash of a `when_locked`
@@ -694,10 +735,8 @@ screen state (ADR 0024, ADR 0030)?
   solo or a lost audio server is not visible when you come back to the desk until you
   unlock.
 
-Under B and C, a menu that is open when the screen locks or turns `inactive` closes
-(close reason `screen_locked`); `unknown` changes nothing. Under A it stays open.
-
-Exit cost: low; going from A to B or C later is one check.
+Under A, a menu that is open when the screen locks stays open. (B and C would have
+closed it, with close reason `screen_locked`.)
 
 With another user's session in front, Apptrol holds no controller (SVC-08), so none of
 this applies.
@@ -717,12 +756,13 @@ cannot send is logged as today (`could not set an LED`, debug, `controller`).
 | debug | `no media player for the media keys; nothing shown` | `apptrol.player.selection` |
 | info | `problem pattern started` | `apptrol.problem` (`config_invalid`, `audio_server_lost`), `apptrol.led_pattern` (`running_light_smr`, `running_light_mr`) |
 | info | `problem pattern ended` | `apptrol.problem` |
-| debug | `problem pattern not visible` | `apptrol.problem`; covered by a higher pattern (`apptrol.led_pattern` of the winner, D2) or no column to show it on (inputs on all eight sliders); wording settled in PR 4 |
+| debug | `problem pattern not visible` | `apptrol.problem`; written by the mixer, which resolves the order (section 1): covered by a higher pattern (`apptrol.led_pattern` of the winner, D2) or no column to show it on (inputs on all eight sliders); wording settled in PR 4 |
 | debug | `marker set pressed while cycle is held; its own job skipped` | `apptrol.button="marker set"` |
-| info | `service menu opened` | `apptrol.menu.page` (`configuration`), `apptrol.button`: the press that started the hold (`marker set` under D6 A; under B or C `cycle` when Cycle went down second) |
+| debug | Cycle went down while Marker Set was held, so no menu (D6 A); wording settled in PR 5 | `apptrol.button=cycle` |
+| info | `service menu opened` | `apptrol.menu.page` (`configuration`), `apptrol.button="marker set"` (the press that started the hold, D6 A) |
 | info | `service menu page changed` | `apptrol.menu.page`, `apptrol.button` (`track◀`, `track▶`) |
 | debug | `service menu has no page further` | `apptrol.menu.page`, `apptrol.button` |
-| info | `service menu closed` | `apptrol.menu.close_reason` (`buttons`, `idle`, `button_pressed`, `problem`, `controller_disconnected`, `controller_released`, `stopping`; `screen_locked` only under D9 B or C); with `buttons` `apptrol.button="marker set"`; with `button_pressed` the button that closed it; with `problem` `apptrol.problem` |
+| info | `service menu closed` | `apptrol.menu.close_reason` (`buttons`, `idle`, `button_pressed`, `problem`, `controller_disconnected`, `controller_released`, `stopping`; no `screen_locked`, D9 A); with `buttons` `apptrol.button="marker set"`; with `button_pressed` the button that closed it; with `problem` `apptrol.problem` |
 
 New attributes: `apptrol.solo.app_state`, `apptrol.problem`, `apptrol.led_pattern`,
 `apptrol.menu.page`, `apptrol.menu.close_reason`. Not `apptrol.led.pattern`: the
@@ -753,29 +793,30 @@ INFO service menu closed apptrol.component=mixer apptrol.menu.close_reason=idle
   as ADR 0033's `playerPauseDelay`. A setting can come later if someone needs it.
 - Nothing else changes; existing files stay valid.
 
-### 11. Proposed requirements
+### 11. Requirements (accepted wording)
 
-IDs are proposals; the PR that builds each part writes them into
-`docs/requirements.md`. The rows are worded for the **recommendations** (the
-recommended option of each of D1 … D9, such as Marker Set's `show_player` default and
-the 30 s idle close); none of them is decided yet, and each row follows whatever the
-owner picks.
+These rows are the **accepted wording**, for the decided options (D1 A … D9 A, D8 B:
+for example Marker Set's `show_player` default and the 30 s idle close). They are **not
+added to `docs/requirements.md` now**: each implementation PR of section 12 adds the
+rows for the part it builds, so the requirements list only says what the code already
+does.
 
-| ID | Proposed wording (short) |
+| ID | Accepted wording (short) |
 |---|---|
 | LED-10 | LEDs MUST use only the shapes of ADR 0051 (steady, flash, blink, triple answer, running light; double pulse and alternating columns reserved). Animation MUST be timed by the service; endless patterns MUST share one 100 ms counter. A short answer MUST start at its own beginning, a new press MUST replace it (one at a time), and when it ends the LED MUST show its newest state. The mixer MUST NOT hold a clock (ADR 0015). |
-| LED-11 | When patterns meet, the order of ADR 0051 section 3 MUST apply (D2). While the service menu, a short answer or a problem pattern covers an LED, it MUST show that pattern instead of its steady-state requirement (LED-01 … LED-03, OUT-10, MEDIA-09, MEDIA-11's LED clause); what buttons send to players and launchers stays as MEDIA-11 and LAUNCH-13 say. Microphone columns MUST always show LED-04, and a release MUST always reach its job. A problem pattern that starts MUST close the service menu. |
+| LED-11 | When patterns meet, the order of ADR 0051 section 3 MUST apply (D2). While the service menu, a short answer or a problem pattern covers an LED, it MUST show that pattern instead of its steady-state requirement (LED-01 … LED-03, OUT-10, MEDIA-09, MEDIA-11's LED clause); what buttons send to players and launchers stays as MEDIA-11 and LAUNCH-13 say. The mixer MUST resolve this order and send one pattern per LED. Microphone columns MUST always show LED-04, and a release MUST always reach its job. A problem pattern that starts and becomes the highest problem MUST close the service menu; one that starts below a running higher problem MUST NOT. |
 | LED-12 | While no valid configuration is loaded, the column LEDs MUST show the running light with S, M and R. An audio outage MUST open with the adapter's first `AudioLost` (at start, and when a connection attempt ends) and close only with an `AudioSnapshot`; when no snapshot follows within 2 s, the column LEDs except microphone columns MUST show the running light with M and R (D3, D4). A further `AudioLost` in the same outage MUST change nothing. Each pattern MUST end at once when the problem ends, followed by LED-07's re-send. With inputs on all eight sliders the audio pattern has no column; the desktop notification and the logs report it. |
 | SOLO-08 | While the soloed app has not played for 2 s (section 5's table; not while its state is unknown), its S LED MUST blink; it MUST be steady again at once when the app plays. Solo itself MUST NOT change. When S is pressed, or a saved solo is restored, and the app is not playing, one info record MUST say so with `paused` or `not_running`, at once, or when the state is first known. |
 | MEDIA-13 | Marker Set in mode `show_player` MUST give the triple answer on R of column N only when the media-key player belongs (MEDIA-12's first control) to the target on slider N and R on column N is in `play_pause`; otherwise on ▶. With no player, nothing MUST blink (debug record). Screen states as D9; MEDIA-11's gate is unchanged (its LED clause: LED-11). |
 | CFG-25 | `marker_set` MUST accept `mode = "show_player"` (the default while unset, D5) and `mode = "off"`; `show_player` MUST be rejected on any other button. |
-| BTN-02 | Cycle MUST act as a modifier (D6): while Cycle is held, Marker Set MUST NOT do its own job, and a swallowed press MUST still be warned about while locked or `inactive` (LAUNCH-15; a launcher's warning MUST say it did not start). Marker Set pressed while Cycle is held, both held for 3 s, MUST open the service menu. A Cycle tap MUST count only when no other button was held at its press or pressed before its release; held buttons MUST be forgotten on disconnect, release and stop. |
-| BTN-03 | In the service menu, Track ◀ ▶ MUST change the page; ◀ on the first and ▶ on the last page MUST do nothing; Cycle held + Set MUST leave; it MUST close after 30 s without a press (D8), when a problem pattern starts, on a controller disconnect or release, and on stop. Sliders and knobs MUST keep working (D7); any other press MUST close the menu and then do its job; releases MUST pass through. |
+| BTN-02 | Cycle MUST act as a modifier (D6): while Cycle is held, Marker Set MUST NOT do its own job, and a swallowed press MUST still be warned about while locked or `inactive` (LAUNCH-15; a launcher's warning MUST say it did not start). Marker Set pressed while Cycle is held, both held for 3 s, MUST open the service menu. A Cycle tap MUST count only when no other button was held at its press or pressed before its release, and a Cycle press or release inside the service menu MUST NOT count as a tap; held buttons MUST be forgotten on disconnect, release and stop. |
+| BTN-03 | In the service menu, Track ◀ ▶ MUST change the page; ◀ on the first and ▶ on the last page MUST do nothing; Cycle held + Set MUST leave; it MUST close after 30 s idle (D8), where every button press in the menu (◀ on the first and ▶ on the last page too) and every slider or knob move MUST restart the 30 s; it MUST close when a new highest problem pattern starts, on a controller disconnect or release, and on stop. Sliders and knobs MUST keep working (D7); any other press MUST close the menu and then do its job; releases MUST pass through. |
 
 Changed: **LED-04** (M is dark only while the mute is confirmed for the current device
 identity: Apptrol's write accepted or a read shows it muted, withdrawn by any read that
 shows it live; otherwise lit, e.g. before the first snapshot, after a failed write and
-while the audio server is away; on a column whose device an earlier control owns, M
+while the audio server is away, so a muted microphone shows M lit for under a second at
+start and after a reconnect, as the owner accepted (section 3.1); on a column whose device an earlier control owns, M
 stays dark as INPUT-09 says, and that dark M says nothing about the mute), **LED-05** (columns without a target are dark *unless a
 problem pattern runs or the menu is open*), **LED-06** (▶ may give the triple answer;
 Cycle blinks and ◀◀ ▶▶ ■ mark the page in the menu), **BTN-01** (Track and Cycle get
@@ -792,10 +833,8 @@ MEDIA-11's gate (nothing sent while `inactive`), SVC-13.
 ```text
 1  animation + waits      After/Elapsed with reason and key replaces HoldPauseLED;
                           short answers; Record flash moved in.  No visible change.
-                          Animation as D1 decides:
-                            A: SetLED with a pattern; new internal/leds driver
-                            B: Tick events; frame state in the mixer
-                            C: one wait per flip on the shared grid
+                          Animation as D1 A: SetLED with a pattern; new
+                          internal/leds driver
 2  #101 silent solo       AudioLost from the Pulse adapter (section 4's outage rules,
                           no pattern yet); streams and players known or unknown;
                           S blinks after 2 s; logs; ADR 0006 note; SOLO-08
@@ -803,7 +842,8 @@ MEDIA-11's gate (nothing sent while `inactive`), SVC-13.
                           LED-11's short-answer part (exceptions to LED-06 for ▶,
                           MEDIA-09 and MEDIA-11's LED clause), so the answer and
                           the rules agree
-4  #100 problem patterns  the microphone mute confirmation from the Pulse adapter;
+4  #100 problem patterns  the microphone mute confirmation from the Pulse adapter
+                          (section 3.1);
                           running lights on AudioLost; priority; microphone columns;
                           the rest of LED-11, LED-12, LED-04, LED-05
 5  #108 menu, part 1      transport releases; held buttons; Cycle as modifier;
@@ -824,12 +864,14 @@ wait on it. Each PR adds manual test cases for what it makes visible.
   media keys' column" and "here is your setup" without a screen. Nothing it shows
   starts anything.
 - A lit M on a microphone column keeps meaning "live" through every pattern and the
-  menu; when Apptrol cannot tell, it errs on "live".
+  menu; when Apptrol cannot tell, it errs on "live". A muted microphone therefore shows
+  M lit for under a second at start and after a reconnect (accepted, section 3.1).
 - One small vocabulary of shapes, documented in one table (a docs page lists every
-  shape and every menu page). New meanings must fit a free shape or argue for a new
-  one; Phase 2's pick-up and #213's OBS fader already have theirs reserved.
-- The mixer keeps no clock. Animation lives in one place (a pure LED driver under D1 A;
-  the mixer's frame code under B or C); waiting decisions share one `After` /
+  shape and every menu page, with a picture of both running lights). New meanings must
+  fit a free shape or argue for a new one; Phase 2's pick-up and #213's OBS fader
+  already have theirs reserved.
+- The mixer keeps no clock. It decides what each LED shows (one pattern per LED);
+  animation lives in one place, the pure LED driver `internal/leds`; waiting decisions share one `After` /
   `Elapsed` mechanism, keyed by reason and key, instead of growing one per feature.
 - The Pulse adapter gains two answers (`AudioLost`, and whether a microphone's mute
   is confirmed); the controller adapter reports every transport release.
@@ -843,5 +885,5 @@ wait on it. Each PR adds manual test cases for what it makes visible.
   anything; desktop notifications and logs cover them); OBS's own patterns (#212,
   #213, Phase 1.8); a running LED for launchers (#239's backlog); per-user settings for
   speeds or delays.
-- Until the owner decides D1 … D9, nothing here is built. A changed decision updates
-  this record while it is Proposed; once Accepted, a later change gets a new ADR.
+- Accepted on 2026-12-13; building starts with PR 1 (section 12). A later change to
+  any decision here gets a new ADR.
