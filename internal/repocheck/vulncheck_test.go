@@ -53,12 +53,35 @@ func vulncheckRecipe(t *testing.T, makefile string) []string {
 	return recipe
 }
 
+// jobBlock returns the body of the workflow job <name>: the lines after the
+// "\n  <name>:\n" line, up to (not including) the next line that starts with
+// exactly two spaces followed by a non-space, non-'#' character (the next
+// job key at the same indentation) — or the end of the file. A step moved
+// into another job therefore cannot satisfy the checks (QA-01, ADR 0050).
+// Call it with comment-free text (QA-11).
+func jobBlock(t *testing.T, text, name string) string {
+	t.Helper()
+	_, job, ok := strings.Cut(text, "\n  "+name+":\n")
+	if !ok {
+		t.Fatal("missing " + name + " job")
+	}
+	lines := strings.Split(job, "\n")
+	for i, line := range lines {
+		if len(line) > 2 && line[0] == ' ' && line[1] == ' ' && line[2] != ' ' && line[2] != '#' {
+			return strings.Join(lines[:i], "\n")
+		}
+	}
+	return job
+}
+
 // checkMakeStep fails the test unless the block contains a step line that,
 // after TrimSpace and stripping one optional leading "- ", is exactly
 // "run: make vulncheck". The repository has no YAML parser, so the test
-// requires the one plain form both workflows use; any other form — a block
-// scalar, extra commands, "||", or an echo — fails loudly and must be changed
-// back or the test updated deliberately (QA-01, QA-05, ADR 0050). Call it with
+// cannot tell scalar content from a key: it requires the exact plain line
+// to be present somewhere in the block, which both workflows use, and
+// which a block scalar would have to reproduce verbatim to sneak past.
+// Extra commands, "||", or an echo fail loudly and must be changed back or
+// the test updated deliberately (QA-01, QA-05, ADR 0050). Call it with
 // comment-free text (QA-11).
 func checkMakeStep(t *testing.T, where, block string) {
 	t.Helper()
@@ -182,17 +205,13 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 	// CI keeps the required check and runs the same target as developers do,
 	// with nothing that could skip the job or soften a failure.
 	ci := commentFree(files[filepath.Join(".github", "workflows", "ci.yml")])
-	_, job, ok := strings.Cut(ci, "\n  vulncheck:\n")
-	if !ok {
-		t.Fatal("missing vulncheck job")
-	}
-	job, _, _ = strings.Cut(job, "\n  build:\n")
+	job := jobBlock(t, ci, "vulncheck")
 	if !strings.Contains(job, "name: Vulnerability check\n") {
 		t.Error("the required check must keep its name: Vulnerability check")
 	}
 	checkMakeStep(t, "the vulncheck job", job)
 	for _, key := range []string{"continue-on-error:", "if:"} {
-		if regexp.MustCompile(`(?m)^[ \t]*` + key).MatchString(job) {
+		if regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?` + key).MatchString(job) {
 			t.Errorf("the vulncheck job must not use %s: any value could let a failed scan stay invisible", key)
 		}
 	}
@@ -204,13 +223,10 @@ func TestQA01_VulncheckUsesPinnedScanner(t *testing.T) {
 			t.Errorf("vulncheck-schedule.yml is missing %q", want)
 		}
 	}
-	_, schedJob, ok := strings.Cut(schedule, "\n  vulncheck:\n")
-	if !ok {
-		t.Fatal("missing vulncheck job in vulncheck-schedule.yml")
-	}
+	schedJob := jobBlock(t, schedule, "vulncheck")
 	checkMakeStep(t, "the scheduled vulncheck job", schedJob)
 	for _, key := range []string{"continue-on-error:", "if:"} {
-		if regexp.MustCompile(`(?m)^[ \t]*` + key).MatchString(schedJob) {
+		if regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?` + key).MatchString(schedJob) {
 			t.Errorf("the scheduled vulncheck job must not use %s: any value could let a failed scan stay invisible", key)
 		}
 	}
