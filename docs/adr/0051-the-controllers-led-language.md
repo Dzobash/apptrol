@@ -230,7 +230,10 @@ pattern, the menu, any page. Two details:
 - **When Apptrol cannot tell**, M shows the microphone as **live (lit)**. A wrong
   "live" makes you careful; a wrong "muted" could make you speak into a live
   microphone. For the column's own mute, M may be dark only while the mute is
-  **confirmed** (INPUT-09's dark M for a device another control owns stays). Today the
+  **confirmed**. One exception stays as INPUT-09 has it: on a column whose device an
+  earlier control owns, M is dark and its press does nothing, so that dark M says
+  "another column controls this microphone", **not** "muted"; the owner's M shows the
+  truth. Today the
   mixer darkens M as soon as it *wants* the mute, so the Pulse adapter gets one new
   answer per microphone: **confirmed muted**, or **not confirmed**. A confirmation
   belongs to one device identity (name and generation, as INPUT-09's ownership
@@ -445,7 +448,10 @@ saved solo restored at start (unknown until the first AudioSnapshot and PlayerSn
 
 - The info record says what Apptrol sees **at that moment**; it does not wait 2 s. If
   the state is unknown then (audio server away, player list not yet read), it comes
-  when the state is first known, so `not_running` is never a guess.
+  when the state is first known, so `not_running` is never a guess from start order.
+  It is still based on what was reported: a player the desktop adapter is still
+  retrying can appear later. PR 2 either waits for that discovery or words the record
+  as "no matching player reported".
 - So a short pause at the press (Chrome between two videos) writes the record with
   `paused`, while S never blinks if the app plays again within 2 s. The record and the
   blink are separate.
@@ -757,7 +763,7 @@ owner picks.
 | ID | Proposed wording (short) |
 |---|---|
 | LED-10 | LEDs MUST use only the shapes of ADR 0051 (steady, flash, blink, triple answer, running light; double pulse and alternating columns reserved). Animation MUST be timed by the service; endless patterns MUST share one 100 ms counter. A short answer MUST start at its own beginning, a new press MUST replace it (one at a time), and when it ends the LED MUST show its newest state. The mixer MUST NOT hold a clock (ADR 0015). |
-| LED-11 | When patterns meet, the order of ADR 0051 section 3 MUST apply (D2). While the service menu, a short answer or a problem pattern covers an LED, it MUST show that pattern instead of its steady-state requirement (LED-01 … LED-03, MEDIA-09, MEDIA-11's LED clause); what buttons send to players and launchers stays as MEDIA-11 and LAUNCH-13 say. Microphone columns MUST always show LED-04, and a release MUST always reach its job. A problem pattern that starts MUST close the service menu. |
+| LED-11 | When patterns meet, the order of ADR 0051 section 3 MUST apply (D2). While the service menu, a short answer or a problem pattern covers an LED, it MUST show that pattern instead of its steady-state requirement (LED-01 … LED-03, OUT-10, MEDIA-09, MEDIA-11's LED clause); what buttons send to players and launchers stays as MEDIA-11 and LAUNCH-13 say. Microphone columns MUST always show LED-04, and a release MUST always reach its job. A problem pattern that starts MUST close the service menu. |
 | LED-12 | While no valid configuration is loaded, the column LEDs MUST show the running light with S, M and R. An audio outage MUST open with the adapter's first `AudioLost` (at start, and when a connection attempt ends) and close only with an `AudioSnapshot`; when no snapshot follows within 2 s, the column LEDs except microphone columns MUST show the running light with M and R (D3, D4). A further `AudioLost` in the same outage MUST change nothing. Each pattern MUST end at once when the problem ends, followed by LED-07's re-send. With inputs on all eight sliders the audio pattern has no column; the desktop notification and the logs report it. |
 | SOLO-08 | While the soloed app has not played for 2 s (section 5's table; not while its state is unknown), its S LED MUST blink; it MUST be steady again at once when the app plays. Solo itself MUST NOT change. When S is pressed, or a saved solo is restored, and the app is not playing, one info record MUST say so with `paused` or `not_running`, at once, or when the state is first known. |
 | MEDIA-13 | Marker Set in mode `show_player` MUST give the triple answer on R of column N only when the media-key player belongs (MEDIA-12's first control) to the target on slider N and R on column N is in `play_pause`; otherwise on ▶. With no player, nothing MUST blink (debug record). Screen states as D9; MEDIA-11's gate is unchanged (its LED clause: LED-11). |
@@ -768,12 +774,14 @@ owner picks.
 Changed: **LED-04** (M is dark only while the mute is confirmed for the current device
 identity: Apptrol's write accepted or a read shows it muted, withdrawn by any read that
 shows it live; otherwise lit, e.g. before the first snapshot, after a failed write and
-while the audio server is away), **LED-05** (columns without a target are dark *unless a
+while the audio server is away; on a column whose device an earlier control owns, M
+stays dark as INPUT-09 says, and that dark M says nothing about the mute), **LED-05** (columns without a target are dark *unless a
 problem pattern runs or the menu is open*), **LED-06** (▶ may give the triple answer;
 Cycle blinks and ◀◀ ▶▶ ■ mark the page in the menu), **BTN-01** (Track and Cycle get
 jobs in the menu; Marker Set gets `show_player`), **LOG-15** (gains section 9's
 records). Excepted, through LED-11 only while a higher pattern covers the LED:
-**LED-01 … LED-03**, **MEDIA-09** (e.g. R answers for a
+**LED-01 … LED-03**, **OUT-10** (e.g. S lit on an output column by a pattern or the
+menu), **MEDIA-09** (e.g. R answers for a
 paused player, or blinks as a launcher on menu page 1) and **MEDIA-11**'s clause that
 the ▶ and R LEDs keep following the players. Unchanged: LAUNCH-13 … LAUNCH-15,
 MEDIA-11's gate (nothing sent while `inactive`), SVC-13.
@@ -790,10 +798,12 @@ MEDIA-11's gate (nothing sent while `inactive`), SVC-13.
 2  #101 silent solo       AudioLost from the Pulse adapter (section 4's outage rules,
                           no pattern yet); streams and players known or unknown;
                           S blinks after 2 s; logs; ADR 0006 note; SOLO-08
-3  #103 show_player       Marker Set answers; R-or-▶ rule; config mode; MEDIA-13, CFG-25
+3  #103 show_player       Marker Set answers; R-or-▶ rule; config mode; MEDIA-13, CFG-25;
+                          LED-11's short-answer part (exceptions to MEDIA-09 and
+                          MEDIA-11's LED clause), so the answer and the rules agree
 4  #100 problem patterns  the microphone mute confirmation from the Pulse adapter;
                           running lights on AudioLost; priority; microphone columns;
-                          LED-11, LED-12, LED-04, LED-05
+                          the rest of LED-11, LED-12, LED-04, LED-05
 5  #108 menu, part 1      transport releases; held buttons; Cycle as modifier;
                           open/leave/idle; page 1
 6  #108 menu, later pages Health, Apps (each its own PR)
