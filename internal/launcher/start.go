@@ -30,7 +30,7 @@ const startTimeout = 10 * time.Second
 // running when Apptrol stops or restarts (LAUNCH-04, ADR 0019).
 type Starter struct {
 	log  *slog.Logger
-	apps func() Apps // the installed apps, read on every press: an app may be installed later
+	apps func(desktopID string) Apps // the installed apps, read on every press: an app may be installed later
 
 	mu         sync.Mutex
 	systemd    systemd       // shared by presses until the transport fails (LAUNCH-04, ADR 0019)
@@ -42,16 +42,19 @@ type Starter struct {
 }
 
 // NewStarter returns a Starter for the user's systemd and session bus. The
-// installed apps are read with the starter's logger, so a desktop file
-// rejected as unreadable is warned about on a press too, the same records as
-// at startup and on a reload: a press-time app_start_failed then has the
-// desktop_file_unreadable warning that explains it (LAUNCH-02, ADR 0019,
-// #269). Every press reads the apps again, so every press also warns about
-// every rejected file again; presses are user actions that each log what
-// happened anyway, so the log grows with presses, not on its own.
+// installed apps are read with the starter's logger on every press, so a
+// press whose desktop file broke after the start logs the same
+// desktop_file_unreadable warning as at startup and on a reload, explaining
+// the app_start_failed that follows (LAUNCH-02, ADR 0019, #269). A press
+// logs about the pressed app's own desktop file only; every other rejected
+// file stays with the startup and reload records, so presses do not repeat
+// those warnings on every press.
 func NewStarter(log *slog.Logger) *Starter {
 	log = log.With(logattr.Component(logattr.Launcher))
-	return &Starter{log: log, apps: func() Apps { return InstalledLogged(log) },
+	return &Starter{log: log,
+		apps: func(desktopID string) Apps {
+			return find(log, DataDirs(), func(id string) bool { return id == desktopID })
+		},
 		connect: connectSystemd, activate: activateDBus, procDir: "/proc"}
 }
 
@@ -148,7 +151,7 @@ func (s *Starter) command(l mixer.Launch) (argv []string, name string, err error
 		}
 		return argv, filepath.Base(argv[0]), nil
 	}
-	app, ok := s.apps()[l.DesktopID]
+	app, ok := s.apps(l.DesktopID)[l.DesktopID]
 	if !ok {
 		return nil, "", fmt.Errorf("desktop ID %q is not installed (`apptrol list apps` shows the installed ones)", l.DesktopID)
 	}

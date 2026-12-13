@@ -141,6 +141,42 @@ func TestLAUNCH09_ListAppsWarnsAboutSkippedFilesOnStderr(t *testing.T) {
 	}
 }
 
+// TestLAUNCH09_ANewlineInAFileNameKeepsOneLine: a Linux file name may contain
+// a newline; the warning escapes it instead of breaking the line in two, so
+// one physical line on stderr still names one rejected file (LAUNCH-09,
+// LAUNCH-02, #269).
+func TestLAUNCH09_ANewlineInAFileNameKeepsOneLine(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	dir := filepath.Join(data, "applications")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A dangling symlink with a newline in its name: a valid Linux file
+	// name that would otherwise print its warning as two lines.
+	if err := os.Symlink(filepath.Join(dir, "gone.desktop"), filepath.Join(dir, "we\nird.desktop")); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"list", "apps"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+	}
+	errs := stderr.String()
+	// The newline is escaped as in a Go string literal, in the path and in
+	// the reason, which repeats it.
+	want := "warning: skipped " + dir + "/we\\nird.desktop:"
+	if !strings.Contains(errs, want) {
+		t.Errorf("stderr = %q; want it to contain %q", errs, want)
+	}
+	if strings.Contains(errs, "we\nird") {
+		t.Errorf("stderr has a raw newline inside the file name: %q", errs)
+	}
+	if n := strings.Count(errs, "\n"); n != 1 {
+		t.Errorf("stderr has %d line breaks, want one: one line per rejected file\n%q", n, errs)
+	}
+}
+
 func TestLAUNCH09_ListAppsCommand(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)

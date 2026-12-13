@@ -91,7 +91,9 @@ Type: Manual
   `error.type=desktop_file_unreadable`
 - [ ] Press the record button ● → the journal has a second
   `desktop file could not be read; the app counts as not installed` record for the
-  press, followed by `app could not be started` with `error.type=app_start_failed`
+  press, with a `file.path` ending in `ghost.desktop` — the pressed app's own file,
+  and no other skipped file — followed by `app could not be started` with
+  `error.type=app_start_failed`
 - [ ] Run `mkdir -p /tmp/apptrol-test-share/applications` → `/tmp/apptrol-test-share/applications`
   exists
 - [ ] Run `printf '[Desktop Entry]\nType=Application\nName=Ghost\nExec=/bin/true\n' > /tmp/apptrol-test-share/applications/ghost.desktop` →

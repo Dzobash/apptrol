@@ -330,7 +330,9 @@ func appsInstalled(stderr io.Writer) launcher.Apps {
 // their OpenTelemetry names (file.path, exception.message; ADR 0016), so the
 // line names the skipped file and why. Records of other levels are dropped:
 // the launcher's debug records about hidden files are not warnings (LAUNCH-02,
-// ADR 0019, #269).
+// ADR 0019, #269). The handler needs no lock of its own: the CLI discovers
+// the installed apps on one goroutine, and Find's walk logs from that
+// goroutine only.
 type skippedHandler struct{ w io.Writer }
 
 func (h skippedHandler) Enabled(context.Context, slog.Level) bool { return true }
@@ -359,8 +361,48 @@ func (h skippedHandler) Handle(_ context.Context, r slog.Record) error {
 	if reason == "" {
 		reason = r.Message
 	}
-	_, err := fmt.Fprintf(h.w, "warning: skipped %s: %s\n", path, reason)
+	// The path and the reason stay one line: a Linux file name may contain
+	// a newline or another control character (LAUNCH-09, LAUNCH-10, #269).
+	_, err := fmt.Fprintf(h.w, "warning: skipped %s: %s\n",
+		escapeControl(path), escapeControl(reason))
 	return err
+}
+
+// escapeControl keeps one rejected file on one stderr line: a Linux file
+// name may contain a newline or another control character, which would break
+// the line in two or make it unreadable. Bytes below 0x20 and the 0x7f byte
+// are escaped as in a Go string literal (\n, \r, \t and \xHH for the rest);
+// everything else, including UTF-8 text, is kept as it is (LAUNCH-09,
+// LAUNCH-10, #269).
+func escapeControl(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == 0x7f {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String()
 }
 
 // skippedHandler prints whole records only; a caller's WithAttrs and WithGroup

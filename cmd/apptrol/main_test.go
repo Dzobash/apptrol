@@ -210,6 +210,11 @@ func TestCheck_DefaultPath(t *testing.T) {
 // Both output selectors are visible without connecting to audio; invalid selectors
 // fail through the same validator as service loads (CFG-20, ADR 0026, ADR 0027).
 func TestCFG20_CheckShowsOutputSelectors(t *testing.T) {
+	// The real XDG folders are out: a stale desktop file on this machine
+	// would add a skipped-file warning to stderr, which the valid case
+	// reads whole (#269).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
 	const src = `[outputs.main]
 device = "default"
 [outputs.speakers]
@@ -251,6 +256,11 @@ func TestCFG20_CheckShowsDefaultInput(t *testing.T) {
 // A monitor warning must reach the CLI without making the file invalid
 // (CFG-21, ADR 0026 point 6).
 func TestCFG21_CheckWarnsAboutInputAndOutputMonitors(t *testing.T) {
+	// The real XDG folders are out: a stale desktop file on this machine
+	// would add a skipped-file warning to stderr, which this test reads
+	// whole (#269).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
 	const src = `[inputs.mic]
 match = ["test-input.monitor"]
 [outputs.speakers]
@@ -277,6 +287,11 @@ slider2 = "speakers"
 // An output's player list shows next to its match, so `apptrol check` tells
 // which players R plays and pauses (MEDIA-12, ADR 0045).
 func TestMEDIA12_CheckShowsAnOutputsPlayers(t *testing.T) {
+	// The real XDG folders are out: a stale desktop file on this machine
+	// would add a skipped-file warning to stderr, which this test reads
+	// whole (#269).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
 	const src = `[outputs.speakers]
 match  = ["test-sink"]
 player = ["test-player", "other-player"]

@@ -94,7 +94,7 @@ func newTestStarter(apps Apps, sys *fakeSystemd) (*Starter, *bytes.Buffer, *[]st
 	var log bytes.Buffer
 	var activated []string
 	s := NewStarter(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	s.apps = func() Apps { return apps }
+	s.apps = func(string) Apps { return apps }
 	s.connect = func(context.Context) (systemd, error) { return sys, nil }
 	s.activate = func(_ context.Context, id string) error { activated = append(activated, id); return nil }
 	return s, &log, &activated
@@ -201,27 +201,35 @@ func TestLAUNCH11_FailuresAreLogged(t *testing.T) {
 	}
 }
 
-// TestLAUNCH02_APressLogsRejectedDesktopFiles: a press for a desktop ID
-// whose file broke after the start logs the desktop_file_unreadable warning
-// that explains the later app_start_failed, the same records as the startup
-// and reload discovery (LAUNCH-02, ADR 0019, #269).
-func TestLAUNCH02_APressLogsRejectedDesktopFiles(t *testing.T) {
+// TestLAUNCH02_APressLogsOnlyItsOwnRejectedDesktopFile: a press for a
+// desktop ID whose file broke after the start logs the desktop_file_unreadable
+// warning that explains the later app_start_failed, the same record as the
+// startup and reload discovery; a press for another app stays quiet about
+// that file, so press logs keep to the pressed app instead of repeating the
+// warnings of every rejected file on the system (LAUNCH-02, ADR 0019, #269).
+func TestLAUNCH02_APressLogsOnlyItsOwnRejectedDesktopFile(t *testing.T) {
 	// A desktop file that broke after the start: the walk finds the symlink,
-	// but it cannot be opened.
+	// but it cannot be opened. A healthy app is installed next to it.
 	home, _, _, _ := dataDirs(t)
 	t.Setenv("XDG_DATA_DIRS", t.TempDir()) // keep the real system folders out of the test
 	if err := os.MkdirAll(filepath.Join(home, "applications"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(home, "applications", "ghost.desktop")
-	if err := os.Symlink(filepath.Join(home, "applications", "gone.desktop"), link); err != nil {
+	if err := os.Symlink(filepath.Join(home, "applications", "gone.desktop"),
+		filepath.Join(home, "applications", "ghost.desktop")); err != nil {
 		t.Fatal(err)
 	}
+	writeDesktop(t, home, "good.desktop", entry("Good", "true"))
 	// NewStarter's own apps function runs the discovery, so the press warns
 	// about the rejected file with the same record as at startup (ADR 0016:
-	// the attributes keep their OpenTelemetry names).
+	// the attributes keep their OpenTelemetry names). systemd and D-Bus stay
+	// fake, so nothing reaches the host.
 	var log bytes.Buffer
 	s := NewStarter(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	s.connect = func(context.Context) (systemd, error) { return &fakeSystemd{}, nil }
+	s.activate = func(context.Context, string) error { return nil }
+
+	// A press for the broken app logs its warning and its failure (LAUNCH-02).
 	s.start(launchOf("ghost"))
 	out := log.String()
 	for _, want := range []string{
@@ -232,7 +240,24 @@ func TestLAUNCH02_APressLogsRejectedDesktopFiles(t *testing.T) {
 		"app could not be started", "error.type=app_start_failed",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("log lacks %q:\n%s", want, out)
+			t.Errorf("a press for the broken app: log lacks %q:\n%s", want, out)
+		}
+	}
+
+	// A press for another app logs nothing about the unrelated broken file;
+	// it starts, so press logs stay about the pressed app only (#269).
+	log.Reset()
+	s.start(launchOf("good"))
+	out = log.String()
+	if !strings.Contains(out, "starting app") {
+		t.Errorf("a press for the healthy app: log lacks \"starting app\":\n%s", out)
+	}
+	for _, unwanted := range []string{
+		"ghost", "desktop file could not be read", "desktop_file_unreadable",
+		"app could not be started",
+	} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("a press for the healthy app: log has %q:\n%s", unwanted, out)
 		}
 	}
 }
