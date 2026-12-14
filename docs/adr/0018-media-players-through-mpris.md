@@ -177,3 +177,34 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   x taken ── read: UnknownObject ── wait 50 ms ── read: UnknownObject ── wait 100 ms ── read: OK → added
              x released while waiting  →  wait ends, no event, no warning
   ```
+- 2026-12-14: A name change applies only from the owner Apptrol knows (point 1,
+  MEDIA-01, MEDIA-07, #277, #278). An implementation note; the decision stands. The
+  adapter subscribes to `NameOwnerChanged` before its startup scan, so the changes
+  from before the scan are replayed after it. Before, the replay of an older
+  acquisition could publish a former owner that still exports its object, until the
+  queued handover arrived, and R pressed meanwhile paused that program while the
+  current owner played. Now the adapter remembers each name's owner (the scan's
+  `GetNameOwner` answer, then each change it applies, also for a player that waits or
+  does not answer) and applies a change only when its old owner is that owner. The bus
+  sends one name's changes in order, so any other change is older and is skipped
+  whole, with the debug record `media player name change already seen; skipped` (bus
+  name, `apptrol.player.owner_old`, `apptrol.player.owner_new`,
+  `apptrol.player.owner_known`). A change for a name Apptrol knows nothing of (the
+  scan could not ask for its owner) still applies, so a handover seen first is not
+  lost. A due retry first handles the signals already queued, and reads only when its
+  owner is still the known one; otherwise its wait ends (debug `media player wait
+  ended; its name has another owner now`). No bus call is added. The scan's own
+  queued acquisition no longer reads a player again, so the extra series of retries
+  of the 2026-11-22 note is gone too.
+
+  ```text
+  queued:  x "" → A,  x A → B        scan: x on B
+  "" → A   old "" ≠ B → skipped      (before: A published until A → B)
+  A → B    old A  ≠ B → skipped
+  B → C    old B  = B → applied      B removed, C read
+  ```
+  Known limits: a change the bus has sent but Apptrol has not received yet cannot be
+  known, as for any D-Bus client; and a name handed A → B → A entirely between the
+  subscription and the scan replays A → B from the known A, so B is published until
+  B → A arrives. godbus numbers signals and replies in arrival order, which could
+  close the second limit (#277); it is rare enough to leave for now.

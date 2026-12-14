@@ -680,11 +680,32 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   player that does not answer is left out (a warning) without using up the time of the
   players after it (MEDIA-01, #119). The read goes to the owner's unique name, not the
   player name, so a name that moved to another program before the read cannot bring
-  that program's status (MEDIA-01, #278). A name belongs to one connection at a time:
-  when the startup scan and the name's own queued first acquisition disagree about its
-  owner, the later read replaces the earlier one in the connection's set of names, and
-  a signal only changes the names whose player is on the sender's connection (MEDIA-01,
-  ADR 0018, #278).
+  that program's status (MEDIA-01, #278). A name belongs to one connection at a time,
+  and a signal only changes the names whose player is on the sender's connection
+  (MEDIA-01, ADR 0018, #278).
+  The adapter subscribes to `NameOwnerChanged` before the scan, so changes from before
+  the scan are still queued when it ends. It remembers each name's owner: the scan's
+  `GetNameOwner` answer, then the new owner of every change it applies, also for a
+  player that waits or does not answer. A change applies only when its old owner is
+  that owner; any other is older than what the adapter knows and is skipped whole
+  (debug `media player name change already seen; skipped`): no removal, no read, no
+  event, and a wait of the known owner goes on. A change for a name the adapter knows
+  nothing of applies, so a handover seen first is not lost. A due retry first handles
+  the signals already queued, and reads only if its owner is still the known one, so
+  it cannot publish an owner a queued handover replaced. No bus call is made for
+  this (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+
+  ```text
+  bus:      "" → A,  A → B  (both queued)       scan: GetNameOwner(x) = B → x on B
+  replay:   "" → A   old ""  ≠ B  → skipped     A is never published again
+            A → B    old A   ≠ B  → skipped     B kept, not read twice
+  live:     B → C    old B   = B  → applied     x removed from B, C read, x on C
+  ```
+  Two limits remain. A change the bus has sent but the adapter has not received yet
+  cannot be known, as for every D-Bus client: until it arrives the name stays with
+  the known owner, and R's command goes to that owner's connection. And a name handed
+  A → B → A entirely between the subscription and the scan replays A → B from the
+  known A: B is published until the queued B → A puts the name back on A.
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it
@@ -730,14 +751,15 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   predecessor's timer (ADR 0051). Player names on one D-Bus connection are one
   program: they share one status and one wait, which still ends the hold if the
   name it started under is removed meanwhile (#278). A pause started by R or ▶
-  darkens the LEDs at once. A name that is read again while the mixer already knows it
-  (the startup scan found it, then its queued first acquisition reads it) is a reread,
-  and a reread can observe a real short pause, such as a seek at that moment. For a
-  program with only that name the status shows at once, with no wait, as before names
-  were grouped. For a program with more names it goes through the pause wait like any
-  change, because the queued `Paused` of the other names finds the status already
-  `Paused` and could no longer start it (MEDIA-09, ADR 0033, #278). Buttons always
-  act on the player's actual status.
+  darkens the LEDs at once. A `PlayerAdded` for a name the mixer already knows is a
+  reread, and a reread can observe a real short pause, such as a seek at that moment.
+  For a program with only that name the status shows at once, with no wait, as before
+  names were grouped. For a program with more names it goes through the pause wait like
+  any change, because the queued `Paused` of the other names finds the status already
+  `Paused` and could no longer start it (MEDIA-09, ADR 0033, #278). The desktop adapter
+  no longer sends rereads: the startup scan's own queued acquisition, which used to
+  cause them, is skipped (see the adapter above). Buttons always act on the player's
+  actual status.
 
 ## LED frames
 

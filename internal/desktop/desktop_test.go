@@ -428,3 +428,329 @@ func TestDESK02_ACommandChosenBeforeABusRestartIsNotSent(t *testing.T) {
 		t.Errorf("no debug log for the dropped command:\n%s", log.String())
 	}
 }
+
+// ownerSignal is the NameOwnerChanged the bus sends when name moves from
+// oldOwner to newOwner; "" is no owner.
+func ownerSignal(name, oldOwner, newOwner string) *dbus.Signal {
+	return &dbus.Signal{Sender: busName, Name: busName + ".NameOwnerChanged", Body: []any{name, oldOwner, newOwner}}
+}
+
+// fakeBus returns a connection whose far end answers as the session bus and
+// its players: ListNames with the names in owners, GetNameOwner with
+// owners[name], and every property Get of a player, or the D-Bus error
+// errs[destination]. Each call is sent on calls as "<member> <destination>",
+// before its answer, so a test that drains calls after a tracker method has
+// returned sees every call it made. The connection is a pipe that does the
+// D-Bus handshake (#278).
+func fakeBus(t *testing.T, owners, errs map[string]string) (*dbus.Conn, <-chan string) {
+	t.Helper()
+	apptrol, bus := net.Pipe()
+	t.Cleanup(func() { _ = apptrol.Close(); _ = bus.Close() })
+	conn, err := dbus.NewConn(apptrol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err := dbus.NewConn(bus) // sends only; the reader below decodes the calls
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := make(chan string, 64)
+	go func() {
+		// The handshake: "\x00AUTH", "AUTH EXTERNAL …", then "BEGIN".
+		r := bufio.NewReader(bus)
+		for _, answer := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			if answer == "" {
+				break
+			}
+			if _, err := bus.Write([]byte(answer)); err != nil {
+				return
+			}
+		}
+		for {
+			call, err := dbus.DecodeMessage(r)
+			if err != nil {
+				return
+			}
+			member, _ := call.Headers[dbus.FieldMember].Value().(string)
+			dest, _ := call.Headers[dbus.FieldDestination].Value().(string)
+			calls <- member + " " + dest
+			headers := map[dbus.HeaderField]dbus.Variant{dbus.FieldReplySerial: dbus.MakeVariant(call.Serial())}
+			reply := &dbus.Message{Type: dbus.TypeMethodReply, Headers: headers}
+			switch member {
+			case "ListNames":
+				reply.Body = []any{slices.Sorted(maps.Keys(owners))}
+			case "GetNameOwner":
+				var name string
+				_ = dbus.Store(call.Body, &name)
+				reply.Body = []any{owners[name]}
+			case "Get":
+				if name, failing := errs[dest]; failing {
+					reply.Type = dbus.TypeError
+					headers[dbus.FieldErrorName] = dbus.MakeVariant(name)
+					reply.Body = []any{"example error"}
+					break
+				}
+				var iface, prop string
+				_ = dbus.Store(call.Body, &iface, &prop)
+				reply.Body = []any{dbus.MakeVariant(map[string]string{
+					"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
+				}[prop])}
+			default:
+				continue
+			}
+			headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(reply.Body...))
+			replies.Send(reply, nil)
+		}
+	}()
+	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal("0")}); err != nil {
+		t.Fatal(err)
+	}
+	return conn, calls
+}
+
+// drain returns the calls the fake bus has seen since the last drain.
+func drain(calls <-chan string) []string {
+	var got []string
+	for {
+		select {
+		case c := <-calls:
+			got = append(got, c)
+		default:
+			return got
+		}
+	}
+}
+
+// readsOf is the three property reads of one player through owner.
+func readsOf(owner string) []string {
+	return []string{"Get " + owner, "Get " + owner, "Get " + owner}
+}
+
+// found is the player the fake bus reports for name through owner.
+func found(name, owner string) mixer.Player {
+	return mixer.Player{BusName: name, Connection: owner, Identity: "Example", DesktopEntry: "example", Status: mixer.StatusPlaying}
+}
+
+// scanned returns a tracker on a fake bus after its startup scan, which found
+// the names in owners, and the calls the bus sees after the scan (#278).
+func scanned(t *testing.T, log *syncBuffer, owners, errs map[string]string) (*tracker, <-chan string) {
+	t.Helper()
+	conn, calls := fakeBus(t, owners, errs)
+	tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), conn)
+	if _, err := tr.list(); err != nil {
+		t.Fatal(err)
+	}
+	drain(calls)
+	return tr, calls
+}
+
+// At startup the scan read the name under its current owner, and the name's
+// older changes, from before the scan, are still queued. Their replay must not
+// publish the former owner again, even while it still answers through its
+// unique name, or R would pause it while the current owner plays. The same
+// holds for a name whose current owner does not answer: the scan still knows
+// its owner. Nothing reaches the mixer, and no bus call is made (MEDIA-01,
+// MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_AReplayFromBeforeTheScanNeverRewindsTheName(t *testing.T) {
+	const former, current, silent = ":1.7", ":1.8", ":1.9"
+	x, quiet := mprisPrefix+"example.x", mprisPrefix+"example.quiet"
+	log := &syncBuffer{}
+	tr, calls := scanned(t, log, map[string]string{x: current, quiet: silent},
+		map[string]string{silent: "org.freedesktop.DBus.Error.Failed"})
+	if got := tr.players[x].Connection; got != current {
+		t.Fatalf("x is on %q after the scan, want %s", got, current)
+	}
+
+	for _, sig := range []*dbus.Signal{
+		ownerSignal(x, "", former), ownerSignal(x, former, current), ownerSignal(quiet, "", former),
+	} {
+		if evs := tr.signal(sig); len(evs) != 0 {
+			t.Errorf("replay %v = %v, want no event", sig.Body, evs)
+		}
+	}
+	if got := tr.players[x].Connection; got != current {
+		t.Errorf("x is on %q after the replay, want %s", got, current)
+	}
+	if _, added := tr.players[quiet]; added {
+		t.Error("the replay published the quiet name's former owner")
+	}
+	if got := drain(calls); len(got) != 0 {
+		t.Errorf("bus calls during the replay: %v, want none", got)
+	}
+	if !strings.Contains(log.String(), "media player name change already seen; skipped") {
+		t.Errorf("no debug log for the skipped change:\n%s", log.String())
+	}
+	// The current owner's status still reaches its name.
+	want := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: "Stopped"}}
+	if evs := tr.signal(statusSignal(current, "Stopped")); !slices.Equal(evs, want) {
+		t.Errorf("current owner's stop = %v, want %v", evs, want)
+	}
+}
+
+// The scan found C; an older handover A → B is then replayed. C must stay,
+// and B must not be read or published: its own handover to C is older than the
+// scan too (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA01_AnOlderHandoverNeverRemovesTheKnownOwner(t *testing.T) {
+	const a, b, c = ":1.6", ":1.7", ":1.8"
+	x := mprisPrefix + "example.x"
+	tr, calls := scanned(t, &syncBuffer{}, map[string]string{x: c}, nil)
+
+	if evs := tr.signal(ownerSignal(x, a, b)); len(evs) != 0 {
+		t.Errorf("older handover = %v, want no event", evs)
+	}
+	if got := tr.players[x].Connection; got != c {
+		t.Errorf("x is on %q, want %s", got, c)
+	}
+	if got := drain(calls); len(got) != 0 {
+		t.Errorf("bus calls for the older handover: %v, want none", got)
+	}
+}
+
+// While Apptrol runs, a handover from the known owner replaces it, as before
+// the guard: the old owner is removed and the new one read (MEDIA-01,
+// MEDIA-07, ADR 0018, #278).
+func TestMEDIA07_AHandoverFromTheKnownOwnerReplacesIt(t *testing.T) {
+	const a, b = ":1.7", ":1.8"
+	x := mprisPrefix + "example.x"
+	tr, calls := scanned(t, &syncBuffer{}, map[string]string{x: a}, nil)
+
+	want := []mixer.Event{mixer.PlayerRemoved{BusName: x}, mixer.PlayerAdded{Player: found(x, b)}}
+	if evs := tr.signal(ownerSignal(x, a, b)); !slices.Equal(evs, want) {
+		t.Errorf("handover = %v, want %v", evs, want)
+	}
+	if got := drain(calls); !slices.Equal(got, readsOf(b)) {
+		t.Errorf("bus calls = %v, want only the reads of %s", got, b)
+	}
+}
+
+// A handover that is the first change seen for a name the tracker knows
+// nothing of adds the new owner, so it is not lost (MEDIA-01, ADR 0018, #278).
+func TestMEDIA01_AHandoverSeenFirstAddsTheNewOwner(t *testing.T) {
+	const a, b = ":1.7", ":1.8"
+	unknown := mprisPrefix + "example.unknown"
+	tr, calls := scanned(t, &syncBuffer{}, nil, nil)
+
+	want := []mixer.Event{mixer.PlayerAdded{Player: found(unknown, b)}}
+	if evs := tr.signal(ownerSignal(unknown, a, b)); !slices.Equal(evs, want) {
+		t.Errorf("first handover = %v, want %v", evs, want)
+	}
+	if got := drain(calls); !slices.Equal(got, readsOf(b)) {
+		t.Errorf("bus calls = %v, want only the reads of %s", got, b)
+	}
+}
+
+// The scan found A, whose own acquisition is still queued; A then hands the
+// name to B, and B back to A. Each step is applied or skipped from the known
+// owner: the replay is skipped, both live handovers apply, and the name ends
+// on A with no other event (MEDIA-01, MEDIA-07, ADR 0018, #278).
+func TestMEDIA01_AHandoverAndBackEndsOnTheFirstOwner(t *testing.T) {
+	const a, b = ":1.7", ":1.8"
+	x := mprisPrefix + "example.x"
+	tr, calls := scanned(t, &syncBuffer{}, map[string]string{x: a}, nil)
+
+	var evs []mixer.Event
+	for _, sig := range []*dbus.Signal{ownerSignal(x, "", a), ownerSignal(x, a, b), ownerSignal(x, b, a)} {
+		evs = append(evs, tr.signal(sig)...)
+	}
+	want := []mixer.Event{
+		mixer.PlayerRemoved{BusName: x}, mixer.PlayerAdded{Player: found(x, b)},
+		mixer.PlayerRemoved{BusName: x}, mixer.PlayerAdded{Player: found(x, a)},
+	}
+	if !slices.Equal(evs, want) {
+		t.Errorf("events = %v, want %v", evs, want)
+	}
+	if got := tr.players[x].Connection; got != a || tr.nameOwner[x] != a {
+		t.Errorf("x is on %q, known owner %q; want %s", got, tr.nameOwner[x], a)
+	}
+	if got, want := drain(calls), append(readsOf(b), readsOf(a)...); !slices.Equal(got, want) {
+		t.Errorf("bus calls = %v, want %v", got, want)
+	}
+}
+
+// A wait for the name's current owner outlives a former owner's replayed
+// changes. A wait for an owner that is no longer the known one ends without a
+// read; follows keeps such a wait from arising, so this is the second line
+// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_AFormerOwnerNeitherEndsNorTakesAWait(t *testing.T) {
+	const former, current, other = ":1.6", ":1.7", ":1.8"
+	z, y := mprisPrefix+"example.z", mprisPrefix+"example.y"
+	tr, calls := scanned(t, &syncBuffer{}, map[string]string{z: current},
+		map[string]string{current: "org.freedesktop.DBus.Error.NoSuchObject"})
+	if tr.pending[z].owner != current {
+		t.Fatalf("after the scan z waits %+v, want a wait for %s", tr.pending[z], current)
+	}
+
+	for _, sig := range []*dbus.Signal{ownerSignal(z, "", former), ownerSignal(z, former, other)} {
+		if evs := tr.signal(sig); len(evs) != 0 {
+			t.Errorf("replay %v = %v, want no event", sig.Body, evs)
+		}
+		if w, waits := tr.pending[z]; !waits || w.owner != current {
+			t.Errorf("after replay %v z waits %+v, %v; want the wait for %s", sig.Body, w, waits, current)
+		}
+	}
+
+	tr.nameOwner[y] = current
+	tr.pending[y] = waiting{owner: former, reads: 1, due: time.Now()}
+	if evs := tr.retry(y); len(evs) != 0 {
+		t.Errorf("retry of a former owner = %v, want no event", evs)
+	}
+	if _, waits := tr.pending[y]; waits {
+		t.Error("the former owner's wait is still pending")
+	}
+	if got := drain(calls); len(got) != 0 {
+		t.Errorf("bus calls = %v, want none", got)
+	}
+}
+
+// When a wait is due while a handover of its name is queued, the handover is
+// handled first: the waiting owner's wait ends and it is never read, and the
+// new owner is published (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_AQueuedSignalGoesBeforeADueRetry(t *testing.T) {
+	const a, b = ":1.7", ":1.8"
+	x := mprisPrefix + "example.x"
+	tr, calls := scanned(t, &syncBuffer{}, map[string]string{x: a},
+		map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"})
+	w, waits := tr.pending[x]
+	if !waits {
+		t.Fatal("x does not wait after the scan")
+	}
+	w.due = time.Now().Add(-time.Millisecond)
+	tr.pending[x] = w
+
+	signals := make(chan *dbus.Signal, 1)
+	signals <- ownerSignal(x, a, b)
+	evs := tr.due(signals, x)
+	if want := []mixer.Event{mixer.PlayerAdded{Player: found(x, b)}}; !slices.Equal(evs, want) {
+		t.Errorf("due = %v, want %v", evs, want)
+	}
+	if got := drain(calls); !slices.Equal(got, readsOf(b)) {
+		t.Errorf("bus calls = %v, want only the reads of %s, never %s", got, b, a)
+	}
+	if _, waits := tr.pending[x]; waits {
+		t.Errorf("x still waits: %+v", tr.pending[x])
+	}
+}
+
+// The known owner's release removes its name; a release that names another
+// owner is older and is ignored (MEDIA-01, ADR 0018, #278).
+func TestMEDIA01_OnlyTheKnownOwnersReleaseRemovesTheName(t *testing.T) {
+	const a, b = ":1.7", ":1.8"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	tr, _ := scanned(t, &syncBuffer{}, map[string]string{x: a, y: a}, nil)
+
+	if evs, want := tr.signal(ownerSignal(x, a, "")), []mixer.Event{mixer.PlayerRemoved{BusName: x}}; !slices.Equal(evs, want) {
+		t.Errorf("the owner's release = %v, want %v", evs, want)
+	}
+	if _, known := tr.nameOwner[x]; known {
+		t.Errorf("x still has the known owner %q after its release", tr.nameOwner[x])
+	}
+	if evs := tr.signal(ownerSignal(y, b, "")); len(evs) != 0 {
+		t.Errorf("another owner's release = %v, want no event", evs)
+	}
+	if got := tr.players[y].Connection; got != a {
+		t.Errorf("y is on %q, want %s", got, a)
+	}
+}

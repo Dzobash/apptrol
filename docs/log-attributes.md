@@ -103,6 +103,9 @@ Apptrol's own:
 | `apptrol.player.ignored_reason` | Why a media player is never used: `other_device` (e.g. a phone through KDE Connect), `proxy` (`playerctld`) or `duplicate` (`plasma-browser-integration`) |
 | `apptrol.player.command` | `Play`, `Pause`, `Stop`, `Next` or `Previous`, sent to a media player |
 | `apptrol.player.selection` | How the media keys chose their player: `most_recent`, or `pinned` with `[media] player` |
+| `apptrol.player.owner_old` | On `media player name change already seen; skipped` (debug): the owner the skipped change names as former, a connection's unique name such as `:1.7` (`""` for none); on `media player wait ended; its name has another owner now`: the owner the wait was for (#278) |
+| `apptrol.player.owner_new` | On `media player name change already seen; skipped`: the owner the skipped change names as new (`""` for none) (#278) |
+| `apptrol.player.owner_known` | The owner Apptrol knows for the player name, from the startup scan or the last change it applied (`""` for none); a change that does not start from it is older and is skipped (#277, #278) |
 | `apptrol.session.bus_address` | The system bus Apptrol connected to, to learn when the computer wakes up and whether the screen is locked |
 | `apptrol.session.resend` | After a wake-up, which repeat of sending every LED this is: `1`, `2` or `3` (0.5, 2 and 5 seconds after waking up; debug) |
 | `apptrol.session.id` | logind's id of your graphical login session, whose lock state Apptrol follows; on `apptrol.seat.front` records, the session in front |
