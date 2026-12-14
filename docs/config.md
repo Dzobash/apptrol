@@ -21,8 +21,10 @@ Apptrol reads a single [TOML](https://toml.io) file:
 
 A complete example is in [`examples/config.toml`](https://github.com/Dzobash/apptrol/blob/main/examples/config.toml).
 
-> This page describes the Phase 1 format. Sections marked *(later)* are reserved and
-> will be documented when the phase that uses them is built.
+> This page describes the development branch. The latest stable release is v0.3.0;
+> default input following, output `player` lists and section-specific `list` commands
+> are unreleased and do not work in v0.3.0. Use an input `match` list and `apptrol list`
+> there. Sections marked *(later)* are reserved for future work.
 
 ---
 
@@ -96,6 +98,14 @@ Every attribute and error type is in [Log attributes](log-attributes.md).
 | `max_size` | string | `"10MB"` | Rotate when the file reaches this size (`KB`, `MB`, `GB`). |
 | `max_files` | integer | `5` | Number of rotated files to keep. |
 
+When file output is enabled, choose a path separate from your configuration file
+(including any path selected with `--config`) and `$XDG_STATE_HOME/apptrol/state.json`
+(default `~/.local/state/apptrol/state.json`). A link to either file also conflicts, and
+so does a configuration or state file that rotation could rename or remove: one in the
+log's folder named like its numbered files (`apptrol.log.1` to `apptrol.log.100`), one
+inside a folder with such a name, or one linked to such a name.
+`apptrol check` reports the conflict, and a rejected reload keeps the previous settings.
+
 **Logging to `/var/log`.** Apptrol runs as your user, and normal users cannot write to
 `/var/log`. To use it, create a directory owned by your user once:
 
@@ -140,8 +150,8 @@ match = ["Test speaker"]
 |---|---|---|---|
 | `name` | string | the id | Display name, used in logs (and later in popups and `apptrol setup`). |
 | `match` | list of strings | — | Required for apps; for inputs and outputs, choose either this or `device`. A nonempty list of case-insensitive name fragments. See below. |
-| `device` | string | — | Inputs and outputs only. `"default"` selects the audio server's default device of that kind; no other value is accepted. Set exactly one of `match` and `device`. |
-| `player` | list of strings | — | `[outputs]` with `match` only. Name fragments of the media players whose sound goes to this output; R on its column then plays and pauses them. See [An output's media player](#an-outputs-media-player-player). |
+| `device` | string | — | Outputs (since v0.3.0) and inputs (unreleased) only. `"default"` selects the audio server's default device of that kind; no other value is accepted. Set exactly one of `match` and `device`. |
+| `player` | list of strings | — | Unreleased. `[outputs]` with `match` only. Name fragments of the media players whose sound goes to this output; R on its column then plays and pauses them. See [An output's media player](#an-outputs-media-player-player). |
 | `max_volume` | integer | `100` | Volume in percent with the control at the top, from 1 to 150. The control spans 0 to this value: with `150`, the middle is 75 %. Below 100 it works as a cap, e.g. `80` for games that are always too loud. Above 100 the audio is amplified in software and can distort; read [Hearing safety](#hearing-safety) first. |
 | `talk_over_volume` | integer | `25` | `[inputs]` only. The volume in percent (0–100) that apps go down to during talk-over (see [Buttons](#layoutsnamebuttons)). Apps already below it stay where they are. |
 
@@ -161,6 +171,8 @@ output's id. R on an output column can be `off` (the default) or a launcher; wit
 the output ([below](#an-outputs-media-player-player)).
 
 ### The default input (`device = "default"`)
+
+**Unreleased:** v0.3.0 rejects `device` on inputs; use `match` there.
 
 ```toml
 [inputs.mic]
@@ -193,6 +205,10 @@ and M's LED is off. When the overlap ends, each fixed input gets its own positio
 mute back. For 3 seconds after a microphone appears, the adapter defends the owner's
 volume and mute against the server's late restore; after that, outside mutes are taken
 over normally (`hold_to_talk` still decides its own mute).
+
+Two inputs that both use `device = "default"` always collide in the same way: an earlier
+control owns the default microphone whenever there is one, so the later control never
+controls anything, and `apptrol check` and the log warn about it, naming both controls.
 
 ### What an output control does
 
@@ -245,6 +261,8 @@ what you hear:  Spotify 80 % × Speakers 50 %  ≈ 40 %
   ```
 
 ### An output's media player (`player`)
+
+**Unreleased:** v0.3.0 does not accept `player` on outputs.
 
 Some players send their sound into an output of their own, a virtual sink, instead of to
 a sound card, while their player keeps the name of the app it stands in for. A slider on
@@ -345,6 +363,10 @@ Put the main volume on an earlier control than your fixed outputs if it should a
 work; on a later one, it does nothing while the default is a device an earlier control
 holds.
 
+Two outputs that both use `device = "default"` are not this case: they want the same
+device whenever there is one, so the later control never controls anything, and
+`apptrol check` and the log warn about it, naming both controls.
+
 Read [Hearing safety](#hearing-safety) before you put your speakers or headphones on a
 control: the first move sets their volume at once.
 
@@ -429,7 +451,8 @@ Example Quest    NAME FMOD Ex App, BINARY ExampleQuest.exe "ExampleQuest"
 ```
 
 So don't guess the name, copy it: start the app, let it play a sound, run
-`apptrol list` (or `apptrol list playing`, which prints only this section, LAUNCH-16),
+`apptrol list` (or, in the unreleased development version, `apptrol list playing`,
+which prints only this section, LAUNCH-16),
 and put a part of its NAME or BINARY into `match`. Avoid parts that many
 apps share: every game through Proton or Wine has the BINARY `wine64-preloader`, and
 `FMOD Ex App` is an audio engine used by many games, not one game's name.
@@ -442,6 +465,7 @@ apps share: every game through Proton or Wine has the BINARY `wine64-preloader`,
 Use `apptrol list` for device names and descriptions of inputs and outputs; `*` marks
 the output the system uses right now. `apptrol list outputs` and `apptrol list inputs`
 print only that section, `apptrol list playing` only the playing apps (LAUNCH-16).
+These section-specific commands are unreleased; v0.3.0 uses `apptrol list`.
 Without Apptrol, the audio server also lists the
 names:
 
@@ -492,6 +516,13 @@ control, in the order slider1 to slider8, then knob1 to knob8; the other app's c
 nothing for it. `apptrol check` and the log warn when two match lists overlap in this way
 (one fragment contains the other, such as `"fire"` and `"firefox"`).
 
+**Two controls that follow the default device always collide.** Two outputs, or two inputs,
+that both set `device = "default"` want the same device whenever the audio server has one,
+and an earlier control owns it (in the order slider1–slider8, then knob1–knob8), so the
+later control never controls anything. `apptrol check` and the log warn about that too,
+naming both controls. A default and a fixed target may still share a device; the sections
+on the default input and the default output above say how that behaves.
+
 Run `apptrol list` to see the exact names of everything that is currently playing, every
 input and every output device, and which control each one is on.
 
@@ -516,6 +547,8 @@ Rules checked on load:
 - A target may be assigned to only one control per layout.
 - Unassigned controls do nothing.
 - Apps whose match lists overlap get a warning (see "One app per stream" above).
+- Two controls of one kind that both follow the default device get a warning too (see
+  "One app per stream" above).
 
 ## `[layouts.<name>.buttons]`
 
@@ -580,10 +613,20 @@ when talk-over ends.
 |---|---|
 | `app` | A desktop ID, e.g. `"com.obsproject.Studio"` or `"firefox_firefox"` (`apptrol list apps` shows them). |
 | `command` | A program and its arguments, run without a shell: `["konsole", "-e", "htop"]`. Use `["sh", "-c", "…"]` for pipes. |
-| `if_running` | `"start"` (default): start it on every press. `"skip"`: not if it already runs. |
+| `if_running` | `"start"` (default): start it on every press. `"skip"`: not if it already runs, and not if Apptrol cannot tell (systemd or the process list could not be read); the log then has a warning. |
 | `when_locked` | `false` (default): the button starts nothing while the screen is locked. `true`: it does, for anyone at the controller; see below. |
 
 Set `app` or `command`, not both.
+
+**When a desktop file breaks** — a dangling symlink, or a file larger than the 4 MiB
+read cap — the app counts as not installed. `apptrol list apps` and `apptrol check`
+print one line per skipped file on stderr, `warning: skipped <file>: <reason>`,
+leaving what they print on stdout unchanged; Apptrol itself logs the
+`desktop file could not be read` warning wherever it reads the installed apps: at
+startup and on a reload for every rejected file, and when a launcher button is
+pressed only about the pressed app's own desktop file, where the warning explains
+the `app could not be started` record that follows. A button with `command` instead
+of `app` never reads desktop files.
 
 **At the lock screen** launchers start nothing: the lock screen does not stop the
 controller, and an app or command started there runs unseen, by whoever pressed the
@@ -701,7 +744,9 @@ similar wrappers, and inside `sh -c "…"` text:
 | Root in a terminal | `sudo …`, `su …`, `doas …` | They ask for the password in a terminal, which a launcher does not have. Use `pkexec` (it asks in a dialog) or the app's desktop ID |
 
 Everything else is allowed, e.g. `rm -rf /tmp/cache`, `pkexec synaptic` or
-`["sh", "-c", "pgrep spotify || spotify"]`. The error names the group:
+`["sh", "-c", "pgrep spotify || spotify --audio-api=pulseaudio"]` (the option keeps
+Spotify's volume after a track change, see [Known issues](known-issues.md#spotify-resets-its-volume-when-the-track-changes)).
+The error names the group:
 
 ```text
 layouts.default.buttons.r4.command: blocked: deletes all your files ("rm -rf /" or "rm -rf ~"); see "Blocked commands" in docs/config.md

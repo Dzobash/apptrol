@@ -18,6 +18,9 @@ COVERAGE_MIN ?= 75
 # go-licenses lists the libraries compiled into the binary with their licenses (#33).
 GO_LICENSES := github.com/google/go-licenses/v2@v2.0.1
 
+# The workflow pins mirror this version (QA-01, ADR 0013).
+override GORELEASER_VERSION := v2.20.6
+
 .PHONY: all check check-portable appstream build test test-audio test-desktop test-launcher cover vet fmt lint vulncheck third-party-licenses snapshot release-check clean help
 
 all: check build ## Run all checks, then build
@@ -100,8 +103,11 @@ appstream: ## Validate the AppStream metadata (skipped without appstreamcli)
 		appstreamcli validate --no-net packaging/appstream/*.metainfo.xml; \
 	else echo "appstreamcli not installed; AppStream check skipped (CI runs it)"; fi
 
-vulncheck: ## Check dependencies for known vulnerabilities
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+# govulncheck is pinned in the tools module and kept current by Dependabot, so
+# no @latest here (STD-32); the scanner exits non-zero on findings or errors,
+# and that fails the target (QA-01, QA-05, ADR 0050).
+vulncheck: ## Check dependencies for known vulnerabilities with the govulncheck pinned in tools/
+	GOENV=off GOWORK=off GOFLAGS=-mod=readonly go -C tools run golang.org/x/vuln/cmd/govulncheck -C .. ./...
 
 third-party-licenses: ## Write THIRD_PARTY_LICENSES: every bundled library's license, and Go's; fail on an unknown or restricted license
 	go run $(GO_LICENSES) check ./cmd/apptrol --ignore $(PKG) --disallowed_types=forbidden,restricted,unknown
@@ -125,10 +131,29 @@ third-party-licenses: ## Write THIRD_PARTY_LICENSES: every bundled library's lic
 		cat packaging/licenses/go.LICENSE; } >> THIRD_PARTY_LICENSES
 	@echo "THIRD_PARTY_LICENSES: $$(grep -c '^License:' THIRD_PARTY_LICENSES) components"
 
-snapshot: ## Trial release build into dist/, publishes nothing (needs the goreleaser version CI pins, docs/releasing.md)
+# Go module installs report the tag with "v", official binaries report the bare version.
+.PHONY: check-goreleaser-version
+check-goreleaser-version:
+	@found='goreleaser not found on PATH'; \
+	if command -v goreleaser >/dev/null 2>&1; then \
+		if output=$$(goreleaser --version 2>/dev/null); then \
+			found=$$(printf '%s\n' "$$output" | awk '$$1 == "GitVersion:" && NF == 2 { print $$2 }'); \
+			found=$${found:-no GitVersion reported}; \
+		else \
+			found='goreleaser --version failed'; \
+		fi; \
+	fi; \
+	if [ "$${found#v}" != "$(patsubst v%,%,$(GORELEASER_VERSION))" ]; then \
+		printf 'GoReleaser required: %s. Found: %s\n' '$(GORELEASER_VERSION)' "$$found" >&2; \
+		echo 'Install: go install github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)' >&2; \
+		echo 'Select that binary on PATH. See docs/releasing.md#trying-it-locally-first.' >&2; \
+		exit 1; \
+	fi
+
+snapshot: check-goreleaser-version ## Trial release build into dist/, publishes nothing (needs the goreleaser version CI pins, docs/releasing.md)
 	goreleaser release --snapshot --clean
 
-release-check: ## Validate .goreleaser.yaml (needs the goreleaser version CI pins, docs/releasing.md)
+release-check: check-goreleaser-version ## Validate .goreleaser.yaml (needs the goreleaser version CI pins, docs/releasing.md)
 	goreleaser check
 
 clean: ## Remove build and coverage output

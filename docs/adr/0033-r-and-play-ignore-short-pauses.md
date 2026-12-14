@@ -81,12 +81,14 @@ LED new: ●●●●●●●●●●●●●○○○○○○○○○○�
 - 2026-12-05: Player names on one D-Bus connection are **one program** (ADR 0018's
   #254 note): they share one status, one hold and one `Pause`. A pause Apptrol asked
   for through any name darkens the LEDs at once, and R or ▶ decides from the
-  program's status, also between the names' updates. The hold belongs to the program,
-  so `PlayerPauseSettled` is matched by `Seq` alone, not by bus name (point 4). The
-  action and both debug lines name a name of the program that is not ignored, the one
-  that paused when they can, and never an ignored one: a short pause is logged under
-  the name whose `Playing` ended it, and a hold that settles after its name left or
-  changed owner under a name that remains. The 2026-11-03 rule above applies when
+  program's status, also between the names' updates. The hold belongs to the program:
+  its wait (ADR 0051 replaced `HoldPauseLED` and `PlayerPauseSettled` with `After` and
+  `Elapsed`) is keyed by the D-Bus connection, or by the bus name of a player without
+  one, not by one bus name (point 4), so it still settles after the name it started
+  under left. Both debug lines name a name of the program that is not ignored and
+  never an ignored one: a short pause is logged under the name whose `Playing` ended
+  it, and a hold that settles under the first such name by bus name, also after the
+  name it started under left or changed owner. The 2026-11-03 rule above applies when
   **every** name of the program is ignored. A name whose status could not be read
   (empty) never replaces the program's known status, and the adapter reads a new
   name's properties through its owner's unique name, so a name that moved on before

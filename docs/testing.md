@@ -22,7 +22,7 @@ of [requirements.md](requirements.md#51-quality-assurance).
 | `make test-clean` | Removes the folders and logs that failed container runs keep (`.tmp/run-*`, `.audit/logs/`), in this checkout only; starts no container (QA-18) |
 | `make container-run RECIPE=sample` | Runs a reviewed recipe with the same fixed restrictions and audit record |
 | `make cover` | Tests with coverage; fails below the minimum; writes `coverage.html` to open in a browser |
-| `make vulncheck` | Scans dependencies for known vulnerabilities |
+| `make vulncheck` | Scans dependencies for known vulnerabilities with the govulncheck pinned in `tools/` ([ADR 0050](adr/0050-pin-govulncheck-in-a-tools-module.md)) |
 | `make lint` | `golangci-lint` only ([install it](https://golangci-lint.run/welcome/install/) first) |
 
 The format check and the log-call audit skip directories whose names start with `.` or
@@ -40,9 +40,9 @@ Every push to `main` and every pull request runs [`.github/workflows/ci.yml`](ht
 | **Test** | Starts a headless PipeWire (PipeWire, then WirePlumber and pipewire-pulse, waiting until each is ready; their logs are printed when a step fails), then `go vet` and all tests including the audio integration tests, with the race detector, on the minimum Go version and the latest stable; coverage report in the job summary; fails below the minimum |
 | **Fuzz** | Runs every fuzz test (config, saved state, MIDI decoding, mixer) for 20 seconds |
 | **Systemd in containers** | `make test-systemd AGENT=ci`: the shipped binary and service unit's Status line in rootless Ubuntu 26.04 and Fedora 44, with build and runtime limit proofs; a per-distro result/time table in the job summary and `.audit/` upload run even on failure (SVC-13, QA-16). A required check since 2026-10-29 (#172, [ADR 0034](adr/0034-containers-through-one-script.md#required-check--2026-10-29)). |
-| **Vulnerability check** | `govulncheck` |
+| **Vulnerability check** | `make vulncheck`: govulncheck, pinned in `tools/` and kept current by Dependabot ([ADR 0050](adr/0050-pin-govulncheck-in-a-tools-module.md)) |
 | **Build** | Builds the Linux binary, runs `apptrol --version`, cross-compiles the portable packages for Windows without cgo (`make check-portable`, NFR-11), and checks third-party licenses |
-| **Packaging** | `goreleaser check`, then the whole release as a snapshot (`make snapshot`: binaries, archives, .deb, .rpm; nothing is published, no secrets), then `lintian` on the .deb. Lintian errors fail the job; warnings and informational tags are only printed. Suppressed tags, each with its reason, are in the job's comments (NFR-05, NFR-08, NFR-09, #146) |
+| **Packaging** | `make release-check` and `make snapshot` with the pinned GoReleaser, followed by checksums and internal Debian/RPM version ordering for amd64 and arm64. `lintian` checks the Debian packages. Errors fail the job. Warnings and informational tags are printed, and the job comments explain each suppression (NFR-05, NFR-08, NFR-09, #146, #312) |
 
 The Packaging job has no path filter: the ruleset on `main` wants its checks on every
 pull request, and a skipped job would count as missing. `go test ./packaging` also keeps
@@ -257,15 +257,22 @@ container starts from the same image and has no `apptrol` file yet (a leftover f
 the run). Inside, the check:
 
 - picks the one package for the container's own architecture whose file name carries
-  `snapshot.<hash>`, where the hash (seven or more digits, whatever length GoReleaser
-  chose) starts this checkout's full commit (`test/container/pick-package.sh`); a
+  `snapshot.g<hash>` or the older `snapshot.<hash>`, where the hash (seven or more
+  hex digits, whatever length GoReleaser chose) starts this checkout's full commit
+  (`test/container/pick-package.sh`); a
   snapshot left in `dist/` by an earlier commit, a second match or no match fails with
   "run make snapshot". The runner passes the full commit, because the length of Git's
   short form depends on the checkout's own `core.abbrev`;
 - installs it with `apt-get install --no-install-recommends` or
   `dnf install --disablerepo='*'`, which also runs the package's maintainer script;
 - checks that the package manager owns `/usr/bin/apptrol` and the unit
-  (`dpkg -S`, `rpm -qf`), and that the package's version equals `apptrol --version`;
+  (`dpkg -S`, `rpm -qf`), that the package's `~snapshot` version matches the
+  `-snapshot` version in `apptrol --version`,
+  and that the binary's embedded `(commit <rev>, built ...)` revision is at least
+  7 hexadecimal digits and matches the start of this checkout's full commit
+  (proving a 7-hex-digit / 28-bit prefix match, since `internal/version/version.go`
+  abbreviates `Commit` to 7 characters, and rejecting missing or unusable revision
+  evidence);
 - then runs the Status checks of `status.sh`, with the unit from the package.
 
 The maintainer script runs as root, but only inside the container: root there is your
@@ -360,7 +367,10 @@ the package format.
 
 Status-line tests in `internal/service/status_solo_test.go` use fake adapters to
 exercise solo on, off and moved, stream cork/uncork and removal/addition, MPRIS
-play/pause and removal, and controller disconnect/release (SVC-13). Playing means
+play/pause and removal, the session bus disconnecting (players are forgotten until
+the reconnect's snapshot, #297), and controller disconnect/release (SVC-13). The
+adapter side of a bus outage is `TestDESK02_BusDisconnectClearsStalePlaybackIndicators`,
+which drives `Bus.Run` through fake connect and session hooks. Playing means
 any matched uncorked stream or any matched player reporting `Playing`; unrelated
 apps do not count, and changes that leave the text unchanged send no Status line.
 Saved solo is covered with the same read-only mixer state. Run
@@ -610,6 +620,9 @@ file system fail on demand. [TC-LOG-001 and TC-LOG-002](testing/cases/log.md) li
 tests; [TC-LOG-003](testing/cases/log.md#tc-log-003--a-deleted-log-file-comes-back-without-a-restart)
 deletes the log file on an installed candidate, with the `log-file` fixture, and checks
 that it comes back without a restart or reload.
+[TC-LOG-004](testing/cases/log.md#tc-log-004--file-logging-protects-the-configuration-and-saved-state)
+lists the tests that reject a log path leading to the configuration or saved-state file,
+or a configuration file at one of the log's archive names (#298).
 
 ## Manual hardware checklist
 
@@ -642,7 +655,7 @@ read all users' logs in one timeline (as a member of the `adm` group, as the fir
 Ubuntu is):
 
 ```bash
-journalctl _SYSTEMD_USER_UNIT=apptrol.service --since "18:00" | grep -E "front|releas|taking|stays with|controller (connected|released)|still held|ERRO"
+journalctl _SYSTEMD_USER_UNIT=apptrol.service --since "18:00" | grep -E "front|releas|taking|stays with|controller (connected|released)|still held|ERROR"
 ```
 
 ### Phase 1

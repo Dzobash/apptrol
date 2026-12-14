@@ -143,12 +143,12 @@ func TestMEDIA09_PhonePlayersDoNotLightR(t *testing.T) {
 // ---- a short pause does not blink R and ▶ (MEDIA-09, ADR 0033) ----------------
 
 // pauseDelayOver models the service's timer: the delay of the player's latest
-// HoldPauseLED is over.
+// The pause wait requested by After is over.
 func (w *world) pauseDelayOver(busName string) {
 	w.t.Helper()
 	for i := len(w.holds) - 1; i >= 0; i-- {
-		if w.holds[i].BusName == busName {
-			w.do(PlayerPauseSettled{BusName: busName, Seq: w.holds[i].Seq})
+		if w.holds[i].Reason == WaitPlayerPause && w.holds[i].Key == busName {
+			w.do(Elapsed(w.holds[i]))
 			return
 		}
 	}
@@ -201,7 +201,7 @@ func TestMEDIA09_AnOldDelayDoesNotEndANewerPause(t *testing.T) {
 	first := w.holds[0]
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPlaying})
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused}) // a second seek
-	w.do(PlayerPauseSettled{BusName: tab.BusName, Seq: first.Seq})        // the first timer fires
+	w.do(Elapsed(first))                                                  // the first timer fires
 	w.wantLEDs(2, false, false, true)                                     // the second pause has not lasted yet
 	w.pauseDelayOver(tab.BusName)
 	w.wantLEDs(2, false, false, false)
@@ -217,7 +217,7 @@ func TestMEDIA09_StoppedAndRemovedPlayersDarkenAtOnce(t *testing.T) {
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused})
 	w.do(PlayerRemoved{BusName: tab.BusName})
 	w.wantLEDs(2, false, false, false)
-	w.do(PlayerPauseSettled{BusName: tab.BusName, Seq: w.holds[0].Seq}) // a timer for a gone player
+	w.do(Elapsed(w.holds[0])) // a timer for a gone player
 	w.wantLEDs(2, false, false, false)
 }
 
@@ -287,7 +287,7 @@ func TestMEDIA09_ATimerOfARemovedPlayerDoesNotEndTheHoldOfItsReplacement(t *test
 			old := w.holds[0]
 			replace(w, tab)
 			w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused}) // the new player's first pause
-			w.do(PlayerPauseSettled{BusName: tab.BusName, Seq: old.Seq})          // the old timer fires
+			w.do(Elapsed(old))                                                    // the old timer fires
 			w.wantLEDs(2, false, false, true)
 			w.pauseDelayOver(tab.BusName)
 			w.wantLEDs(2, false, false, false)
@@ -304,7 +304,9 @@ func TestMEDIA09_LOG15_AnIgnoredPlayersPauseLogsNoLEDMessage(t *testing.T) {
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPaused})
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPlaying}) // a short pause
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPaused})
-	w.do(PlayerPauseSettled{BusName: phonePlayer.BusName, Seq: 2}) // the live hold's timer: without the fix it would log "pause shown on the LEDs"
+	// Without the fix the two pauses would log both LED messages, even
+	// though neither pause can change an LED (MEDIA-09, LOG-15, ADR 0033).
+	w.do(Elapsed{Reason: WaitPlayerPause, Key: phonePlayer.BusName, Seq: 2})
 	if len(w.holds) != 0 {
 		t.Errorf("pause delays asked for an ignored player = %v, want none", w.holds)
 	}
@@ -473,7 +475,7 @@ func TestMEDIA09_OneProgramRunsOnePauseDelayAndSettlesIfFirstNameLeaves(t *testi
 	w.wantLEDs(2, false, false, true) // still holding for b
 	w.wantPlayLED(true)
 
-	w.do(PlayerPauseSettled(h))
+	w.do(Elapsed(h))
 	w.wantLEDs(2, false, false, false)
 	w.wantPlayLED(false)
 	if got := w.noticesNamed("pause shown on the LEDs"); len(got) != 1 {
@@ -546,7 +548,7 @@ func TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches(t *testing.
 		// Even if a leaves, b joined the running hold and settles with it.
 		w.do(PlayerRemoved{BusName: a.BusName})
 		w.wantLEDs(2, false, false, true)
-		w.pauseDelayOver(a.BusName)
+		w.pauseDelayOver(":1.7")
 		w.wantLEDs(2, false, false, false)
 	})
 
@@ -559,7 +561,7 @@ func TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches(t *testing.
 		// Name a is handed over to a new connection :1.9 that is Playing.
 		w.do(PlayerAdded{Player: withConn(player("firefox.a", "Other", ""), ":1.9")})
 		// Settling :1.7's hold must darken b without touching a on :1.9.
-		w.pauseDelayOver(a.BusName)
+		w.pauseDelayOver(":1.7")
 		w.wantLEDs(2, false, false, true) // a on :1.9 is still playing
 		w.do(PlayerRemoved{BusName: a.BusName})
 		w.wantLEDs(2, false, false, false) // b on :1.7 already settled dark
@@ -568,8 +570,8 @@ func TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches(t *testing.
 
 // When a program owns both an ignored name (MEDIA-02) and a matched name on
 // one D-Bus connection, an outside pause arriving on the ignored name first
-// starts one hold naming the matched player, never the ignored one, and logs
-// the matched player (MEDIA-02, MEDIA-09, ADR 0033, #278).
+// starts one hold for the program (keyed by its connection) and logs the
+// matched player, never the ignored one (MEDIA-02, MEDIA-09, ADR 0033, #278).
 func TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold(t *testing.T) {
 	w := started(t)
 	ignored := withConn(player("kdeconnect.mpris_x", "Remote", ""), ":1.7")
@@ -582,14 +584,14 @@ func TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold(t *testing.T) 
 	// Outside pause arrives on the ignored name first, then on the matched name.
 	w.do(PlayerStatusChanged{BusName: ignored.BusName, Status: StatusPaused})
 	w.do(PlayerStatusChanged{BusName: matched.BusName, Status: StatusPaused})
-	if len(w.holds) != 1 || w.holds[0].BusName != matched.BusName {
-		t.Fatalf("pause delays asked for = %v, want 1 for %s", w.holds, matched.BusName)
+	if len(w.holds) != 1 || w.holds[0].Key != ":1.7" {
+		t.Fatalf("pause delays asked for = %v, want 1 for the program (:1.7)", w.holds)
 	}
 	w.wantLEDs(2, false, false, true)
 	w.wantPlayLED(true)
 
 	// After the settle, R and ▶ go dark and the debug log names the matched player.
-	w.do(PlayerPauseSettled(w.holds[0]))
+	w.do(Elapsed(w.holds[0]))
 	w.wantLEDs(2, false, false, false)
 	w.wantPlayLED(false)
 	got := w.noticesNamed("pause shown on the LEDs")
@@ -606,8 +608,8 @@ func TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold(t *testing.T) 
 	w.holds = nil
 	w.notices = nil
 	w.do(PlayerStatusChanged{BusName: ignored.BusName, Status: StatusPaused})
-	if len(w.holds) != 1 || w.holds[0].BusName != matched.BusName {
-		t.Fatalf("short pause delays asked for = %v, want 1 for %s", w.holds, matched.BusName)
+	if len(w.holds) != 1 || w.holds[0].Key != ":1.7" {
+		t.Fatalf("short pause delays asked for = %v, want 1 for the program (:1.7)", w.holds)
 	}
 	w.do(PlayerStatusChanged{BusName: ignored.BusName, Status: StatusPlaying})
 	short := w.noticesNamed("short pause not shown on the LEDs")
@@ -619,7 +621,7 @@ func TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold(t *testing.T) 
 
 // When the matched name of a multi-name program is removed mid-hold while an
 // ignored name stays on the same D-Bus connection, the hold is cleared at once
-// so LEDs are dark and a later PlayerPauseSettled does nothing and logs no
+// so LEDs are dark and a later Elapsed does nothing and logs no
 // "pause shown on the LEDs" line (MEDIA-02, MEDIA-09, ADR 0033, #278).
 func TestMEDIA02_MEDIA09_RemovingMatchedNameClearsHoldWhileIgnoredStays(t *testing.T) {
 	t.Run("ignored name stays alone after removal", func(t *testing.T) {
@@ -637,11 +639,11 @@ func TestMEDIA02_MEDIA09_RemovingMatchedNameClearsHoldWhileIgnoredStays(t *testi
 		w.do(PlayerRemoved{BusName: matched.BusName})
 		w.wantLEDs(2, false, false, false)
 		w.wantPlayLED(false)
-		if st := w.m.players[ignored.BusName].state; st.holding || st.ledPlaying {
-			t.Errorf("hold still active after matched name left: holding=%v ledPlaying=%v", st.holding, st.ledPlaying)
+		if st := w.m.players[ignored.BusName].state; st.holdKey != "" || st.ledPlaying {
+			t.Errorf("hold still active after matched name left: holdKey=%q ledPlaying=%v", st.holdKey, st.ledPlaying)
 		}
 
-		w.do(PlayerPauseSettled(h))
+		w.do(Elapsed(h))
 		w.wantLEDs(2, false, false, false)
 		w.wantPlayLED(false)
 		if len(w.last) != 0 {
@@ -673,7 +675,7 @@ func TestMEDIA02_MEDIA09_RemovingMatchedNameClearsHoldWhileIgnoredStays(t *testi
 		w.wantPlayLED(false)
 
 		w.notices = nil
-		w.do(PlayerPauseSettled(h))
+		w.do(Elapsed(h))
 		w.wantLEDs(2, false, false, false)
 		w.wantPlayLED(false)
 		if len(w.last) != 0 {

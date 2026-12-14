@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
 
@@ -49,9 +50,10 @@ type Mixer struct {
 
 	players        map[string]*playerInfo // media players by bus name (MEDIA-01, MEDIA-03)
 	playSeq        int                    // counts players starting to play (lastPlaying)
-	holdSeq        int                    // counts pause holds, over all players (MEDIA-09, ADR 0033)
+	waitSeq        uint64                 // counts waits over the whole mixer (ADR 0051)
+	waits          map[waitKey]uint64     // pending sequence by reason and key
 	deviceMuteSent map[string]bool        // last mute sent per device
-	leds           map[LED]bool           // last LED state sent
+	ledPatterns    map[LED]leds.Pattern   // last pattern requested for each LED
 	screen         ScreenState            // launchers start only while unlocked (LAUNCH-13, ADR 0024); media buttons send nothing while inactive (MEDIA-11, ADR 0030)
 	front          SeatChanged            // whose session is in front at the seat (SVC-08, ADR 0029)
 	released       bool                   // the controller was let go for another user (SVC-09)
@@ -88,8 +90,9 @@ func New(setup Setup, saved State) *Mixer {
 		outputMuteSent:   map[string]bool{},
 		defaultHeld:      map[string]Control{},
 		players:          map[string]*playerInfo{},
+		waits:            map[waitKey]uint64{},
 		deviceMuteSent:   map[string]bool{},
-		leds:             map[LED]bool{},
+		ledPatterns:      map[LED]leds.Pattern{},
 		screen:           ScreenUnknown,                    // until the session adapter knows: fail closed (LAUNCH-13, ADR 0024)
 		front:            SeatChanged{Front: FrontUnknown}, // until it knows: hold the controller as before (SVC-12)
 	}
@@ -357,8 +360,10 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.defaultInputChanged(&a, e.Name)
 	case ConfigChanged:
 		m.configChanged(&a, e.Setup)
-	case PlayerSnapshot, PlayerAdded, PlayerRemoved, PlayerStatusChanged, PlayerPauseSettled:
+	case PlayerSnapshot, DesktopDisconnected, PlayerAdded, PlayerRemoved, PlayerStatusChanged:
 		m.playersChanged(&a, e)
+	case Elapsed:
+		m.elapsed(&a, e)
 	}
 	return a
 }
@@ -972,25 +977,29 @@ func (m *Mixer) ledStates() []SetLED {
 			}
 		}
 		out = append(out,
-			SetLED{LED{Button: ButtonS, Column: col}, s},
-			SetLED{LED{Button: ButtonM, Column: col}, mu},
-			SetLED{LED{Button: ButtonR, Column: col}, r}) // LED-03
+			SetLED{LED{Button: ButtonS, Column: col}, leds.Steady(s)},
+			SetLED{LED{Button: ButtonM, Column: col}, leds.Steady(mu)},
+			SetLED{LED{Button: ButtonR, Column: col}, leds.Steady(r)}) // LED-03
 	}
 	for _, t := range AllTransport {
-		on := t == Play && m.mediaKeyPlaying()           // ▶ lit while the media-key player plays
-		out = append(out, SetLED{LED{Transport: t}, on}) // LED-06
+		on := t == Play && m.mediaKeyPlaying()                        // ▶ lit while the media-key player plays
+		out = append(out, SetLED{LED{Transport: t}, leds.Steady(on)}) // LED-06
 	}
 	return out
 }
 
-// syncLEDs sends LEDs that changed, or all of them when force is set (LED-07).
-func (m *Mixer) syncLEDs(a *actions, force bool) {
+// syncLEDs sends changes to the underlying patterns and requests a fresh
+// write of the whole rendered frame on a re-send (LED-07, LED-09).
+func (m *Mixer) syncLEDs(a *actions, resend bool) {
 	for _, l := range m.ledStates() {
-		if prev, ok := m.leds[l.LED]; ok && prev == l.On && !force {
+		if prev, ok := m.ledPatterns[l.LED]; ok && prev == l.Pattern {
 			continue
 		}
-		m.leds[l.LED] = l.On
+		m.ledPatterns[l.LED] = l.Pattern
 		a.add(l)
+	}
+	if resend {
+		a.add(ResendLEDs{})
 	}
 }
 
@@ -1217,6 +1226,7 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	m.reapplyOutputs(a, outBefore, oldControlOf, maxChanged)
 	m.applyChange(a, talkBefore, Control{}) // talk-over may have ended, or changed its volume
 	m.decideController(a)                   // at_login_screen may have changed (CFG-24)
+	a.add(ResendLEDs{})                     // reload also applies any saved state from startup (LED-07)
 	a.add(StateChanged{})
 }
 

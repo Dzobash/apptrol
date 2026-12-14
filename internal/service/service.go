@@ -21,6 +21,7 @@ import (
 	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/launcher"
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
 	"github.com/Dzobash/apptrol/internal/state"
@@ -52,9 +53,6 @@ type Session interface {
 type Launcher interface {
 	Launch(l mixer.LaunchApp)
 }
-
-// recordFlash is how long the Record LED lights up when it starts an app (LAUNCH-08).
-const recordFlash = 300 * time.Millisecond
 
 // Controller is the MIDI controller (internal/controller/rawmidi).
 type Controller interface {
@@ -134,17 +132,16 @@ const audioLEDResync = 2 * time.Second
 const playerPauseDelay = 500 * time.Millisecond
 
 type service struct {
-	o    Options
-	log  *slog.Logger // apptrol.component=service; see logFor for the others
-	logs map[string]*slog.Logger
-	m    *mixer.Mixer
-	ctl  Controller
-	port string
-	// flashEnd fires when the Record LED's flash is over (LAUNCH-08).
-	flashEnd <-chan time.Time
-	saver    *state.Saver
-	// events and actx let the pause delay's timers hand PlayerPauseSettled
-	// back to the loop; actx ends with the adapters (MEDIA-09).
+	o     Options
+	log   *slog.Logger // apptrol.component=service; see logFor for the others
+	logs  map[string]*slog.Logger
+	m     *mixer.Mixer
+	ctl   Controller
+	port  string
+	leds  *leds.Driver[mixer.LED]
+	saver *state.Saver
+	// Wait timers hand Elapsed events back to the loop until actx ends with
+	// the adapters (ADR 0051).
 	events chan<- mixer.Event
 	actx   context.Context
 	// The parts of the Status line (SVC-13): what the controller is doing, how
@@ -206,6 +203,7 @@ func Run(ctx context.Context, o Options) error {
 	})
 	s.saver.Loaded(saved)
 	s.ctl = o.NewController(s.port)
+	s.leds = leds.NewDriver(s.sendLED)
 
 	// The adapters get their own context: on shutdown they must keep running
 	// until solo has been ended and the LEDs are off.
@@ -254,9 +252,9 @@ func Run(ctx context.Context, o Options) error {
 		case <-ledResync:
 			ledResync = nil
 			s.handle(mixer.ControllerConnected{Resync: true})
-		case <-s.flashEnd:
-			s.flashEnd = nil
-			_ = s.ctl.SetLED(mixer.LED{Transport: mixer.Record}, false)
+			s.drawLEDs()
+		case <-s.leds.Wake():
+			s.drawLEDs()
 		case ev := <-events:
 			batch := []mixer.Event{ev}
 		more:
@@ -268,12 +266,17 @@ func Run(ctx context.Context, o Options) error {
 					break more
 				}
 			}
+			draw := false
 			for _, e := range Coalesce(batch) {
 				if _, ok := e.(mixer.AudioSnapshot); ok {
 					ledResync = time.After(o.LEDResync)
 				}
-				s.trackController(e)
-				s.handle(e)
+				if s.handle(e) {
+					draw = true
+				}
+			}
+			if draw {
+				s.drawLEDs()
 			}
 			s.updateStatus()
 		}
@@ -301,7 +304,7 @@ func (s *service) loadConfig() (*config.Config, []byte) {
 		log.Error("cannot read the configuration", logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, err))
 		return nil, nil
 	}
-	cfg, warnings, err := config.Parse(path, data)
+	cfg, warnings, err := s.parseConfig(data)
 	if err != nil {
 		s.invalidConfig("invalid configuration; waiting for a valid one (run `apptrol check`)", path, err)
 		return nil, data
@@ -312,6 +315,19 @@ func (s *service) loadConfig() (*config.Config, []byte) {
 	s.logButtons(cfg)
 	s.launcherWarnings(cfg)
 	return cfg, data
+}
+
+// parseConfig checks the log destination before startup or reload can apply
+// any settings (CFG-07, LOG-06).
+func (s *service) parseConfig(data []byte) (*config.Config, []config.Warning, error) {
+	cfg, warnings, err := config.Parse(s.o.ConfigPath, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cfg.Log.ValidateFilePath(s.o.ConfigPath, s.o.StatePath); err != nil {
+		return nil, nil, err
+	}
+	return cfg, warnings, nil
 }
 
 // logFor returns the logger for a component: every record says which part of
@@ -455,7 +471,7 @@ func (s *service) configChanged(ch config.Change) {
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
 		return
 	}
-	cfg, warnings, err := config.Parse(path, ch.Data)
+	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
 		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		return
@@ -472,6 +488,7 @@ func (s *service) configChanged(ch config.Change) {
 	waiting := s.m.Waiting()
 	s.controls = len(cfg.Layout().Assignments)
 	s.handle(mixer.ConfigChanged{Setup: cfg.Setup()})
+	s.drawLEDs()
 	s.updateStatus()
 	if waiting {
 		st := s.m.Snapshot()
@@ -542,11 +559,70 @@ func (s *service) updateStatus() {
 	s.o.Status.SetStatus(text)
 }
 
-// handle passes one event to the mixer and carries out its actions.
-func (s *service) handle(ev mixer.Event) {
-	for _, a := range s.m.Handle(ev) {
-		s.do(a)
+// handle passes one event to the mixer and carries out its actions. It reports
+// whether the LED frame needs drawing once the batch is handled (LED-10, ADR 0051).
+func (s *service) handle(ev mixer.Event) bool {
+	s.trackController(ev)
+	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
+		s.leds.Suspend()
 	}
+	draw := false
+	for _, a := range s.m.Handle(ev) {
+		switch a := a.(type) {
+		case mixer.SetLED:
+			s.leds.Set(a.LED, a.Pattern)
+		case mixer.ResendLEDs:
+			s.leds.Resend()
+		case mixer.StartLEDAnswer:
+			if s.connected {
+				s.leds.StartAnswer(a.LED, a.Answer)
+			}
+		case mixer.EndLEDAnswer:
+			s.leds.EndAnswer()
+		default:
+			s.do(a)
+			continue
+		}
+		draw = true
+	}
+	return draw
+}
+
+func (s *service) drawLEDs() {
+	if s.connected {
+		s.leds.Draw()
+	} else {
+		s.leds.Suspend()
+	}
+}
+
+// sendLED writes one LED for the driver and logs a failed write at debug level,
+// as ADR 0051 §9 and docs/log-attributes.md promise. The driver stops each draw
+// at the first failure and backs off, so this logs at most once per retry
+// (SVC-05, LED-10, ADR 0051).
+func (s *service) sendLED(led mixer.LED, on bool) error {
+	err := s.ctl.SetLED(led, on)
+	if err != nil && !errors.Is(err, rawmidi.ErrNotConnected) {
+		s.logFor(logattr.Controller).Debug("could not set an LED",
+			logattr.KeyLED, led.String(), logattr.Error(logattr.ErrLEDFailed, err))
+	}
+	return err
+}
+
+func (s *service) after(a mixer.After) {
+	var delay time.Duration
+	switch a.Reason {
+	case mixer.WaitPlayerPause:
+		delay = s.o.PauseDelay
+	default:
+		return
+	}
+	time.AfterFunc(delay, func() {
+		select {
+		case s.events <- mixer.Elapsed(a):
+		case <-s.actx.Done():
+		}
+	})
 }
 
 func (s *service) do(a mixer.Action) {
@@ -566,30 +642,12 @@ func (s *service) do(a mixer.Action) {
 			s.logFor(logattr.Audio).Warn("could not change the audio setting",
 				logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
 		}
-	case mixer.SetLED:
-		if err := s.ctl.SetLED(a.LED, a.On); err != nil && !errors.Is(err, rawmidi.ErrNotConnected) {
-			s.logFor(logattr.Controller).Debug("could not set an LED",
-				logattr.KeyLED, a.LED.String(), logattr.Error(logattr.ErrLEDFailed, err))
-		}
 	case mixer.LaunchApp:
 		if s.o.Launcher != nil {
 			s.o.Launcher.Launch(a) // logs what it starts, and failures
 		}
-		if a.Button == (mixer.LED{Transport: mixer.Record}) {
-			// The mixer has no clock: the service flashes the LED (LAUNCH-08).
-			_ = s.ctl.SetLED(a.Button, true)
-			s.flashEnd = time.After(recordFlash)
-		}
-	case mixer.HoldPauseLED:
-		// The mixer has no clock: the event comes back after the delay, and
-		// the mixer drops it if the player changed its status meanwhile
-		// (MEDIA-09, ADR 0033).
-		time.AfterFunc(s.o.PauseDelay, func() {
-			select {
-			case s.events <- mixer.PlayerPauseSettled(a):
-			case <-s.actx.Done():
-			}
-		})
+	case mixer.After:
+		s.after(a)
 	case mixer.PlayerCommand:
 		if s.o.Desktop == nil {
 			return
@@ -658,6 +716,8 @@ func (s *service) shutdown() {
 	s.log.Info("Apptrol stopping")
 	// Save before ending solo: the next start restores it (STATE-04).
 	s.saver.Request(s.m.Snapshot())
+	// Execute the shutdown actions that restore audio. Any mixer LED updates
+	// give way to the all-off frame in ledsOff (LED-10, ADR 0051).
 	for _, a := range s.m.Shutdown() {
 		if _, ok := a.(mixer.StateChanged); !ok {
 			s.do(a)
@@ -673,6 +733,13 @@ func (s *service) shutdown() {
 // ledsOff turns every LED off, so none shows a state that no longer applies:
 // when Apptrol stops (LED-08), and before it lets go of the controller (SVC-09).
 func (s *service) ledsOff() {
+	s.leds.Suspend()
+	// While released, the other user's session owns the controller (SVC-09).
+	// Otherwise write even if the connect event is still queued: a closed device
+	// just answers ErrNotConnected, and LED-08 wants the all-off frame.
+	if s.released {
+		return
+	}
 	for col := 1; col <= mixer.NumColumns; col++ {
 		for _, b := range []mixer.ButtonKind{mixer.ButtonS, mixer.ButtonM, mixer.ButtonR} {
 			_ = s.ctl.SetLED(mixer.LED{Button: b, Column: col}, false)

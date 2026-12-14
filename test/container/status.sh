@@ -11,7 +11,7 @@
 set -Eeuo pipefail
 mode=${1:-binary}
 userctl() {
-    runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1500 systemctl --user "$@"
+    runuser -u you -- env XDG_RUNTIME_DIR=/run/user/1500 systemctl --user "$@"
 }
 diagnose() {
     # A failure inside $(…) or a function fires the trap twice; print once.
@@ -20,11 +20,15 @@ diagnose() {
     # What the package manager put where, then the service's own view.
     dpkg-query -L apptrol 2>/dev/null || rpm -ql apptrol 2>/dev/null || :
     journalctl --no-pager -u user@1500.service || :
-    runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1500 journalctl --user --no-pager -u apptrol || :
+    runuser -u you -- env XDG_RUNTIME_DIR=/run/user/1500 journalctl --user --no-pager -u apptrol || :
 }
 trap diagnose ERR
 install_package() {
-    local commit=$1 pkg name
+    local commit=$1 pkg name version_output package_version binary_version binary_commit
+    [[ $commit =~ ^[0-9a-f]{40,64}$ ]] || {
+        echo 'FAIL: the source commit must be a full hexadecimal hash' >&2
+        return 1
+    }
     # A leftover from an earlier step would make the package look like it worked.
     [[ ! -e /usr/bin/apptrol && ! -e /usr/lib/systemd/user/apptrol.service ]] || {
         echo 'FAIL: apptrol is already installed before the package' >&2
@@ -59,12 +63,30 @@ install_package() {
     for name in /usr/bin/apptrol /usr/lib/systemd/user/apptrol.service; do
         [[ $(owner "$name") == apptrol ]] || { echo "FAIL: $name does not belong to the package" >&2; return 1; }
     done
-    # The binary that runs is the one the package carries, not another build.
-    [[ v$(packaged_version) == "$(/usr/bin/apptrol --version | cut -d ' ' -f2)" ]] || {
-        printf 'FAIL: package version %s differs from %s\n' "$(packaged_version)" "$(/usr/bin/apptrol --version)" >&2
+    version_output=$(/usr/bin/apptrol --version)
+    package_version=$(packaged_version)
+    binary_version=$(printf '%s\n' "$version_output" | cut -d ' ' -f2)
+    # nFPM writes ~snapshot in package metadata while GoReleaser embeds
+    # -snapshot in the binary. Compare the same snapshot spelling (QA-17, ADR 0013).
+    [[ v${package_version/\~snapshot./-snapshot.} == "${binary_version/\~snapshot./-snapshot.}" ]] || {
+        printf 'FAIL: package version %s differs from %s\n' "$package_version" "$version_output" >&2
         return 1
     }
-    echo "PASS: apptrol installed by the package manager from $(packaged_version)"
+    # A renamed stale package still has matching package and binary versions, so
+    # also check the binary's embedded revision against the source commit.
+    # internal/version/version.go abbreviates Commit to 7 characters, so this
+    # proves a 7-hex-digit (28-bit) prefix match, not full-hash equality (QA-17, ADR 0034).
+    [[ $version_output =~ \(commit\ ([0-9a-f]{7,64}),\ built\  ]] || {
+        printf 'FAIL: unusable or missing binary revision in %s\n' "$version_output" >&2
+        return 1
+    }
+    binary_commit=${BASH_REMATCH[1]}
+    [[ $commit == "$binary_commit"* ]] || {
+        printf 'FAIL: binary revision %s does not match source commit %s\n' "$binary_commit" "$commit" >&2
+        return 1
+    }
+    echo "PASS: apptrol installed by the package manager from $package_version"
+    echo "PASS: binary revision $binary_commit matches source commit ${commit:0:12}"
 }
 case $mode in
     binary)
@@ -79,8 +101,8 @@ case $mode in
         exit 2
         ;;
 esac
-install -d -o tester -g tester /home/tester/.config/apptrol
-install -o tester -g tester -m 644 /src/test/container/valid.toml /home/tester/.config/apptrol/config.toml
+install -d -o you -g you /home/you/.config/apptrol
+install -o you -g you -m 644 /src/test/container/valid.toml /home/you/.config/apptrol/config.toml
 version=$(/usr/bin/apptrol --version | cut -d ' ' -f2)
 wait_status() {
     local expected="$version · $1" actual
@@ -99,9 +121,9 @@ userctl daemon-reload
 userctl start apptrol
 wait_status 'controller not found'
 # Invalid reloads retain valid settings; a restart exercises the waiting state.
-printf '[layouts.default]\nknob3 = "missing-app"\n' > /home/tester/.config/apptrol/config.toml
+printf '[layouts.default]\nknob3 = "missing-app"\n' > /home/you/.config/apptrol/config.toml
 userctl restart apptrol
 wait_status 'waiting for a valid configuration'
-cat /src/test/container/valid.toml > /home/tester/.config/apptrol/config.toml
+cat /src/test/container/valid.toml > /home/you/.config/apptrol/config.toml
 wait_status 'controller not found'
 userctl stop apptrol

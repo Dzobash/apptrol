@@ -147,3 +147,118 @@ func TestMEDIA03_ConfigChangeMatchesAgain(t *testing.T) {
 		}
 	}
 }
+
+// Losing the session bus clears stale player state during the outage so R,
+// transport ▶ and the solo Status line do not stay lit without a bus, while
+// an uncorked audio stream still keeps solo active and audio controls keep
+// working (DESK-02, MEDIA-09, SVC-13, ADR 0033).
+func TestDESK02_DisconnectClearsStalePlaybackIndicators(t *testing.T) {
+	w := newWorld(t, testSetup(), State{})
+	w.do(ControllerConnected{})
+	// Only Spotify has an uncorked audio stream; Browser has none, so Browser's
+	// playback status comes solely from its MPRIS player.
+	w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr}})
+	tab := player("firefox.instance_1_1", "Firefox", "firefox")
+	w.do(PlayerSnapshot{Players: []Player{spotifyPlayer, tab}})
+
+	// Solo Browser (no uncorked stream): active solely because of the player.
+	w.press(ButtonS, 2)
+	w.wantLEDs(1, false, false, true)
+	w.wantLEDs(2, true, false, true)
+	w.wantPlayLED(true)
+	if col, name, playing := w.m.SoloStatus(); col != 2 || name != "Browser" || !playing {
+		t.Fatalf("before disconnect: SoloStatus = (%d, %q, %v), want (2, Browser, true)", col, name, playing)
+	}
+
+	// Session bus disconnects: R and ▶ go dark immediately, and Browser's solo
+	// drops to not playing because it has no uncorked audio stream.
+	w.do(DesktopDisconnected{})
+	if len(w.m.players) != 0 {
+		t.Fatalf("during outage: players = %v, want empty", w.m.players)
+	}
+	w.wantLEDs(1, false, false, false)
+	w.wantLEDs(2, true, false, false)
+	w.wantLEDs(8, true, true, true) // microphone R stays lit (LED-04)
+	w.wantPlayLED(false)
+	if col, name, playing := w.m.SoloStatus(); col != 2 || name != "Browser" || playing {
+		t.Fatalf("during outage (no stream): SoloStatus = (%d, %q, %v), want (2, Browser, false)", col, name, playing)
+	}
+
+	// Media buttons do nothing during the outage (DESK-02).
+	w.commands = nil
+	w.press(ButtonR, 1)
+	w.press(ButtonR, 2)
+	w.key(Play)
+	w.wantCommands()
+
+	// Audio controls keep working during the outage, and soloing Spotify (which
+	// has a still-playing uncorked audio stream) still reports playing (DESK-02, SVC-13).
+	w.move(Slider, 1, 64)
+	if got := w.streamVol[spotify.ID]; got != Volume(64) {
+		t.Errorf("during outage: spotify volume = %v, want %v", got, Volume(64))
+	}
+	w.press(ButtonS, 1)
+	if col, name, playing := w.m.SoloStatus(); col != 1 || name != "Spotify" || !playing {
+		t.Fatalf("during outage (with stream): SoloStatus = (%d, %q, %v), want (1, Spotify, true)", col, name, playing)
+	}
+	w.wantLEDs(1, true, false, false) // R stays dark without a bus (MEDIA-09)
+	w.wantPlayLED(false)
+
+	// Reconnect restores the new snapshot: tab disappeared while disconnected,
+	// spotifyPlayer is still playing.
+	w.do(PlayerSnapshot{Players: []Player{spotifyPlayer}})
+	w.wantLEDs(1, true, false, true)
+	w.wantLEDs(2, false, false, false)
+	w.wantPlayLED(true)
+	w.press(ButtonS, 2)
+	if col, name, playing := w.m.SoloStatus(); col != 2 || name != "Browser" || playing {
+		t.Fatalf("after reconnect (player disappeared): SoloStatus = (%d, %q, %v), want (2, Browser, false)", col, name, playing)
+	}
+}
+
+// Disconnecting the session bus ends any running pause hold at once, and a
+// stale pause timer from before the disconnect cannot end the hold of a
+// replacement player under the same bus name after reconnect (DESK-02,
+// MEDIA-09, ADR 0033).
+func TestDESK02_MEDIA09_DisconnectEndsPauseHoldAndStaleTimerCannotAffectReplacement(t *testing.T) {
+	w := started(t)
+	tab := player("firefox.instance_1_1", "Firefox", "firefox")
+	w.do(PlayerSnapshot{Players: []Player{tab}})
+	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused})
+	w.wantLEDs(2, false, false, true) // still lit during the 500 ms pause hold
+	w.wantPlayLED(true)
+	if len(w.holds) != 1 {
+		t.Fatalf("holds = %v, want 1", w.holds)
+	}
+	stale := w.holds[0]
+
+	// Bus disconnects during the hold: LEDs darken immediately without waiting
+	// for the pause timer.
+	w.do(DesktopDisconnected{})
+	w.wantLEDs(2, false, false, false)
+	w.wantPlayLED(false)
+
+	// Stale timer arriving during the outage is ignored and logs nothing.
+	w.notices = nil
+	w.do(Elapsed(stale))
+	w.wantLEDs(2, false, false, false)
+	w.wantPlayLED(false)
+	if got := w.noticesNamed("pause shown on the LEDs"); len(got) != 0 {
+		t.Errorf("stale timer during outage logged: %v", got)
+	}
+
+	// Reconnect brings a replacement player under the same bus name, which then
+	// pauses and starts a new hold. The stale timer must not end it.
+	w.do(PlayerSnapshot{Players: []Player{tab}})
+	w.wantLEDs(2, false, false, true)
+	w.wantPlayLED(true)
+	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused})
+	w.do(Elapsed(stale))
+	w.wantLEDs(2, false, false, true)
+	w.wantPlayLED(true)
+
+	// The replacement player's own timer ends the hold normally.
+	w.pauseDelayOver(tab.BusName)
+	w.wantLEDs(2, false, false, false)
+	w.wantPlayLED(false)
+}

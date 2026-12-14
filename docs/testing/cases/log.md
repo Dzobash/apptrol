@@ -82,7 +82,27 @@ Type: Manual
 - [ ] Move slider 1 a little, then run `grep "volume changed" apptrol-test.log | tail -n 1` → a line with the time of that move
 - [ ] Run `systemctl --user show -p InvocationID --value apptrol` → the same ID as noted: Apptrol was not restarted
 - [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E "Apptrol starting|configuration reloaded"` → no output: no start and no reload since the log was deleted
-- [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E ': (WARN|ERRO) '` → no output: no warning or error since the log was deleted; a line about something else (e.g. the controller) does not fail the case, note it (no `-p warning` here: with `--after-cursor`, some systemd versions skip the first match)
+- [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E ': (WARN|ERROR) '` → no output: no warning or error since the log was deleted; a line about something else (e.g. the controller) does not fail the case, note it (no `-p warning` here: with `--after-cursor`, some systemd versions skip the first match)
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-LOG-004 — File logging protects the configuration and saved state
+
+Covers: CFG-07, CFG-11, LOG-06, LOG-07, STATE-06 · Phase 1.7
+Config: temporary files written by the tests
+Type: Automated
+
+Tests: `TestLOG06_CheckLogPath` in `cmd/apptrol/check_log_test.go`, and
+`TestLOG06_ServiceRejectsLogPathCollisions` and
+`TestLOG07_ServiceRejectsAConfigAtALogArchiveName` in `internal/service/log_path_test.go`.
+
+A path to the selected configuration or saved-state file, including aliases,
+is rejected before the logger can append to or rotate either file, and so is a
+configuration file that rotation could rename or remove: at one of the log's numbered
+archive names (`<log>.1` to `<log>.100`), inside a folder with such a name, or linked
+to one, with any `..` taken after a link as Linux does. The diagnostic names the conflict. A separate log path is accepted and continues receiving
+records after a rejected reload, with the previous layout still in use.
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

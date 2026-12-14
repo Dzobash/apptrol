@@ -79,8 +79,8 @@ stop_tones() {
 	for pidfile in "$run_dir"/*.pid; do
 		[[ -e $pidfile ]] || continue
 		pid=$(cat "$pidfile")
-		if is_our_mpv "$pid"; then
-			kill "$pid"
+		# The tone can exit between the process check and kill.
+		if is_our_mpv "$pid" && kill "$pid"; then
 			say "stopped test tone $(basename "$pidfile" .pid)"
 		fi
 		rm -f -- "$pidfile"
@@ -122,8 +122,11 @@ if [[ $1 == --restore ]]; then
 	# name, where the fixtures write them: their path is fixed (~ is expanded,
 	# $XDG_STATE_HOME is not). A file that cannot be removed does not stop the restore.
 	for name in apptrol-test.log apptrol-test.log.1 apptrol-test.log.2; do
-		if [[ -f $HOME/.local/state/apptrol/$name ]] && ! rm -f -- "$HOME/.local/state/apptrol/$name"; then
-			say "could not remove ~/.local/state/apptrol/$name; remove it by hand"
+		log_file=$HOME/.local/state/apptrol/$name
+		if [[ -L $log_file || ( -e $log_file && ! -f $log_file ) ]]; then
+			say "skipped ~/.local/state/apptrol/$name because it is not a regular file" >&2
+		elif [[ -f $log_file ]] && ! rm -f -- "$log_file"; then
+			say "could not remove ~/.local/state/apptrol/$name; remove it by hand" >&2
 		fi
 	done
 	systemctl --user start apptrol

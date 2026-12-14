@@ -1,6 +1,6 @@
 # AGENTS.md — Repository Rules for Coding Agents
 
-This file is the **single home of project rules** for every coding agent working in this repository (Claude Code, Codex, Antigravity, Mistral Vibe, OpenCode, Grok, and delegated threads in T3 Code). It holds **rules, not task status**.
+This file is the **single authority for project rules** for every coding agent working in this repository. It delegates operational T3 model routing to [`.agents/routing.md`](.agents/routing.md).
 
 ## Authority & Precedence
 
@@ -26,10 +26,10 @@ Default ("normal"):
   start → plan → [owner OK] → set up → build → local review rounds → [owner OK] → push + draft PR + CI → ready → clean up → done
 
 Explicit "full-auto" (only when owner writes "full-auto" in the prompt):
-  start → plan (log recommended choices) → set up → build → local review rounds → STOP before push / forge / host actions
+  start → plan (pause for undelegated architectural decisions) → set up → build → local review rounds → STOP before push / forge / host actions
 
 Every change or later fix:
-  commit A → local cross-provider review on A → findings → commit B → local review on B (APPROVE) → push → CI → ready
+  commit A → independent local review on A → findings → commit B → local review on B (APPROVE) → push → CI → ready
 ```
 
 1. [Boundaries](#1-boundaries): privacy, allowed files, off-limits folders, commands, containers
@@ -38,7 +38,7 @@ Every change or later fix:
 4. [Plan & Autonomy](#4-plan--autonomy): options, costs, dictation check, `normal` vs. `full-auto`
 5. [Set Up & Delegation](#5-set-up--delegation): branches, worktrees, `.agents/routing.md`, live-setup lock
 6. [Build, Dependencies & Forge Security](#6-build-dependencies--forge-security): code, commits, `make check`, STD-32, forge ADR
-7. [Review](#7-review): cross-provider local review on exact SHA before every push
+7. [Review](#7-review): independent local review on the exact SHA before every push
 8. [Publish, Ready, Clean Up & Handoffs](#8-publish-ready-clean-up--handoffs): draft PRs, CI, `.tmp/handoffs/`, done report
 9. [Project-Specific Rules & Active Gates](#9-project-specific-rules--active-gates): repo commands, paths, license, temporary gates
 
@@ -86,9 +86,9 @@ Allowed without asking:
 
 ## 2. Instruction & Memory Hygiene
 
-- **Single source of rules:** `AGENTS.md` is the only home of project rules. Tool instruction files (`CLAUDE.md`, etc.) either only import `AGENTS.md` or are absent when the tool reads `AGENTS.md` natively.
+- **Single source of project rules:** `AGENTS.md` governs every agent. [`.agents/routing.md`](.agents/routing.md) defines operational model eligibility, settings, selection, delegation, scheduling, retries, and review routes within these rules. Tool instruction files (`CLAUDE.md`, etc.) either only import `AGENTS.md` or are absent when the tool reads `AGENTS.md` natively.
 - **Automatic agent memory is OFF:** Do not use Claude memory, Codex memories, or tool-local notes to store project rules, workflow preferences, or ongoing task status unless an accepted ADR explicitly enables it. Status belongs in git, issues/PRs, or an owner-requested `.tmp/handoffs/<branch-slug>.md` file.
-- **Tool configuration files:** Keep shared command rules synchronized across the repo's tool configs (e.g., `.claude/settings.json`, `.codex/rules/*.rules`, `.vibe/config.toml`, `opencode.jsonc`) when the repo uses them. Remember cross-tool reads (Grok reads `CLAUDE.md` and `.claude/settings.json`; OpenCode has a Claude fallback; Antigravity auto-loads `.agents/rules/`). Never edit global/personal user settings or folder-trust files; check current tool docs and get owner approval before changing project tool configs.
+- **Tool configuration files:** Keep shared command rules synchronized across the repo's tool configs (e.g., `.claude/settings.json`, `.codex/rules/*.rules`, `.vibe/config.toml`, `opencode.jsonc`) when the repo uses them. OpenCode has a Claude fallback and Antigravity auto-loads `.agents/rules/`. Cursor-hosted Grok is an information-only route defined in [`.agents/routing.md`](.agents/routing.md). Never edit global/personal user settings or folder-trust files. Check current tool docs and get owner approval before changing project tool configs.
 
 ---
 
@@ -114,20 +114,24 @@ git tag --sort=-creatordate | head   # recent releases / RCs
 
 ## 4. Plan & Autonomy
 
-The owner wants to learn and make architectural choices while working, not receive silent decisions.
+Match the plan to the decisions the work needs.
 
-- **Explain simply, with concrete examples:** State the plain difference in 1–2 sentences, show a short concrete example (config snippet, command, log line, or text diagram), and present 2–3 options with **cost**, **exit cost**, and **one recommendation** (lead with any option already preferred by an existing rule/ADR and cite it).
-- **Choose nothing silently:** List every design, behaviour, and library choice in your plan — even defaults you would pick anyway. Never turn a pattern example into a silent default, and never leave `TODO(human)` in code. Any unresolved architectural choice becomes a Proposed ADR (reserve the next ADR number in the plan/issue/PR so parallel agents do not collide).
+- **Mechanical:** List the scope, intended changes, checks, builder, and reviewer.
+- **Behavioural:** Include the mechanical plan, describe the intended behaviour with a concrete example when helpful, and present meaningful alternatives and the recommendation.
+- **Architectural:** Include the behavioural plan. Explain the decision in plain language with a short concrete example. Give 2–3 viable options with costs, exit costs, and one recommendation, leading with any route already preferred by a rule or accepted ADR. Obtain the owner's decision unless the owner expressly delegates it. Record unresolved architectural choices in a Proposed ADR and reserve the next ADR number in the plan, issue, or PR to avoid collisions.
+- **Record meaningful choices:** Name meaningful design, behaviour, and library choices, including defaults that affect the outcome. Surface changes in scope for the owner's decision. Pattern examples guide implementation only where the plan or applicable rules call for them. Resolve decisions through the plan or ADR and keep `TODO(human)` out of code.
 - **Speech-to-text check:** The owner often dictates prompts. If a word or technical name looks like a dictation transcription quirk (e.g., "Flatback" for Flatpak, "agents MT" for `AGENTS.md`), ask briefly before acting on it.
 - **Issues & small PRs:** Check `gh issue list` for related, conflicting, or completed issues. Split multi-part features into 2–4 small, independently verifiable PRs. Never post security vulnerabilities in public issues, PRs, or commits first — report privately to the owner (`SECURITY.md`).
 - **Name the builders and reviewers:** In T3 Code, every plan names which model(s), `@effort`, and isolation mode from [`.agents/routing.md`](.agents/routing.md) will build and review each piece.
+- **Routine work:** A capable coordinator may build routine work and verify the combined evidence. Use one independent reviewer for routine changes. Add review depth as required by [Section 7](#7-review). Routine work needs no separate premium planning or final pass.
 
 ### Execution Modes (`normal` vs. `full-auto`)
 - **Default (`normal`):** Present the plan and **wait for the owner's OK** before editing files or launching child agents. Once the owner approves a plan that names its builders/reviewers, the coordinator may run those planned child tasks and local review rounds without asking at every sub-step, then **wait for the owner's OK** before pushing or writing to the forge. *(If the owner specifies `strict`, ask before every individual sub-agent and non-trivial step.)*
 - **`full-auto` (active ONLY when the owner explicitly writes `full-auto` in the prompt for that task):**
-  - Proceed immediately with your recommended options (choose nothing silently: record every choice, option considered, and reason in a Proposed ADR and the final report/handoff).
-  - Spawn the planned worktree builders and cross-provider local reviewers per [`.agents/routing.md`](.agents/routing.md), fixing findings until `make check` and local review pass cleanly.
-  - **Hard ceiling (still stops and waits even in `full-auto`):** `git push`, opening/updating PRs or issues, forge/production changes, host installs, gated container runs, deleting unmerged branches, metadata cleanup, or crossing any file/privacy boundary.
+  - Proceed within the approved scope on non-architectural choices and architectural decisions the owner expressly delegated. Record meaningful choices, alternatives, and reasons in the plan and final report or requested handoff. Record architectural decisions in the Proposed ADR.
+  - At planning time and throughout implementation, pause affected work for any unresolved architectural decision the owner has not delegated. Record the options in a Proposed ADR and wait for the owner to decide. Approved independent work may proceed.
+  - Build or launch the planned worktree builders and run local review rounds per [`.agents/routing.md`](.agents/routing.md). Resolve findings under [Section 7](#7-review) and pass `make check` before asking to publish.
+  - **Hard ceiling (still stops and waits even in `full-auto`):** undelegated architectural decisions, `git push`, opening/updating PRs or issues, forge/production changes, host installs, gated container runs, deleting unmerged branches, metadata cleanup, or crossing any file/privacy boundary.
 
 ---
 
@@ -139,7 +143,9 @@ The owner wants to learn and make architectural choices while working, not recei
   - Read-only explorers and reviewers use `isolation: "shared"` (or inspect a fixed commit SHA without editing).
 - **Delegating in T3 Code:**
   - **Worker/child agents do not spawn sub-agents** unless their prompt explicitly assigns them a coordinator role.
-  - **Whenever you act as Coordinator** (splitting parallel tasks, picking a builder/helper, retrying after a rate limit, or launching a reviewer), **read [`.agents/routing.md`](.agents/routing.md) first** and follow its exact `providerInstanceId`, `model`, `@effort`, stand-in rules, and self-contained task template (`Goal / Files / Do not touch / How to verify / Report`).
+  - **Whenever you act as Coordinator** (splitting parallel tasks, picking a builder/helper, retrying after a rate limit, or launching a reviewer), **read [`.agents/routing.md`](.agents/routing.md) first** and follow its exact `providerInstanceId`, `model`, effort options, stand-in rules, and self-contained task template.
+  - **Apptrol task briefs:** List `design/`, `.tmp/handoffs/`, paths outside the repository and its worktrees, and any sibling-task files as off limits. Name the allowed commands under [Section 1](#1-boundaries) and [Section 9](#9-project-specific-rules--active-gates), including `make check` for changes. State any task-specific approvals and gates.
+  - **Parallel work:** When the owner requests parallelism, split independent work wherever feasible. In every parallel round, after any required approval, launch ready independent assignments concurrently across eligible subscriptions before waiting. Show concurrent model and subscription counts, including the coordinator, the work assigned, and the capacity reserved for review. Explain eligibility constraints, unavoidable imbalance, and serial dependencies. Start exact-SHA reviews as builders finish. Keep writes isolated, including edits to shared docs.
 - **Shared live setup lock:** Worktrees isolate files, not the host's live services or hardware (see [Section 9](#9-project-specific-rules--active-gates)). Before running any test or fixture that touches a live user service, audio daemon, or hardware controller, ask the owner for the live setup (`"Requesting live setup for <command> on <branch/#issue>"`), wait for yes, restore state afterwards, and announce `"live setup released"`.
 
 ---
@@ -171,11 +177,14 @@ The owner wants to learn and make architectural choices while working, not recei
 Every change (code, docs, tests, CI fix, or merge resolution — public or private repo) must pass a **local review on the exact commit SHA before `git push`**.
 
 ```text
-commit A → local cross-provider review on A → CHANGES → fix in commit B → local review on B → APPROVE → ready to ask/push
+commit A → independent local review on A → CHANGES → fix in commit B → local review on B → APPROVE → ready to ask/push
 ```
 
-- **Provider independence:** Select the reviewer via [`.agents/routing.md`](.agents/routing.md) from a **different model maker/company** (on the allowed list) than the author. Multiple tools wrapping the same provider do not count as independent. *Fallback:* if only a single AI provider is available on the machine, run a fresh session with zero chat history and state that fallback route in the PR.
+- **Maker independence:** Select an eligible reviewer per [`.agents/routing.md`](.agents/routing.md) from a **different model maker** than the author, regardless of hosting or subscription. If the author's maker is the only eligible maker available, use a fresh session with zero chat history and document the reason and route in the review and PR.
+- **Risk sets review depth:** Apply the highest applicable level to each exact SHA, including documentation changes. Use low risk for mechanical edits and normal for ordinary behaviour changes. Architecture, concurrency, lifecycle, permissions, and agent rules require at least high-risk review by a premium model.
+- **Critical changes** require a premium main review and a targeted independent second opinion. Use this level when a failure could cause irreversible data loss or when changing a security control. For security changes, including changes to access enforcement, the privacy hook, or container isolation, select the **Security main review** route and retain the second opinion.
 - **Independent second opinion:** When running a parallel second-opinion review or audit, pass only the task, target files, and objective context — never the first reviewer's findings. Merge both lists afterward, marking what both caught vs. what one caught (verify single-reviewer claims against the files).
+- **Finding disposition:** Resolve every blocking finding before approval. Record whether each non-blocking finding was fixed, rejected with evidence, or deferred with justification. A documented rejection or deferral closes the finding for the current PR. Any fix that changes the SHA needs a new review round.
 - **One commit per round & history rules:**
   - Freeze the branch during a review round (or review `<sha>` read-only).
   - A changed SHA invalidates prior approval — every new commit gets its own local review round before pushing.
@@ -208,7 +217,7 @@ commit A → local cross-provider review on A → CHANGES → fix in commit B �
   - Current HEAD SHA has a clean local `APPROVE` recorded in the PR description.
   - All required CI checks are green on that SHA (`Section 9` / `CONTRIBUTING.md`).
   - `mergeable` is `MERGEABLE` and any non-required failing check is explained in the PR.
-  - Zero open findings. The owner performs the final review and merge.
+  - All blocking findings are resolved and every non-blocking finding has a recorded disposition under [Section 7](#7-review). The owner performs the final review and merge.
 - **Clean up merged branches:** Once `gh pr list --state merged --head <branch>` confirms merge, content is in `origin/main`, and no agent uses the branch, delete your merged branch without asking in chat (`git switch main && git pull && git branch -D <branch>` in the main checkout; in a worktree, remove the worktree via its tool first, then `git branch -D <branch>` from main).
 
 ### Done Report & Thread Handoffs

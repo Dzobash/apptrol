@@ -396,6 +396,46 @@ func TestQA16_SharedLockRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck closes the gap the test
+// above cannot see: the check and the open are two steps, and a process with
+// this user's rights can replace the file in between. A link that takes the
+// lock's place after the check must be refused, and its target must be neither
+// created nor truncated (QA-16, ADR 0034, #184).
+func TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck(t *testing.T) {
+	root := containerFixture(t)
+	target := filepath.Join(root, "lock-target")
+	if err := os.WriteFile(target, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One extra line in the fixture's runner copy plays the hostile process: it
+	// replaces the lock with a link right after the preflight check, at the
+	// exact moment between check and open (#184).
+	runner := filepath.Join(root, "test/container/runner.sh")
+	data, err := os.ReadFile(runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const check = `[[ ! -L $lock && ( ! -e $lock || -f $lock ) ]] || { echo 'Refusing unsafe shared lock'; exit 1; }`
+	if !strings.Contains(string(data), check) {
+		t.Fatal("runner.sh no longer checks the lock path before opening it; update this test")
+	}
+	quoted := "'" + strings.ReplaceAll(target, "'", "'\"'\"'") + "'"
+	swap := check + "\nln -sfn " + quoted + " \"$lock\""
+	if err := os.WriteFile(runner, []byte(strings.Replace(string(data), check, swap, 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runContainerMake(t, root, "sample"); err == nil {
+		t.Fatalf("opened the lock after a link took its place: %s", out)
+	}
+	kept, err := os.ReadFile(target)
+	if err != nil || string(kept) != "untouched" {
+		t.Fatalf("lock run created or truncated the link's target: %q (%v)", kept, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "calls")); !os.IsNotExist(err) {
+		t.Fatal("a swapped-in lock link reached Podman")
+	}
+}
+
 // TestQA16_SymlinkRecipeRefused prevents an otherwise valid name from selecting
 // files outside the recipe directory (QA-16, ADR 0034).
 func TestQA16_SymlinkRecipeRefused(t *testing.T) {
@@ -1294,25 +1334,27 @@ func TestQA17_InstallUsesTheSameSandboxAsStatus(t *testing.T) {
 
 // TestQA17_PickPackage checks which package a container accepts: its own type and
 // architecture, exactly one, from the checked-out commit whatever the length of the
-// abbreviation in the file name, never a link (QA-17, ADR 0034).
+// abbreviation in the file name, never a link (QA-17, ADR 0034). It accepts the
+// SemVer-safe g prefix and older snapshot filenames (QA-17, ADR 0013).
 func TestQA17_PickPackage(t *testing.T) {
-	const commit = "f5da4e0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const commit = "0123456aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name  string
 		files []string
 		link  string
 		want  string // file name printed, or "" when the pick must fail
 	}{
-		{"seven digits", []string{"apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"}, "", "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"},
-		{"twelve digits, as with core.abbrev=12", []string{"apptrol_0.2.3-snapshot.f5da4e0aaaaa_amd64.deb"}, "", "apptrol_0.2.3-snapshot.f5da4e0aaaaa_amd64.deb"},
-		{"rpm", []string{"apptrol-0.2.3-snapshot.f5da4e0-1.x86_64.rpm"}, "", "apptrol-0.2.3-snapshot.f5da4e0-1.x86_64.rpm"},
-		{"the other architecture is ignored", []string{"apptrol_0.2.3-snapshot.f5da4e0_arm64.deb", "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"}, "", "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb"},
-		{"an earlier commit", []string{"apptrol_0.2.3-snapshot.0123456_amd64.deb"}, "", ""},
-		{"a hash that only looks like the commit", []string{"apptrol_0.2.3-snapshot.f5da4e1_amd64.deb"}, "", ""},
-		{"a hash shorter than seven digits", []string{"apptrol_0.2.3-snapshot.f5da4e_amd64.deb"}, "", ""},
-		{"two for one architecture", []string{"apptrol_0.2.3-snapshot.f5da4e0_amd64.deb", "apptrol_0.2.4-snapshot.f5da4e0aaaaa_amd64.deb"}, "", ""},
+		{"all-digit hash beginning with zero", []string{"apptrol_0.2.3-snapshot.g0123456_amd64.deb"}, "", "apptrol_0.2.3-snapshot.g0123456_amd64.deb"},
+		{"older filename", []string{"apptrol_0.2.3-snapshot.0123456_amd64.deb"}, "", "apptrol_0.2.3-snapshot.0123456_amd64.deb"},
+		{"twelve digits, as with core.abbrev=12", []string{"apptrol_0.2.3-snapshot.g0123456aaaaa_amd64.deb"}, "", "apptrol_0.2.3-snapshot.g0123456aaaaa_amd64.deb"},
+		{"rpm", []string{"apptrol-0.2.3-snapshot.g0123456-1.x86_64.rpm"}, "", "apptrol-0.2.3-snapshot.g0123456-1.x86_64.rpm"},
+		{"the other architecture is ignored", []string{"apptrol_0.2.3-snapshot.g0123456_arm64.deb", "apptrol_0.2.3-snapshot.g0123456_amd64.deb"}, "", "apptrol_0.2.3-snapshot.g0123456_amd64.deb"},
+		{"an earlier commit", []string{"apptrol_0.2.3-snapshot.gabcdef1_amd64.deb"}, "", ""},
+		{"a hash that only looks like the commit", []string{"apptrol_0.2.3-snapshot.g0123457_amd64.deb"}, "", ""},
+		{"a hash shorter than seven digits", []string{"apptrol_0.2.3-snapshot.g012345_amd64.deb"}, "", ""},
+		{"two for one architecture", []string{"apptrol_0.2.3-snapshot.g0123456_amd64.deb", "apptrol_0.2.4-snapshot.0123456aaaaa_amd64.deb"}, "", ""},
 		{"none", nil, "", ""},
-		{"a link", nil, "apptrol_0.2.3-snapshot.f5da4e0_amd64.deb", ""},
+		{"a link", nil, "apptrol_0.2.3-snapshot.g0123456_amd64.deb", ""},
 		{"a release without a snapshot hash", []string{"apptrol_0.2.3_amd64.deb"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1400,6 +1442,155 @@ func TestQA17_InstallPassesTheFullCommit(t *testing.T) {
 	}
 	if strings.Count(string(calls), "/test/container/status.sh package "+strings.TrimSpace(string(head))+"\n") != 2 {
 		t.Errorf("the containers did not get the full commit %s: %s", head, calls)
+	}
+}
+
+// TestQA17_StatusPackageChecksBinaryRevision checks that status.sh in package
+// mode verifies the installed binary's embedded commit against the source
+// commit (proving the leading 7 hex digits match internal/version/version.go's
+// abbreviated display) and rejects stale, missing, or unusable revision
+// evidence even when the package filename and version match (QA-17, ADR 0034).
+// Package metadata uses ~snapshot while the binary uses -snapshot (QA-17, ADR 0013).
+func TestQA17_StatusPackageChecksBinaryRevision(t *testing.T) {
+	const (
+		commit     = "f5da4e0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		pkgVersion = "0.2.3~snapshot.gf5da4e0"
+	)
+	for _, tc := range []struct {
+		name        string
+		distro      string
+		pkgFile     string
+		versionLine string
+		wantPass    bool
+	}{
+		{
+			name:        "ubuntu matching revision",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    true,
+		},
+		{
+			name:        "fedora matching revision",
+			distro:      "fedora",
+			pkgFile:     "apptrol-0.2.3-snapshot.gf5da4e0-1.x86_64.rpm",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    true,
+		},
+		{
+			name:        "matching revision with different package version",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.4-snapshot.gf5da4e0 (commit f5da4e0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
+		},
+		{
+			name:        "ubuntu stale revision with matching filename and version",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit 0123456, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
+		},
+		{
+			name:        "fedora stale revision with matching filename and version",
+			distro:      "fedora",
+			pkgFile:     "apptrol-0.2.3-snapshot.gf5da4e0-1.x86_64.rpm",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit 0123456, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
+		},
+		{
+			name:        "missing revision unknown",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit unknown, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
+		},
+		{
+			name:        "short revision under seven hex digits",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit f5da4e, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
+		},
+		{
+			name:        "unusable non-hex revision",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0 (commit nothex0, built 2026-10-01T12:00:00Z, go1.26.0 linux/amd64)",
+			wantPass:    false,
+		},
+		{
+			name:        "missing commit field",
+			distro:      "ubuntu",
+			pkgFile:     "apptrol_0.2.3-snapshot.gf5da4e0_amd64.deb",
+			versionLine: "apptrol v0.2.3-snapshot.gf5da4e0",
+			wantPass:    false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel, content string, mode os.FileMode) {
+				t.Helper()
+				p := filepath.Join(root, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(content), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			pickData := string(readRepoFile(t, "test", "container", "pick-package.sh"))
+			pickData = strings.ReplaceAll(pickData, "/src/dist", filepath.Join(root, "dist"))
+			write("test/container/pick-package.sh", pickData, 0o755)
+
+			statusData := string(readRepoFile(t, "test", "container", "status.sh"))
+			for old, repl := range map[string]string{
+				"/src/test/container/":                  filepath.Join(root, "test/container") + "/",
+				"/usr/bin/apptrol":                      filepath.Join(root, "usr/bin/apptrol"),
+				"/usr/lib/systemd/user/apptrol.service": filepath.Join(root, "usr/lib/systemd/user/apptrol.service"),
+				"/etc/os-release":                       filepath.Join(root, "etc/os-release"),
+				"/tmp/apptrol":                          filepath.Join(root, "tmp/apptrol"),
+				"/home/you":                             filepath.Join(root, "home/you"),
+				"install -d -o you -g you":              "install -d",
+				"install -o you -g you":                 "install",
+			} {
+				statusData = strings.ReplaceAll(statusData, old, repl)
+			}
+			write("test/container/status.sh", statusData, 0o755)
+			write("test/container/valid.toml", string(readRepoFile(t, "test", "container", "valid.toml")), 0o644)
+			write("dist/"+tc.pkgFile, "", 0o644)
+			write("etc/os-release", "ID="+tc.distro+"\n", 0o644)
+			if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			installAction := "#!/bin/sh\nset -eu\n" +
+				"mkdir -p " + filepath.Join(root, "usr/bin") + " " + filepath.Join(root, "usr/lib/systemd/user") + "\n" +
+				"cat > " + filepath.Join(root, "usr/bin/apptrol") + " <<'EOF'\n#!/bin/sh\nprintf '%s\\n' '" + tc.versionLine + "'\nEOF\n" +
+				"chmod 755 " + filepath.Join(root, "usr/bin/apptrol") + "\n" +
+				": > " + filepath.Join(root, "usr/lib/systemd/user/apptrol.service") + "\n"
+
+			write("bin/apt-get", installAction, 0o755)
+			write("bin/dnf", installAction, 0o755)
+			write("bin/dpkg", "#!/bin/sh\ncase \"$1\" in\n  --print-architecture) echo amd64 ;;\n  -S) echo \"apptrol: $2\" ;;\n  *) exit 1 ;;\nesac\n", 0o755)
+			write("bin/dpkg-query", "#!/bin/sh\ncase \"$1\" in\n  -W) printf '%s' '"+pkgVersion+"' ;;\n  -L) echo /usr/bin/apptrol ;;\n  *) exit 1 ;;\nesac\n", 0o755)
+			write("bin/rpm", "#!/bin/sh\ncase \"$1\" in\n  -qf) echo apptrol ;;\n  -q) printf '%s' '"+pkgVersion+"' ;;\n  -ql) echo /usr/bin/apptrol ;;\n  *) exit 1 ;;\nesac\n", 0o755)
+			write("bin/uname", "#!/bin/sh\nif [ \"${1:-}\" = -m ]; then echo x86_64; else /bin/uname \"$@\"; fi\n", 0o755)
+			write("bin/journalctl", "#!/bin/sh\nexit 0\n", 0o755)
+			binaryVersion := strings.Fields(tc.versionLine)[1]
+			write("bin/runuser", "#!/bin/sh\nset -eu\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    show) if grep -q missing-app "+filepath.Join(root, "home/you/.config/apptrol/config.toml")+"; then echo \""+binaryVersion+" · waiting for a valid configuration\"; else echo \""+binaryVersion+" · controller not found\"; fi; exit 0 ;;\n  esac\n  shift\ndone\n", 0o755)
+
+			cmd := exec.Command("/bin/bash", filepath.Join(root, "test/container/status.sh"), "package", commit)
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if tc.wantPass && err != nil {
+				t.Fatalf("expected pass, got %v:\n%s", err, out)
+			}
+			if !tc.wantPass && err == nil {
+				t.Fatalf("expected failure for %s, but status.sh passed:\n%s", tc.name, out)
+			}
+		})
 	}
 }
 

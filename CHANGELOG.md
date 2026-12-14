@@ -25,17 +25,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that section of `apptrol list`, so a name for a match list can be found without
   scrolling through the whole listing. An unknown word after `list` now names the valid
   ones (#227).
+- `apptrol check` and the log now warn when two controls of one kind in the layout both
+  use `device = "default"` (two `[outputs]` or two `[inputs]` entries): an earlier
+  control always owns the default device, so the later control never controls anything.
+  The warning names both controls and ids. A default and a fixed target still overlap
+  without a warning, as before (CFG-12, OUT-04, INPUT-09, #255).
 
 ### Changed
+- Text logs now use full level names: `DEBUG` and `ERROR` replace `DEBU` and
+  `ERRO`. If you grep logs for `ERRO`, grep for `ERROR` instead. Filtering with
+  `journalctl -p` is unchanged.
+- Logging moved to `charm.land/log/v2` because the old module is deprecated.
 - Building from source now needs Go 1.26 or newer, because `golang.org/x/sys` 0.49.0
   requires it; Ubuntu 26.04 ships it as `golang-go`. Release packages and binaries are
   unaffected (#222).
+- The vulnerability check now runs the govulncheck pinned in the new `tools/`
+  module instead of `@latest`, so Dependabot keeps the scanner current through
+  pull requests, and a weekly scheduled workflow scans `main` even in weeks
+  without changes (QA-01, QA-05,
+  [ADR 0050](docs/adr/0050-pin-govulncheck-in-a-tools-module.md), #303).
+- Release builds and local packaging targets now require GoReleaser v2.20.6. CI
+  verifies snapshot checksums and checks that Debian and RPM snapshots sort
+  before the matching stable packages (QA-01, NFR-05, #312).
+- Failed controller LED writes are retried at increasing intervals even when
+  nothing else happens, and reloading the configuration sends every LED again
+  (LED-10, ADR 0051).
 
 ### Documentation
+- The README, the configuration reference and the example configuration now say which
+  features are in the latest release (v0.3.0) and which only in the development
+  version, so nobody looks for an unreleased setting in a released package (#300).
 - Roadmap: new Phase 1.9, *Put Your Foot Down* (multiple devices and foot pedals,
   0.6.0); layouts move to 0.7.0, setup and tray to 0.8.0 (#245).
+- Known issues: start Spotify with `--audio-api=pulseaudio` so it keeps the volume
+  Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A launcher press for an app whose `.desktop` file cannot be read (a read error or more
+  than the 4 MiB cap, #260) now logs the same `desktop file could not be read` warning
+  as startup and a reload, so the `app could not be started` record that follows is
+  explained. A press warns only about the pressed app's own file; startup and a reload
+  still warn about every rejected file. `apptrol list apps` and `apptrol check` print
+  one `warning: skipped <file>: <reason>` line per rejected file on stderr, with
+  ASCII control characters and backslashes in a file name escaped, and leave their stdout
+  unchanged (LAUNCH-02, LAUNCH-09, LAUNCH-10, ADR 0019, #269).
+- The package install check in containers now also compares the installed program's
+  embedded commit with the checked-out source, so a stale package renamed to look like
+  today's build fails instead of passing (QA-17, #301).
+- A launcher with `if_running = "skip"` no longer starts a second copy of an app when
+  Apptrol cannot tell whether it runs. A failed systemd unit lookup or an unreadable
+  process used to count as "not running"; now Apptrol does not start the app and logs
+  a warning for each failed check. An app that one check finds still counts as running
+  (LAUNCH-06, LAUNCH-07, LOG-12, ADR 0019, #296).
+- A `config.toml` saved while Apptrol starts, between its first read and the start
+  of the file watcher, is now applied. Before, that save went unnoticed until the
+  next one, and a broken file fixed in that moment left Apptrol waiting. When a save
+  changes the file while Apptrol reads it, Apptrol drops that read and reads the
+  file again once the save is done (CFG-06, CFG-07, ADR 0025, #294).
+- When the desktop session bus breaks, the playback LEDs (R and ▶) go dark at once
+  instead of showing the last players until the reconnect, the solo Status line
+  counts only sound that still plays, and a late pause timer can no longer act on a
+  player that returns under the same name (DESK-02, MEDIA-09, SVC-13, #297).
+- CI's Fuzz job now fails when it cannot list the packages or their fuzz tests. Before,
+  a failed listing looked like a package without fuzz tests, and the job passed
+  without running them (QA-01, QA-08, QA-16, #302).
+- An enabled file log can no longer overwrite, rename or remove Apptrol's own files.
+  `log.file.path` is rejected when it is the configuration file or the saved state
+  file, also through a link or another spelling, or when rotation could rename or
+  remove either one: a file in the log's folder named like its numbered files
+  (`apptrol.log.1` to `apptrol.log.100`), a folder with such a name on the way, or a
+  link to one. `apptrol check` reports the conflict, and a rejected reload keeps the
+  previous settings (LOG-06, LOG-07, STATE-06, #298).
 - Blocked-command validation for launcher `command` entries now skips wrapper options
   and their arguments (such as `env -i`, `env -u VAR`, `nice -n 10`,
   `systemd-run --user` and `--`) before checking the wrapped program, while leaning

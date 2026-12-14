@@ -1,6 +1,10 @@
 package mixer
 
-import "log/slog"
+import (
+	"log/slog"
+
+	"github.com/Dzobash/apptrol/internal/leds"
+)
 
 // Event is something that happened. The service passes events to Handle.
 type Event interface{ isEvent() }
@@ -151,6 +155,12 @@ type DeviceMuteChanged struct {
 // (re)connect to the bus. It replaces every player the mixer knew (DESK-02).
 type PlayerSnapshot struct{ Players []Player }
 
+// DesktopDisconnected reports that the connection to the session bus was lost.
+// The mixer forgets every media player until the next PlayerSnapshot on
+// reconnect, so stale playback indicators do not stay lit during an outage
+// (DESK-02, MEDIA-09, SVC-13, ADR 0033).
+type DesktopDisconnected struct{}
+
 // PlayerAdded reports a media player that appeared (MEDIA-01).
 type PlayerAdded struct{ Player Player }
 
@@ -163,14 +173,8 @@ type PlayerStatusChanged struct {
 	Status  string
 }
 
-// PlayerPauseSettled reports that the delay asked for with HoldPauseLED is
-// over. Seq is the one the action carried: if the hold it names has ended,
-// or the player is a new one, the event is stale and the mixer ignores it (MEDIA-09,
-// ADR 0033).
-type PlayerPauseSettled struct {
-	BusName string
-	Seq     int
-}
+// Elapsed reports that the service's wait requested by After has expired.
+type Elapsed After
 
 // ConfigChanged carries a new, valid configuration (CFG-06).
 type ConfigChanged struct{ Setup Setup }
@@ -199,10 +203,11 @@ func (StreamCorkChanged) isEvent()      {}
 func (DeviceMuteChanged) isEvent()      {}
 func (ConfigChanged) isEvent()          {}
 func (PlayerSnapshot) isEvent()         {}
+func (DesktopDisconnected) isEvent()    {}
 func (PlayerAdded) isEvent()            {}
 func (PlayerRemoved) isEvent()          {}
 func (PlayerStatusChanged) isEvent()    {}
-func (PlayerPauseSettled) isEvent()     {}
+func (Elapsed) isEvent()                {}
 
 // Action is something the service must do.
 type Action interface{ isAction() }
@@ -227,14 +232,22 @@ type LaunchApp struct {
 	Launch Launch
 }
 
-// HoldPauseLED asks the service to send PlayerPauseSettled with the same Seq
-// after the pause delay. The mixer has no clock; until the event comes, the
-// LEDs keep showing the player as playing, so a pause that lasts only
-// milliseconds, as a browser makes while you seek with the mouse, does not
-// blink them (MEDIA-09, ADR 0033).
-type HoldPauseLED struct {
-	BusName string
-	Seq     int
+// WaitReason identifies a waiting decision and its delay in the service.
+type WaitReason uint8
+
+const (
+	// WaitPlayerPause holds the playback LEDs through short pauses (MEDIA-09, ADR 0033).
+	WaitPlayerPause WaitReason = iota + 1
+	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
+	WaitReasonCount
+)
+
+// After asks the service to return Elapsed after the delay for Reason
+// (ADR 0051, ADR 0015). Key identifies the subject within that reason.
+type After struct {
+	Reason WaitReason
+	Key    string
+	Seq    uint64
 }
 
 // Player commands (MPRIS method names).
@@ -326,11 +339,23 @@ type KeepDevice struct {
 // ForgetDeviceVolume ends an earlier owner's volume defense (INPUT-09, ADR 0038).
 type ForgetDeviceVolume struct{ Device string }
 
-// SetLED turns an LED on or off.
+// SetLED sets the underlying pattern of one LED (LED-10, ADR 0051).
 type SetLED struct {
-	LED LED
-	On  bool
+	LED     LED
+	Pattern leds.Pattern
 }
+
+// ResendLEDs asks the driver to send the full current frame (LED-07, LED-09).
+type ResendLEDs struct{}
+
+// StartLEDAnswer briefly covers an LED, replacing any previous answer.
+type StartLEDAnswer struct {
+	LED    LED
+	Answer leds.Answer
+}
+
+// EndLEDAnswer ends any running answer. It is harmless when there is none.
+type EndLEDAnswer struct{}
 
 // ReleaseController tells the service to let go of the controller: another
 // user's session is in front (SVC-09, ADR 0029). The service turns every LED
@@ -364,10 +389,13 @@ func (ReleaseOutput) isAction()      {}
 func (KeepOutput) isAction()         {}
 func (ForgetOutputVolume) isAction() {}
 func (SetLED) isAction()             {}
+func (ResendLEDs) isAction()         {}
+func (StartLEDAnswer) isAction()     {}
+func (EndLEDAnswer) isAction()       {}
 func (StateChanged) isAction()       {}
 func (Notice) isAction()             {}
 func (PlayerCommand) isAction()      {}
 func (LaunchApp) isAction()          {}
-func (HoldPauseLED) isAction()       {}
+func (After) isAction()              {}
 func (ReleaseController) isAction()  {}
 func (TakeController) isAction()     {}

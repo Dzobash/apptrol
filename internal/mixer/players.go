@@ -24,15 +24,15 @@ type playerState struct {
 	// Apptrol ran (MEDIA-06, MEDIA-07); 0 = not since Apptrol started.
 	lastPlaying int
 	// ledPlaying is what R and ▶ show: the program plays. It follows status,
-	// except that a pause stays unshown while holding is set, so the short
+	// except that a pause stays unshown while its wait is pending, so the short
 	// pauses a browser makes while you seek do not blink the LEDs (MEDIA-09,
 	// ADR 0033). Buttons always act on status.
 	ledPlaying bool
-	holding    bool // Paused, LEDs still lit, waiting for PlayerPauseSettled
-	// holdSeq names the running hold. It comes from a counter of the whole
-	// mixer, not of the player: a player that goes away and comes back under
-	// the same bus name must not match the timer of its predecessor.
-	holdSeq int
+	// holdKey is the key of the program's pending WaitPlayerPause, or "" when
+	// none is pending. One program has one wait, however many names it owns:
+	// its Connection when it has one, else its bus name (ADR 0033, ADR 0051,
+	// #278).
+	holdKey string
 	// pauseCommanded is set when Apptrol itself sent Pause: that pause is
 	// real and shows at once for every name of this program (ADR 0033, #278).
 	pauseCommanded bool
@@ -151,10 +151,10 @@ func (m *Mixer) setPlayerStatus(st *playerState, status string) {
 	}
 }
 
-// holdSubject returns a non-ignored player sharing st to name in HoldPauseLED
-// and its debug logs: preferred if it still belongs to st and is not ignored,
-// else the first non-ignored name sharing st by bus name, or nil when every
-// name of st is ignored (MEDIA-02, MEDIA-09, ADR 0033, #278).
+// holdSubject returns a non-ignored player sharing st to name in the pause
+// debug logs: preferred if it still belongs to st and is not ignored, else the
+// first non-ignored name sharing st by bus name, or nil when every name of st
+// is ignored (MEDIA-02, MEDIA-09, ADR 0033, #278).
 func (m *Mixer) holdSubject(st *playerState, preferred *playerInfo) *playerInfo {
 	if preferred != nil && preferred.state == st && ignoredReason(preferred.BusName) == "" {
 		return preferred
@@ -171,11 +171,42 @@ func (m *Mixer) holdSubject(st *playerState, preferred *playerInfo) *playerInfo 
 	return best
 }
 
+// holdKeyOf is the key of p's program's pause wait: the D-Bus connection that
+// owns all its names, or the bus name of a player without one. A connection
+// is never reused on one bus, so a program that goes away never matches the
+// timer of its predecessor; a name without a connection is alone in its
+// state, so its bus name is unique among the pending waits (ADR 0051, #278).
+func holdKeyOf(p *playerInfo) string {
+	if p.Connection != "" {
+		return p.Connection
+	}
+	return p.BusName
+}
+
+// startHold keeps the LEDs lit through the pause of st and asks for the one
+// pause delay of its program, whatever name reported it (ADR 0033, ADR 0051).
+func (m *Mixer) startHold(a *actions, st *playerState, subject *playerInfo) {
+	st.holdKey = holdKeyOf(subject)
+	m.after(a, waitKey{WaitPlayerPause, st.holdKey})
+}
+
+// endHold cancels the pause wait of st, if one is pending, and says whether
+// there was one. It never touches ledPlaying: callers know what the LEDs show.
+func (m *Mixer) endHold(st *playerState) bool {
+	if st.holdKey == "" {
+		return false
+	}
+	m.endWait(waitKey{WaitPlayerPause, st.holdKey})
+	st.holdKey = ""
+	return true
+}
+
 // dropUnusedHold clears a running pause hold once no non-ignored name remains
 // on st, so its timer cannot log an LED message for an ignored player.
 func (m *Mixer) dropUnusedHold(st *playerState) {
-	if st.holding && m.holdSubject(st, nil) == nil {
-		st.holding, st.ledPlaying = false, false
+	if st.holdKey != "" && m.holdSubject(st, nil) == nil {
+		m.endHold(st)
+		st.ledPlaying = false
 	}
 }
 
@@ -240,10 +271,12 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 func (m *Mixer) playersChanged(a *actions, ev Event) {
 	switch e := ev.(type) {
 	case PlayerSnapshot:
-		m.players = map[string]*playerInfo{}
+		m.forgetPlayers()
 		for _, p := range e.Players {
 			m.placePlayer(a, p, placeSnapshot)
 		}
+	case DesktopDisconnected:
+		m.forgetPlayers()
 	case PlayerAdded:
 		m.placePlayer(a, e.Player, placeAdded)
 	case PlayerRemoved:
@@ -255,20 +288,26 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 		if p, ok := m.players[e.BusName]; ok {
 			m.statusChanged(a, p, e.Status)
 		}
-	case PlayerPauseSettled:
-		m.pauseSettled(a, e)
 	}
 	m.syncLEDs(a, false) // a player playing, pausing or going changes the R LED (MEDIA-09)
 }
 
-// pauseSettled ends a running pause hold once its timer fires (MEDIA-09,
-// ADR 0033). It matches by holdSeq across all players so a hold started under
-// one bus name of a multi-name connection still settles its remaining names
-// if that first name was removed meanwhile (#278).
-func (m *Mixer) pauseSettled(a *actions, e PlayerPauseSettled) {
+// Forget only the players' waits on a session bus reset (DESK-02, ADR 0051).
+func (m *Mixer) forgetPlayers() {
+	for _, p := range m.players {
+		m.endHold(p.state)
+	}
+	clear(m.players)
+}
+
+// playerPauseElapsed ends a program's pause wait once its timer fires
+// (MEDIA-09, ADR 0033, ADR 0051). The key names the program, not one bus name,
+// so a wait started under one name of a multi-name connection still settles
+// its remaining names when that first name was removed meanwhile (#278).
+func (m *Mixer) playerPauseElapsed(a *actions, key string) {
 	var st *playerState
 	for _, p := range m.players {
-		if p.state.holding && p.state.holdSeq == e.Seq {
+		if p.state.holdKey == key {
 			st = p.state
 			break
 		}
@@ -276,10 +315,11 @@ func (m *Mixer) pauseSettled(a *actions, e PlayerPauseSettled) {
 	if st == nil {
 		return
 	}
-	st.holding, st.ledPlaying = false, false
-	if subject := m.holdSubject(st, m.players[e.BusName]); subject != nil {
+	st.holdKey, st.ledPlaying = "", false
+	if subject := m.holdSubject(st, nil); subject != nil {
 		a.notice(slog.LevelDebug, "pause shown on the LEDs", playerAttrs(subject.Player)...)
 	}
+	m.syncLEDs(a, false)
 }
 
 // statusChanged applies a program's new status across all names on its D-Bus
@@ -300,21 +340,20 @@ func (m *Mixer) statusChanged(a *actions, p *playerInfo, status string) {
 		st.lastPlaying = m.nextPlaySeq()
 	}
 	m.setPlayerStatus(st, status)
+	held := m.endHold(st)
 	commanded := st.pauseCommanded
 	st.pauseCommanded = false
 	subject := m.holdSubject(st, p)
 	switch {
 	case status == StatusPlaying:
-		if st.holding && subject != nil {
+		if held && subject != nil {
 			a.notice(slog.LevelDebug, "short pause not shown on the LEDs", playerAttrs(subject.Player)...)
 		}
-		st.holding, st.ledPlaying = false, true
+		st.ledPlaying = true
 	case status == StatusPaused && before == StatusPlaying && st.ledPlaying && !commanded && subject != nil:
-		m.holdSeq++
-		st.holding, st.holdSeq = true, m.holdSeq
-		a.add(HoldPauseLED{BusName: subject.BusName, Seq: st.holdSeq})
+		m.startHold(a, st, subject)
 	default:
-		st.holding, st.ledPlaying = false, false
+		st.ledPlaying = false
 	}
 }
 

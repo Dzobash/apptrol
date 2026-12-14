@@ -2,16 +2,19 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
@@ -105,5 +108,147 @@ func TestMEDIA01_AnAddedPlayerThatWaitsAgainIsStillRemoved(t *testing.T) {
 	}
 	if len(tr.pending) != 0 || len(tr.players) != 0 || len(tr.owners) != 0 {
 		t.Errorf("left behind: pending %v, players %v, owners %v", tr.pending, tr.players, tr.owners)
+	}
+}
+
+// When the session bus disconnects, Bus.Run must invalidate stale player state
+// during the outage before the next reconnect snapshot arrives, so R, ▶ and
+// the solo Status line do not stay lit indefinitely (DESK-02, MEDIA-09, SVC-13,
+// ADR 0033).
+func TestDESK02_BusDisconnectClearsStalePlaybackIndicators(t *testing.T) {
+	b := New(slog.New(slog.DiscardHandler), "unix:path=/fake/bus")
+	b.retryMin, b.retryMax = 5*time.Millisecond, 10*time.Millisecond
+
+	drop := make(chan struct{})
+	allowReconnect := make(chan struct{})
+	reconnecting := make(chan struct{}, 1)
+	var sessionNum atomic.Int32
+
+	spotify := mixer.Player{BusName: mprisPrefix + "spotify", Identity: "Spotify", Status: mixer.StatusPlaying}
+	browser := mixer.Player{BusName: mprisPrefix + "firefox", Identity: "Firefox", Status: mixer.StatusPlaying}
+
+	b.connect = func(ctx context.Context, _ string) (*dbus.Conn, error) {
+		if sessionNum.Load() >= 1 {
+			select {
+			case reconnecting <- struct{}{}:
+			default:
+			}
+			select {
+			case <-allowReconnect:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return nil, nil
+	}
+	b.runSession = func(ctx context.Context, _ *dbus.Conn, out chan<- mixer.Event) error {
+		switch sessionNum.Add(1) {
+		case 1:
+			if !send(ctx, out, mixer.PlayerSnapshot{Players: []mixer.Player{spotify, browser}}) {
+				return ctx.Err()
+			}
+			select {
+			case <-drop:
+				return errors.New("the session bus closed the connection")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		default:
+			// On reconnect, spotify disappeared while disconnected; browser remains.
+			if !send(ctx, out, mixer.PlayerSnapshot{Players: []mixer.Player{browser}}) {
+				return ctx.Err()
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	events := make(chan mixer.Event, 16)
+	done := make(chan struct{})
+	go func() { _ = b.Run(ctx, events); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	setup := mixer.Setup{
+		Targets: map[string]mixer.Target{
+			"spotify": {ID: "spotify", Name: "Spotify", Kind: mixer.App, Match: []string{"spotify"}},
+			"browser": {ID: "browser", Name: "Browser", Kind: mixer.App, Match: []string{"firefox"}},
+		},
+		Assignments: map[mixer.Control]string{
+			{Kind: mixer.Slider, Column: 1}: "spotify",
+			{Kind: mixer.Slider, Column: 2}: "browser",
+		},
+	}
+	m := mixer.New(setup, mixer.State{Solo: 1})
+	levels := map[mixer.LED]bool{}
+	apply := func(ev mixer.Event) {
+		for _, a := range m.Handle(ev) {
+			if l, ok := a.(mixer.SetLED); ok {
+				levels[l.LED] = l.Pattern == leds.On
+			}
+		}
+	}
+	apply(mixer.ControllerConnected{})
+
+	// Wait for initial snapshot and verify indicators are lit.
+	select {
+	case ev := <-events:
+		apply(ev)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial snapshot")
+	}
+	r1 := mixer.LED{Button: mixer.ButtonR, Column: 1}
+	r2 := mixer.LED{Button: mixer.ButtonR, Column: 2}
+	play := mixer.LED{Transport: mixer.Play}
+	if !levels[r1] || !levels[r2] || !levels[play] {
+		t.Fatalf("before disconnect: R1=%v R2=%v Play=%v, want all true", levels[r1], levels[r2], levels[play])
+	}
+	if _, _, playing := m.SoloStatus(); !playing {
+		t.Fatal("before disconnect: SoloStatus playing = false, want true")
+	}
+
+	// Disconnect the bus and wait until Bus.Run enters reconnect backoff.
+	close(drop)
+	select {
+	case <-reconnecting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for reconnect attempt after disconnect")
+	}
+
+	// Drain every event emitted during the outage.
+drain:
+	for {
+		select {
+		case ev := <-events:
+			apply(ev)
+		default:
+			break drain
+		}
+	}
+
+	// During the outage, stale indicators must be cleared.
+	if levels[r1] || levels[r2] || levels[play] {
+		t.Errorf("during outage: R1=%v R2=%v Play=%v, want all false", levels[r1], levels[r2], levels[play])
+	}
+	if _, _, playing := m.SoloStatus(); playing {
+		t.Error("during outage: SoloStatus playing = true, want false")
+	}
+
+	// Reconnect restores the new snapshot (spotify disappeared; browser plays).
+	close(allowReconnect)
+	select {
+	case ev := <-events:
+		apply(ev)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for reconnect snapshot")
+	}
+	if levels[r1] {
+		t.Error("after reconnect: R1 = true, want false (spotify disappeared while disconnected)")
+	}
+	if !levels[r2] || !levels[play] {
+		t.Errorf("after reconnect: R2=%v Play=%v, want both true", levels[r2], levels[play])
+	}
+	if _, _, playing := m.SoloStatus(); playing {
+		t.Error("after reconnect: SoloStatus playing = true for spotify, want false")
 	}
 }

@@ -30,7 +30,7 @@ const startTimeout = 10 * time.Second
 // running when Apptrol stops or restarts (LAUNCH-04, ADR 0019).
 type Starter struct {
 	log  *slog.Logger
-	apps func() Apps // the installed apps, read on every press: an app may be installed later
+	apps func(desktopID string) Apps // the installed apps, read on every press: an app may be installed later
 
 	mu         sync.Mutex
 	systemd    systemd       // shared by presses until the transport fails (LAUNCH-04, ADR 0019)
@@ -41,9 +41,20 @@ type Starter struct {
 	procDir  string // where the running processes are listed: /proc
 }
 
-// NewStarter returns a Starter for the user's systemd and session bus.
+// NewStarter returns a Starter for the user's systemd and session bus. The
+// installed apps are read with the starter's logger on every press, so a
+// press whose desktop file broke after the start logs the same
+// desktop_file_unreadable warning as at startup and on a reload, explaining
+// the app_start_failed that follows (LAUNCH-02, ADR 0019, #269). A press
+// logs about the pressed app's own desktop file only; every other rejected
+// file stays with the startup and reload records, so presses do not repeat
+// those warnings on every press.
 func NewStarter(log *slog.Logger) *Starter {
-	return &Starter{log: log.With(logattr.Component(logattr.Launcher)), apps: Installed,
+	log = log.With(logattr.Component(logattr.Launcher))
+	return &Starter{log: log,
+		apps: func(desktopID string) Apps {
+			return find(log, DataDirs(), func(id string) bool { return id == desktopID })
+		},
 		connect: connectSystemd, activate: activateDBus, procDir: "/proc"}
 }
 
@@ -90,13 +101,27 @@ func (s *Starter) start(l mixer.LaunchApp) {
 }
 
 // alreadyRunning checks whether the app runs, for if_running = "skip", and
-// logs the outcome with how it was found or what was checked (LAUNCH-07).
+// logs the outcome with how it was found or what was checked (LAUNCH-07). It
+// returns true when the app is not to be started: because it runs, or because
+// a failed check leaves it unknown whether it runs (see running.go for why
+// unknown means "do not start"). A failed check is logged with error.type and
+// exception.message even when another check found the app (LOG-12).
 func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string, attrs []any) bool {
 	c := s.checkRunning(ctx, name, argv)
+	for _, err := range c.failed {
+		// One record per failed check (LOG-13). If another check found the
+		// app, the answer stands.
+		s.log.Warn("a check whether the app runs failed", append(attrs,
+			logattr.KeyLauncherChecked, c.checked, logattr.Error(logattr.ErrRunningCheck, err))...)
+	}
 	switch {
 	case c.steam:
 		s.log.Debug("not checked whether the app runs: Steam itself does not start a running game twice", attrs...)
 		return false
+	case c.inconclusive():
+		s.log.Warn("could not tell whether the app runs; not started (if_running = \"start\" always starts it)",
+			append(attrs, logattr.KeyLauncherChecked, c.checked)...)
+		return true
 	case !c.running:
 		s.log.Debug("app not running", append(attrs, logattr.KeyLauncherChecked, c.checked)...)
 		return false
@@ -126,7 +151,7 @@ func (s *Starter) command(l mixer.Launch) (argv []string, name string, err error
 		}
 		return argv, filepath.Base(argv[0]), nil
 	}
-	app, ok := s.apps()[l.DesktopID]
+	app, ok := s.apps(l.DesktopID)[l.DesktopID]
 	if !ok {
 		return nil, "", fmt.Errorf("desktop ID %q is not installed (`apptrol list apps` shows the installed ones)", l.DesktopID)
 	}

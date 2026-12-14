@@ -13,6 +13,10 @@ import (
 //
 // Two fragments overlap when one contains the other: every name that contains
 // the longer one also contains the shorter one.
+//
+// Two controls of one kind that both set device = "default" overlap as well,
+// because the server has one default device at a time and the first control
+// owns it (CFG-12, ADR 0038).
 func overlaps(cfg *Config) []Warning {
 	var warnings []Warning
 	as := cfg.Layout().Assignments // sorted: sliders, then knobs
@@ -25,14 +29,29 @@ func overlaps(cfg *Config) []Warning {
 			if a.Type != b.Type {
 				continue
 			}
+			kind, what, device := "apps", "streams", "stream"
+			if a.Type == TypeInput {
+				kind, what, device = "inputs", "input devices", "input device"
+			}
+			if a.Type == TypeOutput {
+				kind, what, device = "outputs", "output devices", "output device"
+			}
+			// Two controls of one kind that both follow the audio server's
+			// default device always collide: a control earlier in control
+			// order owns the default whenever there is one — the first of
+			// them, or an earlier fixed target that is that device — so the
+			// later one never controls anything. The message names no owner
+			// for that reason (CFG-12, CFG-20, INPUT-09, ADR 0038). A default and a
+			// fixed target stay allowed without a warning: they overlap only
+			// while the default is that very device, and the mixer logs that
+			// at info (OUT-04, ADR 0038).
+			if a.Device == DeviceDefault && b.Device == DeviceDefault {
+				warnings = append(warnings, warnf(
+					"%s %q (%s) and %q (%s) both follow the default %s; an earlier control always owns it, so %q on %s never controls anything",
+					kind, a.ID, first.Control, b.ID, second.Control, device, b.ID, second.Control))
+				continue
+			}
 			if why := sharedFragment(a.Match, b.Match); why != "" {
-				kind, what := "apps", "streams"
-				if a.Type == TypeInput {
-					kind, what = "inputs", "input devices"
-				}
-				if a.Type == TypeOutput {
-					kind, what = "outputs", "output devices"
-				}
 				warnings = append(warnings, warnf(
 					"%s %q (%s) and %q (%s) can match the same %s (%s); those go to %q on %s",
 					kind, a.ID, first.Control, b.ID, second.Control, what, why, a.ID, first.Control))
