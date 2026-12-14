@@ -539,7 +539,8 @@ func TestSTATE02_BackgroundSaveErrorDoesNotRaceWithComponentLogger(t *testing.T)
 		e.ctl.mu.Unlock()
 
 		// Check the warning's component and error attributes (LOG-10, LOG-12),
-		// and confirm the controller logger was created during the same step.
+		// and that the controller logger, first used by the failed LED write in
+		// the same step, was created.
 		logText := e.out.String()
 		var warnLine string
 		for _, line := range strings.Split(logText, "\n") {
@@ -567,7 +568,10 @@ func TestSTATE02_BackgroundSaveErrorDoesNotRaceWithComponentLogger(t *testing.T)
 			t.Fatalf("expected first controller log record\nlog:\n%s", logText)
 		}
 
-		// Retry on a subsequent state change once the path is writable again (STATE-02).
+		// A later change writes the current state once the path is writable
+		// again, including the move whose save failed (STATE-02). The saver
+		// always writes the whole snapshot, so this does not tell a retry of
+		// the failed data apart from a new write.
 		if err := os.RemoveAll(e.statePath()); err != nil {
 			t.Fatal(err)
 		}
@@ -583,11 +587,11 @@ func TestSTATE02_BackgroundSaveErrorDoesNotRaceWithComponentLogger(t *testing.T)
 		s1 := mixer.Control{Kind: mixer.Slider, Column: 1}
 		s2 := mixer.Control{Kind: mixer.Slider, Column: 2}
 		if st.Positions[s1] != 64 || st.Positions[s2] != 90 {
-			t.Errorf("retried state positions = %v, want slider1=64 and slider2=90", st.Positions)
+			t.Errorf("state positions after the later write = %v, want slider1=64 and slider2=90", st.Positions)
 		}
 
-		// A second background write failure leaves pending state that shutdown
-		// retries and flushes once writable, then stops cleanly (STATE-02, SVC-05).
+		// After a second background write failure, shutdown saves the current
+		// state once the path is writable and stops cleanly (STATE-02, SVC-05).
 		if err := os.Remove(e.statePath()); err != nil {
 			t.Fatal(err)
 		}
