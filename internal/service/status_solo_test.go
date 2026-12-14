@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
@@ -231,8 +232,10 @@ func TestSVC13_StatusSoloKeepsMultilineNamesOnOneLine(t *testing.T) {
 			if got := f.last(); got != wantPaused {
 				t.Fatalf("paused status = %q, want %q", got, wantPaused)
 			}
-			if strings.ContainsAny(f.last(), "\r\n") {
-				t.Fatalf("paused status contains line break: %q", f.last())
+			if strings.ContainsFunc(f.last(), func(r rune) bool {
+				return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+			}) {
+				t.Fatalf("paused status contains a line break or control: %q", f.last())
 			}
 
 			// Duplicate suppression: a second update or unrelated stream must not resend.
@@ -262,5 +265,23 @@ func TestSVC13_StatusSoloKeepsMultilineNamesOnOneLine(t *testing.T) {
 				t.Fatalf("mixer SoloStatus name = %q, want unchanged %q", gotRaw, tc.rawName)
 			}
 		})
+	}
+}
+
+// Every kind of line break and control becomes one space, and ordinary Unicode
+// (combining marks, right-to-left text, joined emoji) is kept as it is
+// (SVC-13, ADR 0007).
+func TestSVC13_OneLineNameRules(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"A\tB", "A B"},
+		{"A\u0085B", "A B"}, // NEL is a C1 control
+		{"A\u2028B\u2029C", "A B C"},
+		{"A\v\fB", "A B"},
+		{"\nA\n", "A"},
+		{"e\u0301 \u05E9\u05DC\u05D5\u05DD 👩‍💻", "e\u0301 \u05E9\u05DC\u05D5\u05DD 👩‍💻"},
+	} {
+		if got := oneLineName(tc[0]); got != tc[1] {
+			t.Errorf("oneLineName(%q) = %q, want %q", tc[0], got, tc[1])
+		}
 	}
 }
