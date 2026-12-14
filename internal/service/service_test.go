@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,10 +12,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/config"
+	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
@@ -67,6 +70,7 @@ type fakeController struct {
 	ons   map[mixer.LED]int // how often each LED was turned on
 	offs  map[mixer.LED]int // how often each LED was turned off
 	calls []string          // "release" (with "lit" if an LED was still on) and "take", in order
+	fail  error             // returned by every SetLED, which then changes nothing
 }
 
 func (f *fakeController) Release() {
@@ -108,6 +112,9 @@ func (f *fakeController) Run(ctx context.Context, out chan<- mixer.Event) error 
 func (f *fakeController) SetLED(l mixer.LED, on bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fail != nil {
+		return f.fail
+	}
 	f.leds[l] = on
 	if f.sets == nil {
 		f.sets = map[mixer.LED]int{}
@@ -379,6 +386,13 @@ func (e *env) write(cfg string) {
 func (e *env) statePath() string { return filepath.Join(e.dir, "state", "state.json") }
 
 func (e *env) start() *env {
+	e.run()
+	e.waitLog("Apptrol running")
+	<-e.session.ready
+	return e
+}
+
+func (e *env) run() *env {
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
 	o := Options{
@@ -408,8 +422,6 @@ func (e *env) start() *env {
 	}
 	go func() { e.done <- Run(ctx, o) }()
 	e.t.Cleanup(e.stop)
-	e.waitLog("Apptrol running")
-	<-e.session.ready
 	return e
 }
 
@@ -485,6 +497,138 @@ func TestSliderMuteAndState(t *testing.T) {
 	})
 }
 
+// A failed background state save runs on the saver's timer goroutine and must
+// not race with the event loop inserting another component's logger. It logs
+// its warning with the state component and error attributes, retries the saved
+// state on a later change and on shutdown, and lets the service stop cleanly
+// (STATE-02, SVC-05, LOG-10, LOG-12, ADR 0015).
+func TestSTATE02_BackgroundSaveErrorDoesNotRaceWithComponentLogger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		time.Sleep(20 * time.Millisecond) // startup's delayed audio LED resync
+		synctest.Wait()
+
+		// Make state writes fail deterministically regardless of user permissions
+		// by placing a non-empty directory at the state file path.
+		blocker := filepath.Join(e.statePath(), "blocker")
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Trigger a state change; the saver schedules its write for SaveDelay (10 ms).
+		e.send(slider(1, 64))
+		synctest.Wait()
+
+		// Arm a first controller error to run at the exact virtual instant the
+		// saver timer fires, with no synchronization between the timer callback
+		// and the event loop creating the controller component logger.
+		e.ctl.mu.Lock()
+		e.ctl.fail = errors.New("controller write failed")
+		e.ctl.mu.Unlock()
+		time.AfterFunc(10*time.Millisecond, func() {
+			e.send(mixer.ControllerConnected{Resync: true})
+		})
+
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		e.ctl.mu.Lock()
+		e.ctl.fail = nil
+		e.ctl.mu.Unlock()
+
+		// Check the warning's component and error attributes (LOG-10, LOG-12),
+		// and that the controller logger, first used by the failed LED write in
+		// the same step, was created.
+		logText := e.out.String()
+		var warnLine string
+		for _, line := range strings.Split(logText, "\n") {
+			if strings.Contains(line, `msg="could not save the state"`) {
+				warnLine = line
+				break
+			}
+		}
+		if warnLine == "" {
+			t.Fatalf("missing state save warning\nlog:\n%s", logText)
+		}
+		for _, want := range []string{
+			"level=WARN",
+			"apptrol.component=state",
+			"file.path=" + e.statePath(),
+			"error.type=state_not_saved",
+			"exception.message=",
+			"saving state:",
+		} {
+			if !strings.Contains(warnLine, want) {
+				t.Errorf("warning record missing %q:\n%s", want, warnLine)
+			}
+		}
+		if !strings.Contains(logText, "apptrol.component=controller") {
+			t.Fatalf("expected first controller log record\nlog:\n%s", logText)
+		}
+
+		// A later change writes the current state once the path is writable
+		// again, including the move whose save failed (STATE-02). The saver
+		// always writes the whole snapshot, so this does not tell a retry of
+		// the failed data apart from a new write.
+		if err := os.RemoveAll(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		e.send(slider(2, 90))
+		synctest.Wait()
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		st, warnings, err := state.Load(e.statePath())
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("state after retry: err=%v warnings=%q", err, warnings)
+		}
+		s1 := mixer.Control{Kind: mixer.Slider, Column: 1}
+		s2 := mixer.Control{Kind: mixer.Slider, Column: 2}
+		if st.Positions[s1] != 64 || st.Positions[s2] != 90 {
+			t.Errorf("state positions after the later write = %v, want slider1=64 and slider2=90", st.Positions)
+		}
+
+		// After a second background write failure, shutdown saves the current
+		// state once the path is writable and stops cleanly (STATE-02, SVC-05).
+		if err := os.Remove(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.send(slider(2, 100))
+		synctest.Wait()
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+		if n := strings.Count(e.out.String(), `msg="could not save the state"`); n != 2 {
+			t.Fatalf("state save warnings = %d, want 2\nlog:\n%s", n, e.out.String())
+		}
+
+		if err := os.RemoveAll(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		e.stop()
+
+		st, warnings, err = state.Load(e.statePath())
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("state after shutdown retry: err=%v warnings=%q", err, warnings)
+		}
+		if st.Positions[s1] != 64 || st.Positions[s2] != 100 {
+			t.Errorf("shutdown state positions = %v, want slider1=64 and slider2=100", st.Positions)
+		}
+		if e.ctl.anyLit() {
+			t.Error("LEDs still lit after shutdown")
+		}
+		for _, want := range []string{"Apptrol stopping", "Apptrol stopped"} {
+			if !strings.Contains(e.out.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+		}
+	})
+}
+
 func TestSTATE03_StateRestoredOnStart(t *testing.T) {
 	e := newEnv(t, testConfig)
 	st := mixer.State{
@@ -539,6 +683,59 @@ func TestSTATE08_InvalidConfigurationKeepsTheSavedState(t *testing.T) {
 	e.waitLog("saved state applied")
 	e.waitApplied(mixer.SetStreamVolume{StreamID: firefox.ID, Volume: 0})
 	e.waitApplied(mixer.SetStreamMute{StreamID: spotify.ID, Muted: true})
+}
+
+// A control moved while Apptrol waits for a valid configuration is written
+// to disk after the usual save delay, before any reload or shutdown, keeping
+// the other saved values. An invalid configuration alone writes nothing,
+// and an unassigned control stays inert once a valid configuration is active
+// (STATE-02, STATE-08, CTRL-01, ADR 0025, #295).
+func TestSTATE08_AControlMovedWhileWaitingIsSavedToDisk(t *testing.T) {
+	e := newEnv(t, "[apps.x]\nname = 1\n") // invalid: Apptrol waits for a valid one
+	saved := mixer.State{
+		Positions: map[mixer.Control]int{{Kind: mixer.Slider, Column: 1}: 30, {Kind: mixer.Slider, Column: 2}: 40},
+		Muted:     map[mixer.Control]bool{{Kind: mixer.Slider, Column: 2}: true},
+		Solo:      1,
+	}
+	if err := state.Save(e.statePath(), saved); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(e.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.waitLog("saved state kept until a valid configuration is loaded")
+	time.Sleep(100 * time.Millisecond) // far past the save delay
+	if after, err := os.ReadFile(e.statePath()); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("an invalid configuration alone wrote the state: %v", err)
+	}
+
+	e.send(slider(1, 100))
+	var st mixer.State
+	e.eventually("the moved position written to disk", func() bool {
+		s, _, err := state.Load(e.statePath())
+		st = s
+		return err == nil && s.Positions[mixer.Control{Kind: mixer.Slider, Column: 1}] == 100
+	})
+	if st.Positions[mixer.Control{Kind: mixer.Slider, Column: 2}] != 40 ||
+		!st.Muted[mixer.Control{Kind: mixer.Slider, Column: 2}] || st.Solo != 1 {
+		t.Errorf("the move lost the other saved values: %+v", st)
+	}
+
+	// Once a valid configuration is active, a control it leaves
+	// unassigned does nothing (CTRL-01).
+	e.write(testConfig)
+	e.waitLog("saved state applied") // logged once waiting has ended
+	onDisk, err := os.ReadFile(e.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.send(slider(5, 90)) // testConfig assigns slider1, slider2 and slider8 only
+	time.Sleep(100 * time.Millisecond)
+	if after, err := os.ReadFile(e.statePath()); err != nil || !bytes.Equal(after, onDisk) {
+		t.Errorf("a move of an unassigned control wrote the state: %v", err)
+	}
 }
 
 func TestSTATE05_DamagedState(t *testing.T) {
@@ -623,32 +820,284 @@ m8     = { mode = "hold_to_talk", talk_over = true }
 	e.waitApplied(mixer.SetDeviceMute{Device: goxlr.Name, Muted: false})
 }
 
+// Record still lights immediately for 300 ms, and a second press restarts
+// that interval without a dark pulse (LAUNCH-08, LED-10, ADR 0051, ADR 0015).
 func TestLAUNCH08_RecordStartsItsAppAndFlashes(t *testing.T) {
-	e := newEnv(t, testConfig+`
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig+`
 [layouts.default.buttons]
 record = { app = "discord" }
-`).start()
-	rec := mixer.LED{Transport: mixer.Record}
-	e.eventually("Record LED off at start", func() bool { return e.ctl.setCount(rec) > 0 && !e.ctl.led(rec) })
-	before := e.ctl.setCount(rec)
-	e.send(mixer.TransportPressed{Button: mixer.Record})
-	e.eventually("launch", func() bool { return e.launcher.count() == 1 })
-	e.eventually("flash on", func() bool { return e.ctl.setCount(rec) > before })
-	e.eventually("flash off", func() bool { return e.ctl.setCount(rec) >= before+2 && !e.ctl.led(rec) })
+`).run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond) // startup's delayed audio resend
+		synctest.Wait()
+		rec := mixer.LED{Transport: mixer.Record}
+		if e.ctl.setCount(rec) == 0 || e.ctl.led(rec) {
+			t.Fatal("Record LED must start off")
+		}
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		if e.launcher.count() != 1 || !e.ctl.led(rec) {
+			t.Fatal("Record press did not launch and immediately light its LED")
+		}
+		<-time.After(299 * time.Millisecond)
+		synctest.Wait()
+		if !e.ctl.led(rec) {
+			t.Fatal("Record flash ended before 300 ms")
+		}
+		<-time.After(time.Millisecond)
+		synctest.Wait()
+		if e.ctl.led(rec) {
+			t.Fatal("Record LED stayed lit past 300 ms")
+		}
+
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		<-time.After(150 * time.Millisecond)
+		synctest.Wait()
+		on, off := e.ctl.onCount(rec), e.ctl.offCount(rec)
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		<-time.After(299 * time.Millisecond)
+		synctest.Wait()
+		if e.launcher.count() != 3 || !e.ctl.led(rec) || e.ctl.onCount(rec) != on || e.ctl.offCount(rec) != off {
+			t.Fatal("second press during the flash did not extend it without flickering")
+		}
+		<-time.After(time.Millisecond)
+		synctest.Wait()
+		if e.ctl.led(rec) {
+			t.Fatal("restarted Record flash did not end after 300 ms")
+		}
+	})
 }
 
+// The triple answer replaces the Record flash, restarts on a second press,
+// and leaves the silent solo on its own phase (MEDIA-13, LED-11, ADR 0051).
+func TestMEDIA13_TripleAnswerRestartsOverTheNormalFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig+`
+[layouts.default.buttons]
+record = { app = "discord" }
+`)
+		e.audio.snapshot.Streams = nil
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+		tab := mixer.Player{BusName: "org.mpris.MediaPlayer2.firefox", Identity: "Firefox", Status: mixer.StatusPaused}
+		e.send(mixer.PlayerSnapshot{Players: []mixer.Player{tab}})
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
+		synctest.Wait()
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+
+		s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
+		r2 := mixer.LED{Button: mixer.ButtonR, Column: 2}
+		rec := mixer.LED{Transport: mixer.Record}
+		wantLED := func(led mixer.LED, on bool) {
+			t.Helper()
+			if got := e.ctl.led(led); got != on {
+				t.Errorf("%s lit = %v, want %v", led, got, on)
+			}
+		}
+		wantLED(s1, true)
+		wantLED(r2, false)
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		wantLED(rec, true)
+		e.send(mixer.TransportPressed{Button: mixer.MarkerSet})
+		synctest.Wait()
+		wantLED(rec, false)
+		wantLED(r2, true)
+		<-time.After(200 * time.Millisecond)
+		synctest.Wait()
+		wantLED(r2, false)
+		e.send(mixer.TransportPressed{Button: mixer.MarkerSet})
+		synctest.Wait()
+
+		const shape = "110011001100"
+		for i, on := range shape {
+			wantLED(r2, on == '1')
+			wantLED(s1, (i+2)%10 < 5) // solo kept the phase from service startup
+			if i == 2 {
+				e.send(mixer.PlayerStatusChanged{BusName: tab.BusName, Status: mixer.StatusPlaying})
+				synctest.Wait()
+				wantLED(r2, false) // the new steady state is covered until the answer ends
+			}
+			<-time.After(100 * time.Millisecond)
+			synctest.Wait()
+		}
+		wantLED(r2, true)
+		if got := e.launcher.count(); got != 1 {
+			t.Errorf("launcher started %d apps, want only Record's app", got)
+		}
+	})
+}
+
+// A failed LED write is logged at debug level, as ADR 0051 §9 and
+// docs/log-attributes.md promise, but only once per backed-off retry, so a
+// wedged controller cannot flood the log. A closed device is not logged: the
+// adapter reports the outage itself (SVC-05, LED-10, ADR 0051).
+func TestSVC05_FailedLEDWriteLoggedOncePerRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		min, max int
+	}{
+		// 10 s of backoff: 100, 200, … 3200 ms, so about eight draws in all.
+		{"write error", errors.New("write timed out"), 2, 10},
+		{"not connected", rawmidi.ErrNotConnected, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t, testConfig)
+				e.ctl.fail = tc.err
+				e.run()
+				defer e.stop()
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				n := strings.Count(e.out.String(), "could not set an LED")
+				if n < tc.min || n > tc.max {
+					t.Errorf("%d debug records for failed LED writes in 10 s, want %d to %d\nlog:\n%s",
+						n, tc.min, tc.max, e.out.String())
+				}
+			})
+		})
+	}
+}
+
+// Losing the controller or stopping during a Record flash stops LED writes
+// while away. Reacquiring sends a full frame with Record off (LED-10, ADR 0051).
+func TestLED10_RecordFlashStopsWhenControllerGoesAwayOrServiceStops(t *testing.T) {
+	for _, action := range []string{"disconnect", "release", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t, testConfig+`
+[layouts.default.buttons]
+record = { app = "discord" }
+`).run()
+				defer e.stop()
+				synctest.Wait()
+				time.Sleep(20 * time.Millisecond) // startup's delayed audio resend
+				synctest.Wait()
+
+				rec := mixer.LED{Transport: mixer.Record}
+				e.send(mixer.TransportPressed{Button: mixer.Record})
+				synctest.Wait()
+				if !e.ctl.led(rec) {
+					t.Fatal("Record flash did not start")
+				}
+				time.Sleep(50 * time.Millisecond)
+				switch action {
+				case "disconnect":
+					e.send(mixer.ControllerDisconnected{})
+				case "release":
+					e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser})
+				case "stop":
+					e.stop()
+					if e.ctl.anyLit() {
+						t.Error("shutdown left LEDs lit during a Record flash")
+					}
+				}
+				synctest.Wait()
+				if action == "release" && e.ctl.callList() != "release" {
+					t.Fatalf("release calls = %q, want release with LEDs off", e.ctl.callList())
+				}
+				e.ctl.mu.Lock()
+				clear(e.ctl.sets)
+				e.ctl.mu.Unlock()
+
+				if action != "stop" {
+					e.send(mixer.ControllerConnected{Resync: true}) // a late adapter resend
+				}
+				time.Sleep(300 * time.Millisecond)
+				synctest.Wait()
+				if action == "release" {
+					e.send(mixer.SeatChanged{Front: mixer.FrontThisUser})
+					synctest.Wait()
+					if e.ctl.callList() != "release, take" {
+						t.Fatalf("take calls = %q, want release, take", e.ctl.callList())
+					}
+				}
+				e.ctl.mu.Lock()
+				writesWhileAway := len(e.ctl.sets)
+				e.ctl.mu.Unlock()
+				if writesWhileAway != 0 {
+					t.Fatalf("%d LEDs were written while the controller was away", writesWhileAway)
+				}
+				if action == "stop" {
+					return
+				}
+
+				e.send(mixer.ControllerConnected{})
+				synctest.Wait()
+				e.ctl.mu.Lock()
+				defer e.ctl.mu.Unlock()
+				want := mixer.NumColumns*3 + len(mixer.AllTransport)
+				if len(e.ctl.sets) != want || e.ctl.leds[rec] {
+					t.Errorf("reconnect sent %d LEDs with Record lit=%v, want %d with Record off",
+						len(e.ctl.sets), e.ctl.leds[rec], want)
+				}
+				for led, count := range e.ctl.sets {
+					if count != 1 {
+						t.Errorf("%s was sent %d times after reconnect, want once", led, count)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Every mixer wait reason must return its Elapsed event after a positive
+// delay (LED-10, ADR 0051).
+func TestLED10_EveryWaitReasonHasADelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan mixer.Event, 1)
+		s := service{events: events, actx: context.Background(), o: Options{PauseDelay: playerPauseDelay}}
+		for reason := mixer.WaitReason(1); reason < mixer.WaitReasonCount; reason++ {
+			a := mixer.After{Reason: reason, Key: "example.player", Seq: 1}
+			start := time.Now()
+			s.after(a)
+			select {
+			case got := <-events:
+				if got != mixer.Elapsed(a) || time.Since(start) <= 0 {
+					t.Errorf("wait reason %d returned %+v after %v, want %+v after a positive delay",
+						reason, got, time.Since(start), mixer.Elapsed(a))
+				}
+			case <-time.After(time.Minute):
+				t.Errorf("wait reason %d did not return an Elapsed event", reason)
+			}
+		}
+	})
+}
+
+// On every wake-up resend, including repeats, the driver must forget
+// successful writes from before the event (LED-09, LED-10, ADR 0051, ADR 0015).
 func TestLED09_WakeUpSendsEveryLEDAgain(t *testing.T) {
-	e := newEnv(t, testConfig).start()
-	s8 := mixer.LED{Button: mixer.ButtonS, Column: 8}
-	// Sent on connect, on the audio snapshot and on the resync after it.
-	e.eventually("startup LEDs", func() bool { return e.ctl.setCount(s8) >= 3 })
-	e.ctl.mu.Lock()
-	e.ctl.leds = map[mixer.LED]bool{} // the controller lost power while the computer slept
-	e.ctl.mu.Unlock()
-	e.session.in <- mixer.SystemResumed{}
-	e.eventually("mic column lit again", func() bool {
-		return e.ctl.led(s8) && e.ctl.led(mixer.LED{Button: mixer.ButtonM, Column: 8}) &&
-			e.ctl.led(mixer.LED{Button: mixer.ButtonR, Column: 8})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond)
+		synctest.Wait()
+		for i := range 2 {
+			e.ctl.mu.Lock()
+			clear(e.ctl.leds) // the controller reset its LEDs
+			e.ctl.mu.Unlock()
+			e.session.in <- mixer.SystemResumed{}
+			synctest.Wait()
+			e.ctl.mu.Lock()
+			count := len(e.ctl.leds)
+			e.ctl.mu.Unlock()
+			if want := mixer.NumColumns*3 + len(mixer.AllTransport); count != want {
+				t.Errorf("wake-up resend %d wrote %d LEDs, want %d", i+1, count, want)
+			}
+			for _, b := range []mixer.ButtonKind{mixer.ButtonS, mixer.ButtonM, mixer.ButtonR} {
+				if l := (mixer.LED{Button: b, Column: 8}); !e.ctl.led(l) {
+					t.Errorf("%s dark after wake-up resend %d", l, i+1)
+				}
+			}
+		}
 	})
 }
 
@@ -885,17 +1334,30 @@ func TestCTRL07_Coalesce(t *testing.T) {
 }
 
 func TestLED07_LEDsResentAfterAudioReconnect(t *testing.T) {
-	e := newEnv(t, testConfig).start()
-	s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
-	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
-	e.eventually("S1 lit", func() bool { return e.ctl.led(s1) })
-	before := e.ctl.setCount(s1)
-	// The audio server comes back: the LEDs are sent at once and once more later.
-	e.send(e.audio.snapshot)
-	e.eventually("S1 sent twice more", func() bool { return e.ctl.setCount(s1) >= before+2 })
-	if !e.ctl.led(s1) {
-		t.Error("S1 dark after the audio server came back")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond)
+		synctest.Wait()
+		s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
+		synctest.Wait()
+		before := e.ctl.setCount(s1)
+		// The audio server comes back: the LEDs are sent at once and once more
+		// later even though the driver's last successful frame is identical
+		// (LED-07, LED-10, ADR 0051, ADR 0015).
+		e.send(e.audio.snapshot)
+		synctest.Wait()
+		if got := e.ctl.setCount(s1) - before; got != 1 || !e.ctl.led(s1) {
+			t.Errorf("immediate audio resend wrote S1 %d times, want one lit write", got)
+		}
+		<-time.After(20 * time.Millisecond)
+		synctest.Wait()
+		if got := e.ctl.setCount(s1) - before; got != 2 || !e.ctl.led(s1) {
+			t.Errorf("delayed audio resend wrote S1 %d times in total, want two lit writes", got)
+		}
+	})
 }
 
 // checkHandler fails the test for any record that breaks ADR 0016: every

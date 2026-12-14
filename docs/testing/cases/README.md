@@ -59,7 +59,7 @@ leave audio muted or too loud come first.
 | CTRL | `ctrl.md` | Sliders and knobs set the volume; `max_volume` |
 | PRIO | `prio.md` | The controller has priority; new streams take the control's position |
 | MUTE | `mute.md` | M, and mutes made outside Apptrol |
-| SOLO | `solo.md` | S, and solo across stops and restarts |
+| SOLO | [solo.md](solo.md) | S on silent apps, including saved solos *(Phase 1.7)* |
 | LED | `led.md` | What the LEDs show |
 | STATE | `state.md` | What is kept across restarts |
 | CFG | `cfg.md` | The configuration: reload, invalid files, `apptrol check` |

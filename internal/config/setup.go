@@ -2,8 +2,8 @@ package config
 
 import "github.com/Dzobash/apptrol/internal/mixer"
 
-// mixerModes maps the column buttons' modes to the mixer's (INPUT-01,
-// MEDIA-07). A launcher on R becomes ModeLauncher.
+// mixerModes maps the configured button modes to the mixer's (INPUT-01,
+// MEDIA-07, MEDIA-13). A launcher on R becomes ModeLauncher.
 var mixerModes = map[string]mixer.Mode{
 	ModeOff:        mixer.ModeOff,
 	ModeMute:       mixer.ModeMute,
@@ -11,6 +11,7 @@ var mixerModes = map[string]mixer.Mode{
 	ModeCough:      mixer.ModeCough,
 	ModeTalkOver:   mixer.ModeTalkOver,
 	ModePlayPause:  mixer.ModePlayPause,
+	ModeShowPlayer: mixer.ModeShowPlayer,
 }
 
 // launcherTransport maps the launcher buttons' names to the controller's.
@@ -68,6 +69,10 @@ func (c *Config) Setup() mixer.Setup {
 		}
 		letter, col, ok := b.Column()
 		mode, known := mixerModes[b.Mode]
+		if known && b.Name == "marker_set" {
+			s.Buttons[mixer.LED{Transport: mixer.MarkerSet}] = mixer.Button{Mode: mode}
+			continue
+		}
 		if b.Launcher() {
 			mode, known = mixer.ModeLauncher, true
 		}

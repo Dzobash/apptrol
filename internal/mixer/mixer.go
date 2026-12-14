@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
 
@@ -26,6 +27,10 @@ type Mixer struct {
 	solo      int              // soloed column, 0 = none (SOLO-*)
 	held      map[LED]bool     // M and S buttons held in a held mode (INPUT-*); never saved
 	stopping  bool             // Shutdown ran: talk-over is over (INPUT-07)
+
+	soloFeedback soloFeedback   // wait and log state for the current solo (SOLO-08)
+	audioState   audioKnowledge // whether the stream list is current (ADR 0051)
+	playersKnown bool           // whether the player list is current (ADR 0051)
 
 	streams          map[uint32]*streamInfo
 	devices          map[string]Device  // by name
@@ -49,9 +54,10 @@ type Mixer struct {
 
 	players        map[string]*playerInfo // media players by bus name (MEDIA-01, MEDIA-03)
 	playSeq        int                    // counts players starting to play (lastPlaying)
-	holdSeq        int                    // counts pause holds, over all players (MEDIA-09, ADR 0033)
+	waitSeq        uint64                 // counts waits over the whole mixer (ADR 0051)
+	waits          map[waitKey]uint64     // pending sequence by reason and key
 	deviceMuteSent map[string]bool        // last mute sent per device
-	leds           map[LED]bool           // last LED state sent
+	ledPatterns    map[LED]leds.Pattern   // last pattern requested for each LED
 	screen         ScreenState            // launchers start only while unlocked (LAUNCH-13, ADR 0024); media buttons send nothing while inactive (MEDIA-11, ADR 0030)
 	front          SeatChanged            // whose session is in front at the seat (SVC-08, ADR 0029)
 	released       bool                   // the controller was let go for another user (SVC-09)
@@ -88,8 +94,9 @@ func New(setup Setup, saved State) *Mixer {
 		outputMuteSent:   map[string]bool{},
 		defaultHeld:      map[string]Control{},
 		players:          map[string]*playerInfo{},
+		waits:            map[waitKey]uint64{},
 		deviceMuteSent:   map[string]bool{},
-		leds:             map[LED]bool{},
+		ledPatterns:      map[LED]leds.Pattern{},
 		screen:           ScreenUnknown,                    // until the session adapter knows: fail closed (LAUNCH-13, ADR 0024)
 		front:            SeatChanged{Front: FrontUnknown}, // until it knows: hold the controller as before (SVC-12)
 	}
@@ -129,17 +136,9 @@ func (m *Mixer) SoloStatus() (column int, name string, playing bool) {
 	}
 	id := m.setup.Assignments[Control{Slider, m.solo}]
 	name = m.setup.Targets[id].Name
-	for _, s := range m.streams {
-		if s.target == id && !s.Corked {
-			return m.solo, name, true
-		}
-	}
-	for _, p := range m.players {
-		if p.target == id && p.Status == StatusPlaying {
-			return m.solo, name, true
-		}
-	}
-	return m.solo, name, false
+	// The Status text uses the lists we have, including streams retained
+	// during an outage. Only the LED and its logs use source knowledge.
+	return m.solo, name, m.soloPlayback(id, true, true) == soloPlaying
 }
 
 // restore applies a saved state to the current setup: positions and user mutes
@@ -162,6 +161,7 @@ func (m *Mixer) restore(saved State) {
 	}
 	if id, ok := m.setup.Assignments[Control{Slider, saved.Solo}]; ok && m.setup.Targets[id].Kind == App {
 		m.solo = saved.Solo
+		m.soloFeedback.noticePending = true
 	}
 	m.dropHoldToTalkMutes()
 }
@@ -272,6 +272,7 @@ func (m *Mixer) Shutdown() []Action {
 	var a actions
 	before := m.talkOver()
 	undo := m.solo != 0 || len(m.held) > 0 || before.on
+	m.endSoloFeedback()
 	m.solo = 0
 	m.endHeld(&a, "stopping", func(LED) bool { return true })
 	m.stopping = true
@@ -323,13 +324,22 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.applyChange(&a, before, Control{})
 	case AudioSnapshot:
 		m.audioSnapshot(&a, e)
+		m.audioState = audioKnown
+		m.updateSoloFeedback(&a)
 		// A restart of PipeWire can reset the controller's LEDs: the audio
 		// server may open the controller's MIDI port too (LED-07).
 		m.syncLEDs(&a, true)
+	case AudioLost:
+		if m.audioState != audioLost {
+			m.audioState = audioLost
+			m.updateSoloFeedback(&a)
+		}
 	case StreamAdded:
 		m.streamAdded(&a, e.Stream)
+		m.updateSoloFeedback(&a)
 	case StreamRemoved:
 		delete(m.streams, e.ID)
+		m.updateSoloFeedback(&a)
 	case DeviceAdded:
 		m.devices[e.Device.Name] = e.Device
 		from := len(a)
@@ -339,6 +349,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.streamMuteChanged(&a, e)
 	case StreamCorkChanged:
 		m.streamCorkChanged(&a, e)
+		m.updateSoloFeedback(&a)
 	case DeviceMuteChanged:
 		m.deviceMuteChanged(&a, e)
 	case DeviceRemoved:
@@ -357,8 +368,10 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.defaultInputChanged(&a, e.Name)
 	case ConfigChanged:
 		m.configChanged(&a, e.Setup)
-	case PlayerSnapshot, DesktopDisconnected, PlayerAdded, PlayerRemoved, PlayerStatusChanged, PlayerPauseSettled:
+	case PlayerSnapshot, DesktopDisconnected, PlayerAdded, PlayerRemoved, PlayerStatusChanged:
 		m.playersChanged(&a, e)
+	case Elapsed:
+		m.elapsed(&a, e)
 	}
 	return a
 }
@@ -382,7 +395,14 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 	m.positions[e.Control] = v
 	id, ok := m.setup.Assignments[e.Control]
 	if !ok {
-		return // CTRL-01: unassigned controls do nothing
+		// While no valid configuration is loaded, no control has an
+		// assignment, but the moved position is newer than the saved one
+		// and must be saved (STATE-08, ADR 0025). With one, unassigned
+		// controls do nothing (CTRL-01).
+		if m.waiting != nil {
+			a.add(StateChanged{})
+		}
+		return
 	}
 	vol := m.volume(id, v)
 	t := m.setup.Targets[id]
@@ -545,7 +565,7 @@ func (m *Mixer) toggleMute(a *actions, col int, button string) {
 	a.add(StateChanged{})
 }
 
-// toggleSolo implements the exclusive solo toggle (SOLO-01 … SOLO-07).
+// toggleSolo implements the exclusive solo toggle (SOLO-01 … SOLO-08).
 func (m *Mixer) toggleSolo(a *actions, col int, button string) {
 	c := Control{Slider, col}
 	id, ok := m.setup.Assignments[c]
@@ -554,6 +574,7 @@ func (m *Mixer) toggleSolo(a *actions, col int, button string) {
 		a.notice(slog.LevelDebug, "button has no function: solo needs an app on this column", m.about(c, logattr.KeyButton, button)...)
 		return
 	}
+	m.endSoloFeedback()
 	switch {
 	case m.solo == col:
 		m.solo = 0 // SOLO-05
@@ -566,6 +587,10 @@ func (m *Mixer) toggleSolo(a *actions, col int, button string) {
 	default:
 		m.solo = col // SOLO-01
 		a.notice(slog.LevelInfo, "solo on", m.about(c, logattr.KeyButton, button)...)
+	}
+	if m.solo != 0 {
+		m.soloFeedback = soloFeedback{noticePending: true, button: button}
+		m.updateSoloFeedback(a)
 	}
 	m.applyMutes(a)
 	m.syncLEDs(a, false)
@@ -950,15 +975,21 @@ func sortedLEDs(set map[LED]bool) []LED {
 func (m *Mixer) ledStates() []SetLED {
 	var out []SetLED
 	for col := 1; col <= NumColumns; col++ {
-		s, mu, r := false, false, false
+		s := leds.Off
+		mu, r := false, false
 		if id, ok := m.setup.Assignments[Control{Slider, col}]; ok {
 			switch m.setup.Targets[id].Kind {
 			case App:
-				s = m.solo == col                  // LED-01
+				if m.solo == col {
+					s = leds.On // LED-01
+					if m.soloFeedback.blink {
+						s = leds.Blink // SOLO-08
+					}
+				}
 				mu = m.muted[Control{Slider, col}] // LED-02
 				r = m.rLit(col, id)                // LED-03, MEDIA-09
 			case Input:
-				s, r = true, true                                      // LED-04: input columns are lit…
+				s, r = leds.On, true                                   // LED-04: input columns are lit…
 				mu = !m.effectiveMute(id) && m.blockedInputs[id] == "" // INPUT-09, ADR 0038
 			case Output:
 				// M as on an app column; S stays off, as outputs have no solo.
@@ -973,24 +1004,28 @@ func (m *Mixer) ledStates() []SetLED {
 		}
 		out = append(out,
 			SetLED{LED{Button: ButtonS, Column: col}, s},
-			SetLED{LED{Button: ButtonM, Column: col}, mu},
-			SetLED{LED{Button: ButtonR, Column: col}, r}) // LED-03
+			SetLED{LED{Button: ButtonM, Column: col}, leds.Steady(mu)},
+			SetLED{LED{Button: ButtonR, Column: col}, leds.Steady(r)}) // LED-03
 	}
 	for _, t := range AllTransport {
-		on := t == Play && m.mediaKeyPlaying()           // ▶ lit while the media-key player plays
-		out = append(out, SetLED{LED{Transport: t}, on}) // LED-06
+		on := t == Play && m.mediaKeyPlaying()                        // ▶ lit while the media-key player plays
+		out = append(out, SetLED{LED{Transport: t}, leds.Steady(on)}) // LED-06
 	}
 	return out
 }
 
-// syncLEDs sends LEDs that changed, or all of them when force is set (LED-07).
-func (m *Mixer) syncLEDs(a *actions, force bool) {
+// syncLEDs sends changes to the underlying patterns and requests a fresh
+// write of the whole rendered frame on a re-send (LED-07, LED-09).
+func (m *Mixer) syncLEDs(a *actions, resend bool) {
 	for _, l := range m.ledStates() {
-		if prev, ok := m.leds[l.LED]; ok && prev == l.On && !force {
+		if prev, ok := m.ledPatterns[l.LED]; ok && prev == l.Pattern {
 			continue
 		}
-		m.leds[l.LED] = l.On
+		m.ledPatterns[l.LED] = l.Pattern
 		a.add(l)
+	}
+	if resend {
+		a.add(ResendLEDs{})
 	}
 }
 
@@ -1172,6 +1207,7 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 		c := Control{Slider, m.solo}
 		id, ok := m.setup.Assignments[c]
 		if !ok || old[c] != id || m.setup.Targets[id].Kind != App {
+			m.endSoloFeedback()
 			m.solo = 0
 		}
 	}
@@ -1215,8 +1251,10 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	}
 	m.chooseOutputs(a, chooseReload)
 	m.reapplyOutputs(a, outBefore, oldControlOf, maxChanged)
+	m.updateSoloFeedback(a)
 	m.applyChange(a, talkBefore, Control{}) // talk-over may have ended, or changed its volume
 	m.decideController(a)                   // at_login_screen may have changed (CFG-24)
+	a.add(ResendLEDs{})                     // reload also applies any saved state from startup (LED-07)
 	a.add(StateChanged{})
 }
 
