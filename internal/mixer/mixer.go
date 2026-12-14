@@ -387,7 +387,14 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 	m.positions[e.Control] = v
 	id, ok := m.setup.Assignments[e.Control]
 	if !ok {
-		return // CTRL-01: unassigned controls do nothing
+		// While no valid configuration is loaded, no control has an
+		// assignment, but the moved position is newer than the saved one
+		// and must be saved (STATE-08, ADR 0025). With one, unassigned
+		// controls do nothing (CTRL-01).
+		if m.waiting != nil {
+			a.add(StateChanged{})
+		}
+		return
 	}
 	vol := m.volume(id, v)
 	t := m.setup.Targets[id]
