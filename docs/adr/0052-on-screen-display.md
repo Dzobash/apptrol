@@ -95,15 +95,16 @@ is its first `org.freedesktop.Notifications` client.
    whole event only for a control on the **default** output or the **default** mic —
    the device those slots stand for when KDE's own volume keys use them. A control
    with a fixed device match (e.g. two named microphones, INPUT-09) would show an
-   unnamed popup there, so it always uses the notification, opt-in or not:
+   unnamed popup there, so **all** its feedback — volume and text states (muted,
+   muting…, live) alike — uses the notification, opt-in or not:
 
    | target | native route (KDE, opt-in only) | default route |
    |---|---|---|
    | app volume | `mediaPlayerVolumeChanged` (name + bar, capped at 100; `== 0` reads as "<player> Muted" — never for an unmuted 0 %) | notification |
    | output volume, default output only | two-argument `volumeChanged` when introspected (actual percentage vs the configured maximum, no label; `<= 0` reads as "Audio Muted" — never for an unmuted 0 %) | notification |
    | mic volume, default mic only | `microphoneVolumeChanged` (capped at 100; `<= 0` reads as "Microphone Muted" — never for an unmuted 0 %) | notification |
-   | output or mic volume with a fixed device match | none — no label | notification, always |
-   | text states (muted, solo, transport, launcher, menu) | `showText` | notification |
+   | any feedback of an output or mic control with a fixed device match | none | notification, always |
+   | text states (muted, solo, transport, launcher, menu) of every other control | `showText` | notification |
    | problem notifications (ADR 0021 point 4; ADR 0051 §4 and LED-12) | never a native slot | notification, always |
 
    **Problem notifications always use the desktop-notification route, never a native
@@ -213,31 +214,29 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   the device the column's control owns (default mic or fixed match, INPUT-09) and the
   current mute request, re-checked right before the call is sent; a read showing that
   device live withdraws it whatever its age. Withdrawal while "Muted" is visible
-  corrects the screen through a route that can replace or withdraw it: a notification
-  with the stored `replaces_id`, or a mic-slot call with the live percent (which
-  replaces the shared OSD). A live read at **0 %** cannot use the mic slot — `0` would
-  read as "Microphone Muted" again — and a notification cannot replace the native
-  popup, so the correction then is a `showText` with the live text (e.g.
-  "Microphone: live, 0 %") on **every** Plasma version: it replaces the popup's text,
-  and the popup then times out as usual. `hide()` is not used for this correction —
-  the corrected text is the information the user needs, and the mic popup names no
-  app, so OD-1's privacy window does not apply to it. The correction is sent only if
-  Apptrol's own "Microphone Muted" call is the last native call it sent and was sent
-  within the fixed native window (OD-1 entry item 4); otherwise the popup has already
-  timed out or been replaced, and only the notification route is corrected.
+  corrects the screen on the route that showed it: a notification is replaced with
+  its stored `replaces_id`. A native "Microphone Muted" popup (default mic only,
+  fact 4) is always corrected with **one** `showText` carrying the live text (e.g.
+  "Microphone: live, 40 %" or "Microphone: live, 0 %"), whatever the live level and
+  on every Plasma version: a text slot cannot read 0 as muted and has no 100 % cap.
+  It is sent whenever Apptrol's last native call was its own "Microphone Muted" —
+  with no time limit, because Apptrol cannot know how long the shell keeps the popup
+  up. If that popup had already timed out, the correction simply opens a fresh,
+  correct popup; that costs nothing. `hide()` is not used for this correction: the
+  mic popup names no app, and the corrected text is what the user needs.
   *Test:* the fake audio server shows the owned device live while a mute update is
   pending and while "Muted" is visible; what the fake backend shows after the live
-  read is not "Muted". With a live **0 %** read and a native "Microphone Muted" popup
-  sent within the window, the fake (≤ 6.6 and ≥ 6.7 alike) receives `showText` with
-  the live text, never `microphoneVolumeChanged(0)` and never `hide()`.
+  read is not "Muted". With a native "Microphone Muted" as Apptrol's last native call
+  and a live read at 0 %, at 40 % and at 120 %, the fake (≤ 6.6 and ≥ 6.7 alike)
+  receives `showText` with the live text — never `microphoneVolumeChanged` and never
+  `hide()` for the correction.
 - **An unmuted 0 % never uses a native KDE volume slot.** The output and mic slots read
   `percent <= 0` as muted and the app slot `percent == 0` as "<player> Muted"
   (fact 1), so an unmuted 0 % on any target — output, mic or app — is sent only to
   the notification as "<target>: 0 %" with `value` 0. **One exception:** the
-  correction of a visible native "Microphone Muted" popup after a live 0 % read
-  (previous rule) uses `showText` — a text slot, not a volume slot, so it cannot read
-  0 as muted; the ordinary 0 % feedback for that event still goes to the
-  notification. *Test:* an unmuted mic at 0 %
+  correction of a native "Microphone Muted" popup (previous rule) uses `showText` —
+  a text slot, not a volume slot, so it cannot read 0 as muted; the ordinary 0 %
+  feedback for that event still goes to the notification. *Test:* an unmuted mic at 0 %
   with `[osd] native = true` goes to `Notify`, never to `microphoneVolumeChanged`.
 - **Notification IDs are scoped per target and per daemon owner, and closed IDs are
   forgotten.** A stored `replaces_id` is valid only for the target it was stored for
@@ -249,15 +248,20 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   with a non-empty old owner and a different new owner (e.g. a daemon restart); the
   next send then goes out with `replaces_id = 0`. An *initial activation* —
   `NameOwnerChanged` from no owner to a new owner, which is what the first `Notify`
-  on a D-Bus-activatable daemon produces (fact 3) — is not a replacement: the
-  in-flight call's reply belongs to the new owner and is stored normally, so the first
-  popup (an LED-12 warning included) is never closed as stale. Replies and
+  on a D-Bus-activatable daemon produces (fact 3) — is not a replacement, and never
+  by itself makes a reply late: the in-flight call's reply belongs to the new owner
+  and is handled like any other reply. Replies and
   `NotificationClosed` signals are matched to the unique name that sent them; a
   signal from a unique name that does not own the well-known name is ignored. A
-  **late reply** — one for a notification that should no longer be shown when the
-  reply arrives (the call timed out, the screen entered `locked`/`inactive`/`unknown`
-  while a named call was in flight, or the LED-12 warning stopped being due) — is
-  handled in this order, the same everywhere in this record:
+  reply is **stored** when its notification is still wanted when the reply arrives;
+  this includes a reply that comes after its call timed out, if its target still has
+  no stored id and no newer call in flight (it is then the only copy on screen). A
+  **late reply** is one for a notification that is no longer wanted when the reply
+  arrives — and only for these reasons: the screen entered
+  `locked`/`inactive`/`unknown` while a named call was in flight; the LED-12 warning
+  stopped being due; or the call timed out and a newer call for the same target was
+  sent or stored since. A late reply is handled in this order, the same everywhere in
+  this record:
   1. its issuing owner was replaced (or the bus reconnected) → **discarded**: the
      owner's notifications went with it;
   2. `NotificationClosed` for that id already arrived from the issuing owner →
@@ -267,8 +271,9 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   *Test:* a daemon that shows the notification before returning its ID; the first
   `Notify(0)` activating an activatable daemon with `NameOwnerChanged` (no owner →
   owner) arriving before the reply — the reply is stored, the next `replaces_id` goes
-  to that unique owner, and an LED-12 warning sent first is not closed;
-  `NotificationClosed` for a stored id (the next `Notify` sends 0); a late reply
+  to that unique owner, and an LED-12 warning sent first and still due is not
+  closed; `NotificationClosed` for a stored id (the next `Notify` sends 0); a reply
+  after its call timed out with nothing newer sent is stored; a late reply
   whose id is still open closed once, owner-scoped, then forgotten; a late reply whose
   id was already closed discarded with no `CloseNotification`; a
   `NotificationClosed` from a non-owner unique name ignored; a reply racing an owner
@@ -296,12 +301,19 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     ID rule, which also clears its stored id) takes it away. An *initial activation*
     caused by its own in-flight `Notify` is not a reason to re-send: that call's
     reply stores the id. If a daemon appears while the warning has no stored id and
-    no call in flight (none was reachable when it became due), it is sent then;
+    no call in flight (none was reachable when it became due), it is sent then. If
+    its `Notify` returns an error, or times out with no reply, while it is due and
+    the owner is unchanged, it is re-sent with `replaces_id = 0` every 30 s until a
+    reply stores an id (a reply to an earlier timed-out call that arrives after a
+    newer call was sent is a late reply, so at most one copy stays). Residual limit,
+    documented: a daemon that accepts the call but shows nothing (fact 3) cannot be
+    detected;
   - it stops being **due** only when an `AudioSnapshot` ends the outage; then it is
     withdrawn — `CloseNotification` with its stored id, owner-scoped. If its `Notify`
     is still in flight at that moment there is no id yet: the reply, when it comes,
     is a late reply under the ID rule (closed once if still open, discarded if
-    already closed or its owner replaced). This is the only withdrawal.
+    already closed or its owner replaced) — also when that call was the one that
+    activated the daemon. This is the only withdrawal.
   *Test:* while `locked`, an audio outage on an all-microphone layout still opens the
   notification, with the same text as unlocked; locking and unlocking during an
   outage send nothing for it; with `[osd] enabled = false` and a daemon available it
@@ -310,7 +322,10 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   own `Notify(0)` activating the daemon yields exactly one notification, not two;
   delivered, then the daemon restarts during the same outage: it is re-sent to the new
   owner; an `AudioSnapshot` withdraws it; an `AudioSnapshot` arriving before the first
-  reply closes that notification once the reply arrives.
+  reply closes that notification once the reply arrives, also when that first call
+  activated the daemon; a daemon that answers `Notify` with an error, then one that
+  never answers, gets a re-send every 30 s while due and ends with exactly one
+  notification once it answers.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -385,15 +400,15 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
    (v6.7.0 `osd.h` L50). `hide()` takes no caller or popup ID and acts on the one
    shared shell OSD, so Apptrol can never prove the visible OSD is its own: another
    program may have replaced it since, and the OSD's timeout is a shell setting
-   Apptrol cannot read. The rule is therefore a fixed **native window** of 10 s,
-   counted from the moment Apptrol sent a native call — chosen well above the
-   OSD's few-second timeout (v6.2.0 `osd.cpp` L304–322); the KDE trial records the
-   real timeout. On entry on ≥ 6.7, `hide()` is called if Apptrol sent a **named**
-   native call (an app slot or a `showText` naming an app) within the native window
-   — it may then hide another program's OSD early, an accepted, harmless cost —
-   and not otherwise. A named native call still in flight on entry cannot be
-   recalled (D-Bus has no cancel): on ≥ 6.7 `hide()` is called once more when its
-   reply or its timeout comes; on ≤ 6.6 it stays visible until its timeout.
+   Apptrol cannot read. The rule therefore uses no time window and no notion of
+   which popup carries a name: on entry on ≥ 6.7, `hide()` is called once if
+   Apptrol sent **any** native call since the screen was last `unlocked` — it may
+   then hide another program's OSD early, an accepted, harmless cost — and not
+   otherwise. A native call still in flight on entry cannot be recalled (D-Bus has
+   no cancel): on ≥ 6.7 `hide()` is called once more when its reply or its timeout
+   comes; on ≤ 6.6 it stays visible until its timeout. While the screen is not
+   `unlocked`, native calls carry only redacted text (OD-1 B), so nothing later
+   needs hiding.
    Residual exposure, documented: on Plasma ≤ 6.6 a named native OSD shown just
    before locking stays up for its timeout (a few seconds) — users who want none
    keep the default notification route (`native = false`).
@@ -501,14 +516,21 @@ of "Launchers" above apply. No other keys; per-event toggles would be noise.
 
 ## Privacy and safety
 
-Notifications and OSD text carry only the configured app name (from `config.toml`,
-chosen by the user), the percentage and the action ("muted", "solo", …). Never
-media titles, the player-supplied MPRIS `Identity`, command lines, file paths,
-hostnames or any secret — media titles are personal data (AGENTS.md §1). One defined
-exception: the unlocked default label of a `command` launcher is the program's file
-name (the last part of `command[0]`, never the folder or the arguments) — a script's
-file name can itself reveal something sensitive, so the launcher's `name` is the
-safe override. While the screen is locked, inactive or unknown, OD-1 B decides what
+Notifications and OSD text carry only a name from this list, the percentage and the
+action ("muted", "solo", …):
+
+- a name configured in `config.toml` (an app, target or launcher `name`, chosen by
+  the user);
+- unlocked only, for an `app` launcher without `name`: the app's name from its
+  desktop file (the `Name` key, e.g. "Discord");
+- unlocked only, for a `command` launcher without `name`: the program's file name
+  (the last part of `command[0]`, never the folder or the arguments), or "Command
+  started" for a wrapper.
+
+Never media titles, the player-supplied MPRIS `Identity`, command lines, file paths,
+hostnames or any secret — media titles are personal data (AGENTS.md §1). A desktop
+file's name or a script's file name can itself reveal something, so the launcher's
+`name` is the safe override for both defaults. While the screen is locked, inactive or unknown, OD-1 B decides what
 may be shown: the percentage and any supported bar, never app, target or launcher
 names.
 
@@ -531,9 +553,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
    Plasma version and whether the stock popup rendered a bar (the expectation is
    text-only, unverified — OD-2); with `[osd] native = true`, the native slot per
    fact 4.
-2. `max_volume = 150` at the top: with the opt-in and the two-argument slot
-   introspected, 150 % on the output slot; else the summary "<app>: 150 %" (the app
-   and mic slots cap at 100) — checks the chosen route.
+2. `max_volume = 150` at the top: on a column controlling the **default output**,
+   with the opt-in and the two-argument slot introspected, 150 % on the output slot;
+   on every other target (app, mic, or a fixed output device) the summary
+   "<target>: 150 %" (the app and mic slots cap at 100) — checks the chosen route.
 3. M: "<app>: muted", again: unmuted; an applet mute (MUTE-07) shows too.
 4. Unmuted zero volume on output, mic and app alike: the ordinary feedback is the
    notification "<target>: 0 %" with `value` 0 (a bar only where the daemon draws
@@ -541,11 +564,12 @@ rendering; what a real look-and-feel draws is the desktop trials.
    output/mic slots, `== 0` in the app slot, reads as muted there).
 5. Mic, failed write: "muting…", never "Muted" before §3.1 confirms for the owned
    device; a lost confirmation (a fresh read shows it live) corrects or withdraws it;
-   with the opt-in, a visible "Microphone Muted" popup corrected by a live 0 % read
-   shows the `showText` live text (the one native call at an unmuted 0 %).
+   with the opt-in, a "Microphone Muted" popup corrected by a live read (0 % and
+   above 0 %) shows the `showText` live text.
 6. With the opt-in: a column on the default output → output slot; a column on the
    default mic → mic slot; a column with a fixed device match (e.g. a second, named
-   microphone) → notification naming it (checks the route per target).
+   microphone) → notification naming it, for its volume and its mute text alike
+   (checks the route per target).
 7. `dbus-monitor` during a fast fader move: bounded coalescing, trailing edge
    delivers the final value, no stacking.
 8. Vary ownership of the **bus name** `org.kde.plasmashell` (the interface name is
@@ -566,10 +590,11 @@ rendering; what a real look-and-feel draws is the desktop trials.
 13. Lock with a named notification visible and another call in flight: OD-1 B entry —
     the named notification is withdrawn and re-sent redacted if still relevant,
     queued feedback goes out redacted, the in-flight reply (also one arriving after
-    the call timeout) only closes that one notification, unless already closed; on
-    KDE ≥ 6.7 `hide()` is called only if Apptrol sent a named native call within the
-    10 s native window, ≤ 6.6 the OSD times out by itself — record the OSD's real
-    timeout; an LED-12 outage notification shows while locked with the same text as
+    the call timeout) only closes that one notification, unless already closed or
+    its daemon owner replaced; with the opt-in, lock after a native `showText`
+    launcher result ("Started: <name>"): on KDE ≥ 6.7 `hide()` is called (Apptrol
+    sent a native call since the last unlock), on ≤ 6.6 the OSD times out by itself
+    — record the OSD's real timeout; an LED-12 outage notification shows while locked with the same text as
     unlocked and is not touched by locking or unlocking, and with
     `[osd] enabled = false` it still opens while a daemon is available (ADR 0051's
     outage lifecycle); unlocking re-sends nothing; gates unchanged (LAUNCH-13/14).
@@ -588,9 +613,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
    returning its ID; the first `Notify(0)` activating an activatable daemon with
    `NameOwnerChanged` (no owner → owner) arriving before the reply — the reply is
    stored, the next `replaces_id` goes to that unique owner, and an LED-12 warning
-   sent first is not closed; `NotificationClosed` for a stored id forgets it — the
-   next `Notify` sends `replaces_id` 0; a late reply (after the call timeout, or
-   after the screen locked) whose id is still open is used once for an owner-scoped
+   sent first and still due is not closed; `NotificationClosed` for a stored id
+   forgets it — the next `Notify` sends `replaces_id` 0; a reply after its call timed
+   out with nothing newer sent is stored; a late reply (after the screen locked, or
+   after a timeout and a newer call) whose id is still open is used once for an owner-scoped
    `CloseNotification`, then forgotten; a late reply whose id already got
    `NotificationClosed` is discarded with no `CloseNotification`; a
    `NotificationClosed` from a unique name that does not own the well-known name is
@@ -598,16 +624,18 @@ rendering; what a real look-and-feel draws is the desktop trials.
    after it all stored ids are forgotten and the next `Notify` uses 0; an id is never
    reused across daemon owners; the LED-12 cases of the LED-12 rule (its own
    activation sends one notification, an `AudioSnapshot` before the first reply
-   closes it once the reply arrives).
+   closes it once the reply arrives, an error or timeout is re-sent every 30 s);
+   with the opt-in on the ≥ 6.7 fake, entering `locked` after any native call since
+   the last unlock calls `hide()` once, and after none calls nothing.
 3. Session-bus reconnect with the same textual unique name handed out: all stored ids
    and pending replies invalidated; the first `Notify` after the reconnect sends
    `replaces_id` 0.
 4. Fake audio server: the owned mic's confirmation is withdrawn while a mute update
    is pending and while "Muted" is visible; what the fake backend shows after the
-   live read is not "Muted". A live 0 % read with a native "Microphone Muted" popup
-   sent within the native window sends `showText` with the live text on the ≤ 6.6
-   and ≥ 6.7 fakes alike — never `microphoneVolumeChanged(0)`, never `hide()`; with
-   the window passed, no native call is sent.
+   live read is not "Muted". With a native "Microphone Muted" as Apptrol's last
+   native call, a live read at 0 %, 40 % and 120 % each sends `showText` with the
+   live text on the ≤ 6.6 and ≥ 6.7 fakes alike — never `microphoneVolumeChanged`,
+   never `hide()` for the correction.
 5. Slow fake daemon: two button results and two faders behind one slow call (queue
    rule holds); a fast drag ending in a mute press shows the mute last.
 6. A Set press swallowed by a held Cycle sends no "Starting <app>".
