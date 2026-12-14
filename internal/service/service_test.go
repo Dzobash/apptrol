@@ -497,6 +497,138 @@ func TestSliderMuteAndState(t *testing.T) {
 	})
 }
 
+// A failed background state save runs on the saver's timer goroutine and must
+// not race with the event loop inserting another component's logger. It logs
+// its warning with the state component and error attributes, retries the saved
+// state on a later change and on shutdown, and lets the service stop cleanly
+// (STATE-02, SVC-05, LOG-10, LOG-12, ADR 0015).
+func TestSTATE02_BackgroundSaveErrorDoesNotRaceWithComponentLogger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		time.Sleep(20 * time.Millisecond) // startup's delayed audio LED resync
+		synctest.Wait()
+
+		// Make state writes fail deterministically regardless of user permissions
+		// by placing a non-empty directory at the state file path.
+		blocker := filepath.Join(e.statePath(), "blocker")
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Trigger a state change; the saver schedules its write for SaveDelay (10 ms).
+		e.send(slider(1, 64))
+		synctest.Wait()
+
+		// Arm a first controller error to run at the exact virtual instant the
+		// saver timer fires, with no synchronization between the timer callback
+		// and the event loop creating the controller component logger.
+		e.ctl.mu.Lock()
+		e.ctl.fail = errors.New("controller write failed")
+		e.ctl.mu.Unlock()
+		time.AfterFunc(10*time.Millisecond, func() {
+			e.send(mixer.ControllerConnected{Resync: true})
+		})
+
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		e.ctl.mu.Lock()
+		e.ctl.fail = nil
+		e.ctl.mu.Unlock()
+
+		// Check the warning's component and error attributes (LOG-10, LOG-12),
+		// and that the controller logger, first used by the failed LED write in
+		// the same step, was created.
+		logText := e.out.String()
+		var warnLine string
+		for _, line := range strings.Split(logText, "\n") {
+			if strings.Contains(line, `msg="could not save the state"`) {
+				warnLine = line
+				break
+			}
+		}
+		if warnLine == "" {
+			t.Fatalf("missing state save warning\nlog:\n%s", logText)
+		}
+		for _, want := range []string{
+			"level=WARN",
+			"apptrol.component=state",
+			"file.path=" + e.statePath(),
+			"error.type=state_not_saved",
+			"exception.message=",
+			"saving state:",
+		} {
+			if !strings.Contains(warnLine, want) {
+				t.Errorf("warning record missing %q:\n%s", want, warnLine)
+			}
+		}
+		if !strings.Contains(logText, "apptrol.component=controller") {
+			t.Fatalf("expected first controller log record\nlog:\n%s", logText)
+		}
+
+		// A later change writes the current state once the path is writable
+		// again, including the move whose save failed (STATE-02). The saver
+		// always writes the whole snapshot, so this does not tell a retry of
+		// the failed data apart from a new write.
+		if err := os.RemoveAll(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		e.send(slider(2, 90))
+		synctest.Wait()
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		st, warnings, err := state.Load(e.statePath())
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("state after retry: err=%v warnings=%q", err, warnings)
+		}
+		s1 := mixer.Control{Kind: mixer.Slider, Column: 1}
+		s2 := mixer.Control{Kind: mixer.Slider, Column: 2}
+		if st.Positions[s1] != 64 || st.Positions[s2] != 90 {
+			t.Errorf("state positions after the later write = %v, want slider1=64 and slider2=90", st.Positions)
+		}
+
+		// After a second background write failure, shutdown saves the current
+		// state once the path is writable and stops cleanly (STATE-02, SVC-05).
+		if err := os.Remove(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.send(slider(2, 100))
+		synctest.Wait()
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+		if n := strings.Count(e.out.String(), `msg="could not save the state"`); n != 2 {
+			t.Fatalf("state save warnings = %d, want 2\nlog:\n%s", n, e.out.String())
+		}
+
+		if err := os.RemoveAll(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		e.stop()
+
+		st, warnings, err = state.Load(e.statePath())
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("state after shutdown retry: err=%v warnings=%q", err, warnings)
+		}
+		if st.Positions[s1] != 64 || st.Positions[s2] != 100 {
+			t.Errorf("shutdown state positions = %v, want slider1=64 and slider2=100", st.Positions)
+		}
+		if e.ctl.anyLit() {
+			t.Error("LEDs still lit after shutdown")
+		}
+		for _, want := range []string{"Apptrol stopping", "Apptrol stopped"} {
+			if !strings.Contains(e.out.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+		}
+	})
+}
+
 func TestSTATE03_StateRestoredOnStart(t *testing.T) {
 	e := newEnv(t, testConfig)
 	st := mixer.State{
@@ -551,6 +683,59 @@ func TestSTATE08_InvalidConfigurationKeepsTheSavedState(t *testing.T) {
 	e.waitLog("saved state applied")
 	e.waitApplied(mixer.SetStreamVolume{StreamID: firefox.ID, Volume: 0})
 	e.waitApplied(mixer.SetStreamMute{StreamID: spotify.ID, Muted: true})
+}
+
+// A control moved while Apptrol waits for a valid configuration is written
+// to disk after the usual save delay, before any reload or shutdown, keeping
+// the other saved values. An invalid configuration alone writes nothing,
+// and an unassigned control stays inert once a valid configuration is active
+// (STATE-02, STATE-08, CTRL-01, ADR 0025, #295).
+func TestSTATE08_AControlMovedWhileWaitingIsSavedToDisk(t *testing.T) {
+	e := newEnv(t, "[apps.x]\nname = 1\n") // invalid: Apptrol waits for a valid one
+	saved := mixer.State{
+		Positions: map[mixer.Control]int{{Kind: mixer.Slider, Column: 1}: 30, {Kind: mixer.Slider, Column: 2}: 40},
+		Muted:     map[mixer.Control]bool{{Kind: mixer.Slider, Column: 2}: true},
+		Solo:      1,
+	}
+	if err := state.Save(e.statePath(), saved); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(e.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.waitLog("saved state kept until a valid configuration is loaded")
+	time.Sleep(100 * time.Millisecond) // far past the save delay
+	if after, err := os.ReadFile(e.statePath()); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("an invalid configuration alone wrote the state: %v", err)
+	}
+
+	e.send(slider(1, 100))
+	var st mixer.State
+	e.eventually("the moved position written to disk", func() bool {
+		s, _, err := state.Load(e.statePath())
+		st = s
+		return err == nil && s.Positions[mixer.Control{Kind: mixer.Slider, Column: 1}] == 100
+	})
+	if st.Positions[mixer.Control{Kind: mixer.Slider, Column: 2}] != 40 ||
+		!st.Muted[mixer.Control{Kind: mixer.Slider, Column: 2}] || st.Solo != 1 {
+		t.Errorf("the move lost the other saved values: %+v", st)
+	}
+
+	// Once a valid configuration is active, a control it leaves
+	// unassigned does nothing (CTRL-01).
+	e.write(testConfig)
+	e.waitLog("saved state applied") // logged once waiting has ended
+	onDisk, err := os.ReadFile(e.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.send(slider(5, 90)) // testConfig assigns slider1, slider2 and slider8 only
+	time.Sleep(100 * time.Millisecond)
+	if after, err := os.ReadFile(e.statePath()); err != nil || !bytes.Equal(after, onDisk) {
+		t.Errorf("a move of an unassigned control wrote the state: %v", err)
+	}
 }
 
 func TestSTATE05_DamagedState(t *testing.T) {
@@ -683,6 +868,68 @@ record = { app = "discord" }
 		synctest.Wait()
 		if e.ctl.led(rec) {
 			t.Fatal("restarted Record flash did not end after 300 ms")
+		}
+	})
+}
+
+// The triple answer replaces the Record flash, restarts on a second press,
+// and leaves the silent solo on its own phase (MEDIA-13, LED-11, ADR 0051).
+func TestMEDIA13_TripleAnswerRestartsOverTheNormalFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig+`
+[layouts.default.buttons]
+record = { app = "discord" }
+`)
+		e.audio.snapshot.Streams = nil
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+		tab := mixer.Player{BusName: "org.mpris.MediaPlayer2.firefox", Identity: "Firefox", Status: mixer.StatusPaused}
+		e.send(mixer.PlayerSnapshot{Players: []mixer.Player{tab}})
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
+		synctest.Wait()
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+
+		s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
+		r2 := mixer.LED{Button: mixer.ButtonR, Column: 2}
+		rec := mixer.LED{Transport: mixer.Record}
+		wantLED := func(led mixer.LED, on bool) {
+			t.Helper()
+			if got := e.ctl.led(led); got != on {
+				t.Errorf("%s lit = %v, want %v", led, got, on)
+			}
+		}
+		wantLED(s1, true)
+		wantLED(r2, false)
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		wantLED(rec, true)
+		e.send(mixer.TransportPressed{Button: mixer.MarkerSet})
+		synctest.Wait()
+		wantLED(rec, false)
+		wantLED(r2, true)
+		<-time.After(200 * time.Millisecond)
+		synctest.Wait()
+		wantLED(r2, false)
+		e.send(mixer.TransportPressed{Button: mixer.MarkerSet})
+		synctest.Wait()
+
+		const shape = "110011001100"
+		for i, on := range shape {
+			wantLED(r2, on == '1')
+			wantLED(s1, (i+2)%10 < 5) // solo kept the phase from service startup
+			if i == 2 {
+				e.send(mixer.PlayerStatusChanged{BusName: tab.BusName, Status: mixer.StatusPlaying})
+				synctest.Wait()
+				wantLED(r2, false) // the new steady state is covered until the answer ends
+			}
+			<-time.After(100 * time.Millisecond)
+			synctest.Wait()
+		}
+		wantLED(r2, true)
+		if got := e.launcher.count(); got != 1 {
+			t.Errorf("launcher started %d apps, want only Record's app", got)
 		}
 	})
 }

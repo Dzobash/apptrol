@@ -308,11 +308,13 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 func (m *Mixer) playersChanged(a *actions, ev Event) {
 	switch e := ev.(type) {
 	case PlayerSnapshot:
+		m.playersKnown = true
 		m.forgetPlayers()
 		for _, p := range e.Players {
 			m.placePlayer(a, p, placeSnapshot)
 		}
 	case DesktopDisconnected:
+		m.playersKnown = false
 		m.forgetPlayers()
 	case PlayerAdded:
 		m.placePlayer(a, e.Player, placeAdded)
@@ -326,6 +328,7 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 			m.statusChanged(a, p, e.Status)
 		}
 	}
+	m.updateSoloFeedback(a)
 	m.syncLEDs(a, false) // a player playing, pausing or going changes the R LED (MEDIA-09)
 }
 

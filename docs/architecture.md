@@ -505,13 +505,19 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   changes:
 
   ```
-  connect ──► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
+  start or a connected attempt ends ──► AudioLost
+  connect or a full re-read ───────────► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
   later   ──► StreamAdded / StreamRemoved    a playback stream
               DeviceAdded / DeviceRemoved    an input
               OutputAdded / OutputRemoved    an output (also when its description changes)
               OutputMuteChanged              an outside output mute (own echoes filtered)
               DefaultInputChanged            the server's default microphone changed
   ```
+- The first `AudioLost` opens an outage, even when subscription or the initial read
+  failed. Failed dials send no event. The mixer retains its stream list for the
+  existing controls and Status text, but solo feedback treats it as unknown until
+  the next `AudioSnapshot`. Repeated losses in the same outage leave the mixer state
+  as it is (SVC-04, SOLO-08, ADR 0051).
 - Output devices (OUT-12, [ADR 0027](adr/0027-output-volume.md)): the adapter reports
   each sink's unique name and description; a volume-only change is not an event.
   Mute changes are reported separately, including when the description changes in the
@@ -776,8 +782,11 @@ The mixer decides one underlying pattern per LED. The pattern code in
 and `Driver` owns the timer and device writes, keeping the mixer clockless
 (LED-10, ADR 0051, ADR 0015). The driver shares one 100 ms
 grid across endless patterns and gives each short answer its own first tick. It
-times the 300 ms Record flash (LAUNCH-08) and shows the latest underlying pattern
-when the flash ends. Re-sends clear the driver's record of successful writes,
+times the 300 ms Record flash (LAUNCH-08) and Marker Set's three 400 ms cycles,
+each 200 ms on and 200 ms off (MEDIA-13). A short answer covers one LED, replaces
+any running answer, and shows the latest underlying pattern when it ends. Other
+LEDs, including a blinking solo S, keep their patterns and phase (LED-11).
+Re-sends clear the driver's record of successful writes,
 including on delayed re-sends and when configuration is applied (LED-07,
 LED-09). A failed write ends the draw and schedules a retry even when the frame
 is steady. Retries start at 100 ms and double up to 3.2 s to keep repeated
@@ -786,6 +795,31 @@ frame resets the delay, so a controller that takes one write and stalls on the
 next keeps backing off (SVC-05, ADR 0051). The driver stops waking when there
 is no animation or write to retry, and suspends while the controller is
 disconnected or released (LED-10, ADR 0051).
+
+### Show the media-key player
+
+For Marker Set in `show_player` mode (the default), the mixer uses the same
+selection as ▶. It looks at the selected player's first control match (MEDIA-12)
+and sends `StartLEDAnswer` with `leds.Triple` to R on that slider if it is in
+`play_pause`, or to ▶ otherwise. The pinned target can differ from the matched
+control. The driver draws `●●○○●●○○●●○○` once from the press and leaves the
+underlying playback state live. A repeat press starts a new answer at tick zero
+(MEDIA-13, LED-10, LED-11, ADR 0051).
+
+### Silent solo
+
+The mixer uses current stream cork state and actual player status for the solo S
+LED (SOLO-08, ADR 0051). One uncorked stream or playing MPRIS player matched to the
+app is enough to show steady S. Silence needs both lists: `AudioSnapshot` makes
+streams known until `AudioLost`, and `PlayerSnapshot` makes players known until
+`DesktopDisconnected`. With both lists known, a matched app that has no playback
+is `paused`. An app with no matches is `not_running`.
+
+The mixer sends `After` with reason `WaitSolo` and the soloed slider as the key.
+When the service returns the matching `Elapsed` after two seconds, S takes the
+blink pattern. Playback or unknown state ends the wait or restores steady S.
+Moving or ending solo discards its pending wait. A press that activates solo and a
+saved solo restoration each log the first known state if it is silent.
 
 ## Sleep and wake-up
 
@@ -840,7 +874,11 @@ unknown          work                        work                        never
   about even without a player. `locked` and `unknown` do not block them: the lock screen
   keeps the speakers, and playing into nothing is harmless. The mixer logs at info once
   when the state turns `inactive` and once when it leaves it (`mediaScreenChanged`).
-  The ▶ and R LEDs still follow the players.
+  The ▶ and R LEDs still follow the players underneath any short answer (LED-11).
+- **Marker Set:** the `show_player` answer works in all four screen states while
+  Apptrol holds the controller. It only changes a display, so it uses the usual
+  warning in `locked` and `inactive` (LAUNCH-15) and skips the media command gate.
+  A launcher configured on Marker Set goes through `launch`.
 - **Audit:** while `locked` or `inactive`, every button press is one warning: launchers
   with what they did, media buttons while `inactive` with MEDIA-11's warning (so
   `lockedPress` skips them), other buttons with their name. Sliders and knobs are not
@@ -970,11 +1008,13 @@ unplugged      controller not found · solo on slider 5 (VLC not playing)
 An active app solo replaces the assignment count and is also appended to the
 controller-not-found or controller-released text. The name comes from configuration,
 not a media title or a player's identity. Playing means at least one matched stream
-is uncorked **or** at least one matched MPRIS player reports `Playing`, as planned for
-#101. Otherwise the name is followed by `not playing`; this does not distinguish a
+is uncorked **or** at least one matched MPRIS player reports `Playing`. Otherwise the
+name is followed by `not playing`; this does not distinguish a
 paused app from a closed one or promise that a playing app is audible. User mute and
 output mute do not change this fact. Raw player status is used, without the LEDs'
-pause delay. Solo, stream, player and configuration events all lead to a fresh text
+pause delay. The Status text uses the lists already reported, including retained
+streams during an audio outage, and updates without the solo LED's two-second wait.
+Solo, stream, player and configuration events all lead to a fresh text
 after the event batch, including restoration of a saved solo. Waiting for valid
 configuration and stopping keep their short texts.
 

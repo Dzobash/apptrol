@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/audio/pulse"
@@ -131,6 +132,10 @@ const audioLEDResync = 2 * time.Second
 // (MEDIA-09, ADR 0033).
 const playerPauseDelay = 500 * time.Millisecond
 
+// soloPauseDelay is how long the soloed app must be silent before S blinks
+// (SOLO-08, ADR 0051).
+const soloPauseDelay = 2 * time.Second
+
 type service struct {
 	o     Options
 	log   *slog.Logger // apptrol.component=service; see logFor for the others
@@ -197,8 +202,12 @@ func Run(ctx context.Context, o Options) error {
 		s.logFor(logattr.State).Info("saved state kept until a valid configuration is loaded",
 			logattr.KeyFilePath, o.StatePath, logattr.KeyPositions, len(saved.Positions), logattr.KeyMutes, len(saved.Muted))
 	}
+	// Resolve the state logger before creating the saver: its error callback
+	// runs from a timer goroutine and must not touch s.logs while the event
+	// loop populates other component loggers (STATE-02, LOG-10, ADR 0015).
+	stateLog := s.logFor(logattr.State)
 	s.saver = state.NewSaver(o.StatePath, o.SaveDelay, func(err error) {
-		s.logFor(logattr.State).Warn("could not save the state",
+		stateLog.Warn("could not save the state",
 			logattr.KeyFilePath, o.StatePath, logattr.Error(logattr.ErrStateNotSaved, err))
 	})
 	s.saver.Loaded(saved)
@@ -331,7 +340,8 @@ func (s *service) parseConfig(data []byte) (*config.Config, []config.Warning, er
 }
 
 // logFor returns the logger for a component: every record says which part of
-// Apptrol it comes from (LOG-10).
+// Apptrol it comes from (LOG-10). Call only from the event loop goroutine;
+// background callbacks capture their logger up front (ADR 0015).
 func (s *service) logFor(component string) *slog.Logger {
 	l, ok := s.logs[component]
 	if !ok {
@@ -532,6 +542,7 @@ func (s *service) statusText() string {
 		text = "controller not found"
 	}
 	if column, name, playing := s.m.SoloStatus(); column != 0 {
+		name = oneLineName(name)
 		if !playing {
 			name += " not playing"
 		}
@@ -541,6 +552,27 @@ func (s *service) statusText() string {
 		text += fmt.Sprintf(" · %d controls assigned", s.controls)
 	}
 	return text
+}
+
+// oneLineName keeps a configured display name on one line for systemd's
+// STATUS= message without altering the name stored in config or mixer (SVC-13,
+// ADR 0007). Any run of control characters or Unicode line/paragraph separators
+// becomes a single space, and surrounding spaces are trimmed.
+func oneLineName(s string) string {
+	var b strings.Builder
+	inControl := false
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			if !inControl && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			inControl = true
+			continue
+		}
+		inControl = false
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // updateStatus sends the Status line when its text changed. It always starts
@@ -614,6 +646,8 @@ func (s *service) after(a mixer.After) {
 	switch a.Reason {
 	case mixer.WaitPlayerPause:
 		delay = s.o.PauseDelay
+	case mixer.WaitSolo:
+		delay = soloPauseDelay
 	default:
 		return
 	}

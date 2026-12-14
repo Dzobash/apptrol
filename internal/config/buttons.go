@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Button modes and if_running values (CFG-13, ADR 0019, ADR 0020).
+// Button modes and if_running values (CFG-13, CFG-25, ADR 0019, ADR 0020, ADR 0051).
 const (
 	ModeOff        = "off"
 	ModePlayPause  = "play_pause"   // R on an app column, or an output with player (MEDIA-12)
@@ -15,6 +15,7 @@ const (
 	ModeHoldToTalk = "hold_to_talk" // M on an input column
 	ModeCough      = "cough"        // S on an input column
 	ModeTalkOver   = "talk_over"    // S on an input column
+	ModeShowPlayer = "show_player"  // Marker Set (MEDIA-13)
 
 	IfRunningStart = "start"
 	IfRunningSkip  = "skip"
@@ -187,7 +188,11 @@ func parseButtons(layout string, raw map[string]rawButton, l Layout, apps map[st
 		input := assigned && app.Type == TypeInput
 		slider := fmt.Sprintf("slider%d", col)
 		switch {
-		case !isColumn: // record, marker_*
+		case name == "marker_set":
+			if rb.Mode != nil && b.Mode != ModeShowPlayer && b.Mode != ModeOff {
+				errs.add("%s.mode: %q is not valid (use %s)", at(name), b.Mode, orList([]string{ModeShowPlayer, ModeOff}))
+			}
+		case !isColumn: // record and the other markers
 			if rb.Mode != nil {
 				errs.add("%s: this button only starts apps; set app or command", at(name))
 			}
@@ -210,6 +215,8 @@ func parseButtons(layout string, raw map[string]rawButton, l Layout, apps map[st
 					errs.add("%s: %q needs an app, or an output with player, on %s; %s holds the %s %q", at(name), b.Mode, slider, slider, app.Type, app.ID)
 				case b.Mode == ModePlayPause && !assigned:
 					errs.add("%s: %q needs an app, or an output with player, on %s; nothing is assigned there", at(name), b.Mode, slider)
+				case b.Mode == ModeShowPlayer:
+					errs.add("%s.mode: %q works only on marker_set (use %s, or app or command to start an app)", at(name), b.Mode, orList(valid))
 				default:
 					errs.add("%s.mode: %q is not valid here (use %s, or app or command to start an app)", at(name), b.Mode, orList(valid))
 				}

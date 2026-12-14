@@ -187,13 +187,48 @@ func (m *Mixer) mediaKeyPlaying() bool {
 	return p != nil && p.state.ledPlaying
 }
 
-// launcherButtons are the transport buttons that can start apps (LAUNCH-01).
-var launcherButtons = map[TransportButton]bool{Record: true, MarkerSet: true, MarkerPrev: true, MarkerNext: true}
+// markerSetPressed uses the configured launcher or shows the media-key
+// player (MEDIA-13, CFG-25, ADR 0051). The answer only shows an LED and works
+// in every screen state while Apptrol holds the controller.
+func (m *Mixer) markerSetPressed(a *actions) {
+	button := LED{Transport: MarkerSet}
+	if _, launcher := m.setup.Launchers[button]; launcher {
+		m.launch(a, button)
+		return
+	}
+	if m.setup.Buttons[button].Mode == ModeOff {
+		a.notice(slog.LevelDebug, "button has no function: its mode is off", logattr.KeyButton, button.String())
+		return
+	}
+	p, selection := m.mediaKeyPlayer()
+	if p == nil {
+		a.notice(slog.LevelDebug, "no media player for the media keys; nothing shown",
+			logattr.KeyButton, button.String(), logattr.KeyPlayerSelection, selection)
+		return
+	}
 
-// transportPressed handles the transport buttons: media keys and
-// launchers; Track and Cycle (layouts) come later.
+	// Use the player's own first match (MEDIA-12), even if a different
+	// target pinned it. R belongs to its slider and must follow players.
+	led := LED{Transport: Play}
+	if c := p.control; c.Kind == Slider && c.Valid() && m.rMode(c.Column) == ModePlayPause {
+		led = LED{Button: ButtonR, Column: c.Column}
+	}
+	a.add(StartLEDAnswer{LED: led, Answer: leds.Triple})
+	attrs := []any{logattr.KeyButton, button.String(), logattr.KeyPlayerBusName, p.BusName,
+		logattr.KeyPlayerIdentity, p.Identity, logattr.KeyPlayerSelection, selection, logattr.KeyLED, led.String()}
+	if p.target != "" {
+		attrs = m.about(p.control, attrs...)
+	}
+	a.notice(slog.LevelInfo, "media keys control this player", attrs...)
+}
+
+// transportPressed handles the media keys, Marker Set and launchers.
 func (m *Mixer) transportPressed(a *actions, b TransportButton) {
-	if launcherButtons[b] {
+	switch b {
+	case MarkerSet:
+		m.markerSetPressed(a)
+		return
+	case Record, MarkerPrev, MarkerNext:
 		m.launch(a, LED{Transport: b})
 		return
 	}

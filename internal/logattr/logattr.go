@@ -62,6 +62,9 @@ const (
 	KeyAction      = "apptrol.action"                // an action that could not be carried out
 	KeyLED         = "apptrol.led"                   // an LED, e.g. S1
 
+	KeySoloAppState       = "apptrol.solo.app_state"       // paused or not_running
+	KeySoloPlayerEvidence = "apptrol.solo.player_evidence" // what was reported about a missing player
+
 	KeyStreamID   = "apptrol.stream.id"       // the audio server's stream index
 	KeyStreamName = "apptrol.stream.app_name" // the stream's application.name
 

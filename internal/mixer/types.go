@@ -94,8 +94,7 @@ func (l LED) String() string {
 	return fmt.Sprintf("%s%d", l.Button, l.Column)
 }
 
-// TransportButton identifies a non-column button. They do nothing in Phase 1
-// (BTN-01); their LEDs are kept off (LED-06).
+// TransportButton identifies a non-column button (BTN-01, LED-06).
 type TransportButton int
 
 // Transport buttons of the nanoKONTROL2.
@@ -174,13 +173,13 @@ type Target struct {
 const DefaultTalkOverVolume = 25
 
 // Mode is what a button does: M and S on an input column (INPUT-01, ADR 0020),
-// R on any column (MEDIA-07).
+// R on any column (MEDIA-07), or Marker Set (MEDIA-13).
 type Mode int
 
 // Button modes. ModeDefault is the button's default: on an input column mute
 // for M, cough for S (off when M is in hold-to-talk) and off for R; on an app
 // column, and on an output column with a player list, play_pause for R
-// (MEDIA-07, MEDIA-12, ADR 0045).
+// (MEDIA-07, MEDIA-12, ADR 0045). Marker Set defaults to show_player (CFG-25).
 const (
 	ModeDefault    Mode = iota
 	ModeOff             // the button does nothing
@@ -189,10 +188,11 @@ const (
 	ModeCough           // S: muted while held
 	ModeTalkOver        // S: apps go down while held
 	ModePlayPause       // R: play or pause the column's app, or its output's players
-	ModeLauncher        // R: starts an app (LAUNCH-01, a later step)
+	ModeLauncher        // R: starts an app (LAUNCH-01)
+	ModeShowPlayer      // Marker Set: shows which player the media keys control
 )
 
-var modeNames = [...]string{"default", "off", "mute", "hold_to_talk", "cough", "talk_over", "play_pause", "launcher"}
+var modeNames = [...]string{"default", "off", "mute", "hold_to_talk", "cough", "talk_over", "play_pause", "launcher", "show_player"}
 
 // String is the name the configuration uses, e.g. "hold_to_talk".
 func (m Mode) String() string {
@@ -207,8 +207,8 @@ type Setup struct {
 	Layout      string             // name of the active layout, for the log; "" = "default"
 	Targets     map[string]Target  // by id
 	Assignments map[Control]string // control -> target id
-	// Buttons sets the column buttons, keyed by button (Column 1–8); a
-	// missing entry is the default.
+	// Buttons sets the column buttons (Column 1–8) and Marker Set's mode
+	// (Transport: MarkerSet). A missing entry is the default.
 	Buttons map[LED]Button
 	// MediaPlayer is the id of the app, or of an output with a player list,
 	// the media keys are pinned to, "" for the player that most recently
@@ -231,7 +231,7 @@ type Launch struct {
 	WhenLocked    bool // when_locked = true: also while locked (LAUNCH-14, ADR 0024)
 }
 
-// Button is the setting of an M or S button on an input column.
+// Button is the configured mode of a button and its options.
 type Button struct {
 	Mode Mode
 	// TalkOver, on M: apps go down while the input is live through M (INPUT-04).

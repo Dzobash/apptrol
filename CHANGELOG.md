@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Marker Set blinks R three times to show the player the media keys control, or
+  blinks ▶ when there is no R for that player. This is the new default for every
+  configuration that does not set `marker_set`, where Marker Set did nothing before;
+  `marker_set = { mode = "off" }` turns it off again. A configured Marker Set launcher
+  still starts its app (MEDIA-13, ADR 0051, #103).
+- S blinks when the soloed app has gone two seconds without playing and lights
+  steadily again as soon as the app plays. If you solo an app that is paused or
+  closed, the log says that the other apps are silent. This also applies when
+  Apptrol restores a saved solo (SOLO-08, ADR 0051, #101).
 - Inputs can follow the desktop's default microphone with `device = "default"`.
   Mute follows the control; volume stays with the microphone until the control moves.
   Switching microphones ends held button states, so hold-to-talk needs a fresh press.
@@ -61,6 +70,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A slider or knob moved while Apptrol waits for its first valid configuration is
+  now saved after the usual short delay, so the move is not lost if Apptrol stops
+  before the configuration is fixed (STATE-02, STATE-08, ADR 0025, #295).
+- An app name with a line break or other control character no longer splits the
+  systemd Status line while that app is soloed: the break shows as one space there,
+  and the configured name stays unchanged everywhere else (SVC-13, #299).
+- A failed background save of the state no longer races with the first log record
+  of another part of Apptrol, which could stop the service (STATE-02, SVC-05,
+  ADR 0015, #293).
 - A launcher press for an app whose `.desktop` file cannot be read (a read error or more
   than the 4 MiB cap, #260) now logs the same `desktop file could not be read` warning
   as startup and a reload, so the `app could not be started` record that follows is

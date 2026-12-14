@@ -155,6 +155,8 @@ slider8 = "mic"
 # r1 = { mode = "off" }                             # "play_pause" (default) or "off"
 # r4 = { app = "steam", if_running = "skip" }
 # record      = { app = "com.obsproject.Studio" }
+# marker_set  = { mode = "show_player" }            # default: blink R or ▶ for the media-key player
+# marker_set  = { mode = "off" }                    # disable Marker Set
 # marker_prev = { command = ["konsole", "-e", "htop"] }
 
 # ── Media keys ────────────────────────────────────────────────────────────────
