@@ -272,7 +272,7 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   |---|---|---|
   | 1 | O no longer owns the name, or the bus reconnected | discard |
   | 2 | N is an id currently stored by O for any target | nothing — N already names a live, wanted notification; a stale reply never closes it |
-  | 3 | O reported N closed while this call was outstanding | nothing is stored or closed; if T is the LED-12 warning and it is still due, it is re-sent with `replaces_id = 0` |
+  | 3 | O reported N closed while this call was outstanding | nothing is stored or closed; if T is the LED-12 warning, it is still due, and it has no stored id and no other outstanding call, it is re-sent with `replaces_id = 0` |
   | 4 | the call is marked | `CloseNotification(N)` once, sent to O; then forgotten |
   | 5 | otherwise | store N for T |
 
@@ -284,6 +284,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   timing out and replying after the second — the late first reply closes nothing
   (row 2); a reply after its call timed out with nothing newer sent — stored (row 5);
   a named call that timed out, then a lock, then its reply — closed (row 4); a
+  named update re-using a stored redacted id, then a lock before its reply — the id
+  is withdrawn on entry (OD-1 entry item 2), so the reply is not kept by row 2; an
+  LED-12 retry stored, then the earlier call's reply after its own
+  `NotificationClosed` — no re-send (row 3, a copy is stored); two timeouts, then an
+  owner replacement in the same outage — the warning is sent to the new owner; a
   `NotificationClosed` from a non-owner unique name ignored; a reply racing an owner
   replacement (owner A → owner B) discarded (row 1), all stored ids forgotten and the
   next `Notify` uses 0; a new owner that would reuse a stored id's value (never sent
@@ -305,16 +310,18 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   - it becomes **due** after the first `AudioLost` and 2 s without an `AudioSnapshot`,
     and is sent then with `replaces_id = 0`;
   - while due, it must be on screen. It is re-sent with `replaces_id = 0` when the
-    daemon reports it closed (also before its reply, row 3), or when an owner
-    *replacement* takes it away. Its own initial activation is not a reason to
+    daemon reports it closed and no other copy is stored or outstanding (also
+    before its reply, row 3), or when an owner *replacement* takes it away. Its own initial activation is not a reason to
     re-send. If a daemon appears while it has no stored id and no outstanding call
     (none was reachable when it became due), it is sent then;
   - when its `Notify` returns an **error**, the daemon showed nothing: it is re-sent
     every 30 s while due. When its `Notify` **times out**, Apptrol cannot know
     whether the daemon showed it: it is re-sent **once** (the timed-out call is
     then marked, so if its reply comes, row 4 closes that copy), and after a second
-    timeout no more re-sends follow in this outage — the `notification not sent`
-    line is logged. Residual limit, documented: a daemon that shows the warning but
+    timeout to the same owner the timeout re-sends stop — the `notification not
+    sent` line is logged. This limit covers only re-sends after a timeout: a close
+    reported by the daemon and an owner replacement still trigger a send, and a new
+    owner starts with a fresh timeout count. Residual limit, documented: a daemon that shows the warning but
     never replies leaves at most two copies, which Apptrol cannot close (they expire
     or the user dismisses them); a daemon that accepts the call but shows nothing
     (fact 3) cannot be detected;
@@ -394,17 +401,23 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
 
 1. queued feedback is not dropped — it is sent redacted (the percentage and any
    supported bar kept, names stripped);
-2. an outstanding named call — in flight, or past its timeout with its reply still
-   possible — is not cancelled (D-Bus has no cancel); entry marks it, so its reply
-   is handled by the reply table (Rules): discarded if its owner was replaced (row
-   1), nothing if its id is already closed (row 3), otherwise closed once (row 4).
-   If its event is still relevant, a
-   redacted copy is sent with `replaces_id = 0`. Residual exposure, documented: if
-   no reply ever arrives, the named notification cannot be withdrawn and stays
-   visible until it expires (on GNOME 47 the lock screen shows it,
-   `unlockDialog.js` L131–158);
-3. a named notification already visible is withdrawn (`CloseNotification`) and, if
-   still relevant, re-sent redacted;
+2. every stored id that may show a name is withdrawn at once: a target's stored id
+   is **withdrawn** — `CloseNotification` to its owner, then forgotten — when the
+   last update sent for that target carried a name, whether that update was
+   answered or is still outstanding. This includes an id that a named update
+   re-used through `replaces_id` (e.g. a redacted notification updated with a name
+   after unlock and not yet answered). If its event is still relevant, a redacted
+   copy is sent with `replaces_id = 0`;
+3. every outstanding named call — in flight, or past its timeout with its reply
+   still possible — is not cancelled (D-Bus has no cancel); entry marks it. Because
+   item 2 has already forgotten every id a named update may have used, row 2 of the
+   reply table never keeps such an id: its reply is discarded if its owner was
+   replaced (row 1), stores nothing if its id is already closed (row 3), and is
+   otherwise closed once (row 4) — a harmless second close when item 2 already
+   closed the same id. Residual exposure, documented: if no reply ever arrives and
+   the call was a new notification (`replaces_id = 0`), Apptrol never learns its id
+   and cannot withdraw it; it stays visible until it expires (on GNOME 47 the lock
+   screen shows it, `unlockDialog.js` L131–158);
 4. KDE native OSD withdrawal follows its version limits: through Plasma 6.6 no slot
    can hide the OSD (`hideOsd` private, v6.6.0 `osd.h` L55–56) and it hides by itself
    after its timeout (v6.2.0 `osd.cpp` L304–322); from Plasma 6.7 `hide()` is public
@@ -602,7 +615,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
     the named notification is withdrawn and re-sent redacted if still relevant,
     queued feedback goes out redacted, the in-flight reply (also one arriving after
     the call timeout) only closes that one notification, unless already closed or
-    its daemon owner replaced; with the opt-in, lock after a native `showText`
+    its daemon owner replaced; a redacted notification updated with a name after
+    unlock (same `replaces_id`) and locked again before the reply: the shared id is
+    withdrawn on entry and a redacted copy sent, and the late reply leaves nothing
+    named on screen; with the opt-in, lock after a native `showText`
     launcher result ("Started: <name>"): on KDE ≥ 6.7 `hide()` is called (Apptrol
     sent a native call since the last unlock), on ≤ 6.6 the OSD times out by itself
     — record the OSD's real timeout; an LED-12 outage notification shows while locked with the same text as
