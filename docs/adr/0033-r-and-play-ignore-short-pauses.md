@@ -93,10 +93,12 @@ LED new: ●●●●●●●●●●●●●○○○○○○○○○○�
   (empty) never replaces the program's known status, and the adapter reads a new
   name's properties through its owner's unique name, so a name that moved on before
   the read cannot bring another program's status (MEDIA-09, MEDIA-02, MEDIA-01, #278).
-  Three more points of #278. A name that is read again while the mixer already
-  knows it (the startup scan found it, then its queued first acquisition reads it,
-  and the adapter reports it as added without a removal) is a reread, and a reread
-  can observe a real short pause, e.g. a browser seeking at that moment. For a
+  Three more points of #278. A `PlayerAdded` for a name the mixer already knows is
+  a reread. The desktop adapter no longer sends one: the startup scan's own queued
+  acquisition, which used to read the name again and report it as added without a
+  removal, is now skipped (ADR 0018's 2026-12-14 note). The mixer still handles a
+  reread this way, and a reread can observe a real short pause, e.g. a browser
+  seeking at that moment. For a
   program with only that name, the new status shows at once, with no hold, as
   before names were grouped; such a seek can then blink the LEDs. For a program
   with more names the reread goes through the pause delay like any other status

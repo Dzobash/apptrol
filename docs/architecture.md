@@ -690,28 +690,44 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   and a signal only changes the names whose player is on the sender's connection
   (MEDIA-01, ADR 0018, #278).
   The adapter subscribes to `NameOwnerChanged` before the scan, so changes from before
-  the scan are still queued when it ends. It remembers each name's owner: the scan's
-  `GetNameOwner` answer, then the new owner of every change it applies, also for a
-  player that waits or does not answer. A change applies only when its old owner is
-  that owner; any other is older than what the adapter knows and is skipped whole
-  (debug `media player name change already seen; skipped`): no removal, no read, no
-  event, and a wait of the known owner goes on. A change for a name the adapter knows
-  nothing of applies, so a handover seen first is not lost. A due retry first handles
-  the signals already queued, and reads only if its owner is still the known one, so
-  it cannot publish an owner a queued handover replaced. No bus call is made for
-  this (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+  the scan are still queued when it ends. godbus numbers every signal and answer of a
+  connection in arrival order, and the bus sends them in the order it handled them, so
+  a change that arrived before one of the scan's answers is already in that answer.
+  Each name gets a fence: the number of the bus's answer to its `GetNameOwner`, also
+  `NameHasNoOwner`, or the `ListNames` answer's for any other name. A change numbered below its name's fence
+  is a replay and is skipped whole (debug `media player name change already seen;
+  skipped`): no removal, no read, no event, and a wait of the known owner goes on. This
+  also covers a name taken and released before the scan answered, whether `ListNames`
+  missed it or `GetNameOwner` answered `NameHasNoOwner`: its former owner is never
+  published, even while it still answers. After the fence the adapter remembers each
+  name's owner (the scan's answer, then the new owner of every change it applies, also
+  for a player that waits or does not answer; no owner for a name it does not hold),
+  and a change applies only when its old owner is that owner, as a second line. Only a
+  name whose owner the scan could not get (`GetNameOwner` failed otherwise) takes its first
+  change from any old owner, so that owner is not lost. Only the bus's own
+  `NameOwnerChanged`, with the sender `org.freedesktop.DBus`, counts: a client can send
+  one straight to Apptrol, which the bus delivers whatever the match rules say, and
+  such a copy is ignored (debug `media player name change not sent by the bus;
+  ignored`). No bus call is made for any of this (MEDIA-01, MEDIA-07, ADR 0018, #277,
+  #278).
 
   ```text
-  bus:      "" → A,  A → B  (both queued)       scan: GetNameOwner(x) = B → x on B
-  replay:   "" → A   old ""  ≠ B  → skipped     A is never published again
-            A → B    old A   ≠ B  → skipped     B kept, not read twice
-  live:     B → C    old B   = B  → applied     x removed from B, C read, x on C
+  bus:      "" → A,  A → B  (both queued)    scan: GetNameOwner(x) = B → x on B, fence after them
+  replay:   "" → A   before the fence → skipped    A is never published again
+            A → B    before the fence → skipped    B kept, not read twice
+  live:     B → C    old B  = B → applied          x removed from B, C read, x on C
+  forged:   B → D    sender :1.66, not the bus → ignored
   ```
-  Two limits remain. A change the bus has sent but the adapter has not received yet
-  cannot be known, as for every D-Bus client: until it arrives the name stays with
-  the known owner, and R's command goes to that owner's connection. And a name handed
-  A → B → A entirely between the subscription and the scan replays A → B from the
-  known A: B is published until the queued B → A puts the name back on A.
+  The session loop handles one signal or one due retry per turn and sends its events
+  before the next turn, so a release reaches the mixer as soon as it is handled. A
+  retry reads only while its owner is still the known one, so a handover already
+  handled ends the wait.
+  One limit remains, as for every D-Bus client: a change the bus has sent but the
+  adapter has not handled yet cannot be known. Until it is handled the name stays with
+  the known owner, and R's command goes to that owner's connection. When a due retry
+  and a queued handover of its name are both ready, the loop can take the retry first,
+  and a former owner that still answers is then published until the handover is
+  handled on a later turn. Both correct themselves when the queued change is handled.
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it

@@ -177,34 +177,45 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   x taken ── read: UnknownObject ── wait 50 ms ── read: UnknownObject ── wait 100 ms ── read: OK → added
              x released while waiting  →  wait ends, no event, no warning
   ```
-- 2026-12-14: A name change applies only from the owner Apptrol knows (point 1,
-  MEDIA-01, MEDIA-07, #277, #278). An implementation note; the decision stands. The
-  adapter subscribes to `NameOwnerChanged` before its startup scan, so the changes
-  from before the scan are replayed after it. Before, the replay of an older
-  acquisition could publish a former owner that still exports its object, until the
-  queued handover arrived, and R pressed meanwhile paused that program while the
-  current owner played. Now the adapter remembers each name's owner (the scan's
-  `GetNameOwner` answer, then each change it applies, also for a player that waits or
-  does not answer) and applies a change only when its old owner is that owner. The bus
-  sends one name's changes in order, so any other change is older and is skipped
-  whole, with the debug record `media player name change already seen; skipped` (bus
-  name, `apptrol.player.owner_old`, `apptrol.player.owner_new`,
-  `apptrol.player.owner_known`). A change for a name Apptrol knows nothing of (the
-  scan could not ask for its owner) still applies, so a handover seen first is not
-  lost. A due retry first handles the signals already queued, and reads only when its
-  owner is still the known one; otherwise its wait ends (debug `media player wait
-  ended; its name has another owner now`). No bus call is added. The scan's own
-  queued acquisition no longer reads a player again, so the extra series of retries
-  of the 2026-11-22 note is gone too.
+- 2026-12-14: A queued name change from before the startup scan is skipped, and a
+  later one applies only from the owner Apptrol knows (point 1, MEDIA-01, MEDIA-07,
+  #277, #278). An implementation note; the decision stands. The adapter subscribes to
+  `NameOwnerChanged` before its startup scan, so the changes from before the scan are
+  replayed after it. Before, the replay of an older acquisition could publish a former
+  owner that still exports its object, until the queued handover or release arrived,
+  and R pressed meanwhile paused that program while the current owner played. godbus
+  numbers every signal and answer of a connection in arrival order (`Signal.Sequence`,
+  `Call.ResponseSequence`), and the bus sends them in the order it handled them, so a
+  change that arrived before a scan answer is already in it. Each name's fence is the
+  number of the bus's answer to its `GetNameOwner`, also `NameHasNoOwner`, or the
+  `ListNames` answer's for any other name; a change numbered below it is skipped whole,
+  with the debug record `media player name change already seen; skipped` (bus name,
+  `apptrol.player.owner_old`, `apptrol.player.owner_new`,
+  `apptrol.player.owner_known`). A name taken and released before the scan answered is
+  never published, whether `ListNames` missed it or `GetNameOwner` answered
+  `NameHasNoOwner`, and a name handed A → B → A between the subscription and the scan
+  no longer publishes B. After the fence the adapter remembers each name's owner (the
+  scan's answer, then each change it applies, also for a player that waits or does not
+  answer; none for a name it does not hold) and applies a change only when its old
+  owner is that owner, as a second line. Only a name whose owner the scan could not get
+  (`GetNameOwner` failed otherwise) takes its first change from any old owner. Only
+  the bus's own `NameOwnerChanged` counts, with the sender `org.freedesktop.DBus`,
+  which the bus sets and godbus passes on: a client can send one straight to Apptrol,
+  past the match rules, and such a copy is ignored (debug `media player name change not
+  sent by the bus; ignored`). A retry reads only when its owner is still the known
+  one; otherwise its wait ends (debug `media player wait ended; its name has another
+  owner now`). The session loop handles one signal or one retry per turn and sends its
+  events at once, so a release is never held behind later reads. No bus call is added.
+  The scan's own queued acquisition no longer reads a player again, so the extra
+  series of retries of the 2026-11-22 note is gone too.
 
   ```text
-  queued:  x "" → A,  x A → B        scan: x on B
-  "" → A   old "" ≠ B → skipped      (before: A published until A → B)
-  A → B    old A  ≠ B → skipped
-  B → C    old B  = B → applied      B removed, C read
+  queued:  x "" → A,  x A → B        scan: x on B, its answer after both
+  "" → A   before the fence → skipped    (before: A published until A → B)
+  A → B    before the fence → skipped
+  B → C    old B = B → applied           B removed, C read
   ```
-  Known limits: a change the bus has sent but Apptrol has not received yet cannot be
-  known, as for any D-Bus client; and a name handed A → B → A entirely between the
-  subscription and the scan replays A → B from the known A, so B is published until
-  B → A arrives. godbus numbers signals and replies in arrival order, which could
-  close the second limit (#277); it is rare enough to leave for now.
+  Known limit: a change the bus has sent but Apptrol has not handled yet cannot be
+  known, as for any D-Bus client. Until it is handled, the name stays with the known
+  owner; and a due retry the loop takes before a queued handover of its name can
+  publish the former owner, if it still answers, until that handover is handled.

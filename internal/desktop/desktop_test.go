@@ -429,27 +429,81 @@ func TestDESK02_ACommandChosenBeforeABusRestartIsNotSent(t *testing.T) {
 	}
 }
 
+// afterScan is the arrival number of a signal a test builds by hand: above
+// every answer of the fake bus, so the change arrived after the startup scan
+// (#277, #278).
+const afterScan = dbus.Sequence(1 << 40)
+
+// noOwner, as a name's owner in fakeConfig.owners, lists the name but answers
+// GetNameOwner with NameHasNoOwner: the name went between the two calls.
+const noOwner = "org.freedesktop.DBus.Error.NameHasNoOwner"
+
 // ownerSignal is the NameOwnerChanged the bus sends when name moves from
-// oldOwner to newOwner; "" is no owner.
+// oldOwner to newOwner; "" is no owner. It arrived after the scan.
 func ownerSignal(name, oldOwner, newOwner string) *dbus.Signal {
-	return &dbus.Signal{Sender: busName, Name: busName + ".NameOwnerChanged", Body: []any{name, oldOwner, newOwner}}
+	return &dbus.Signal{Sender: busName, Path: "/org/freedesktop/DBus", Name: busName + ".NameOwnerChanged",
+		Body: []any{name, oldOwner, newOwner}, Sequence: afterScan}
+}
+
+// fakeConfig is what the fake bus answers (#277, #278).
+type fakeConfig struct {
+	// owners: ListNames lists its names, and GetNameOwner answers each one's
+	// owner, or the D-Bus error named there when it starts with
+	// "org.freedesktop.DBus.Error." (noOwner).
+	owners map[string]string
+	// errs: a property Get to this destination answers this D-Bus error.
+	errs map[string]string
+	// before: the signals the bus sends, in order, just before its answer to
+	// the call "<member>", or "<member> <first argument>" for a call with
+	// one, e.g. "ListNames" or "GetNameOwner org.mpris.MediaPlayer2.example.x".
+	before map[string][]*dbus.Signal
+	// gate: a property Get to this destination is answered only once the
+	// channel is closed.
+	gate map[string]chan struct{}
+}
+
+// fake is a connection to the fake bus (#278).
+type fake struct {
+	conn *dbus.Conn
+	// calls has every call the bus saw, as "<member> <destination>", sent
+	// before its answer, so a test that drains it after a tracker method has
+	// returned sees every call it made.
+	calls <-chan string
+	// signals has every signal conn received, with godbus's arrival number.
+	signals <-chan *dbus.Signal
+	// emit sends a signal as the bus would, with sig.Sender as its sender
+	// header; only while no call is being answered.
+	emit func(sig *dbus.Signal)
+}
+
+// signalMessage is sig on the wire.
+func signalMessage(sig *dbus.Signal) *dbus.Message {
+	dot := strings.LastIndex(sig.Name, ".")
+	return &dbus.Message{Type: dbus.TypeSignal, Body: sig.Body, Headers: map[dbus.HeaderField]dbus.Variant{
+		dbus.FieldPath:      dbus.MakeVariant(sig.Path),
+		dbus.FieldInterface: dbus.MakeVariant(sig.Name[:dot]),
+		dbus.FieldMember:    dbus.MakeVariant(sig.Name[dot+1:]),
+		dbus.FieldSender:    dbus.MakeVariant(sig.Sender),
+		dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(sig.Body...)),
+	}}
 }
 
 // fakeBus returns a connection whose far end answers as the session bus and
-// its players: ListNames with the names in owners, GetNameOwner with
-// owners[name], and every property Get of a player, or the D-Bus error
-// errs[destination]. Each call is sent on calls as "<member> <destination>",
-// before its answer, so a test that drains calls after a tracker method has
-// returned sees every call it made. The connection is a pipe that does the
-// D-Bus handshake (#278).
-func fakeBus(t *testing.T, owners, errs map[string]string) (*dbus.Conn, <-chan string) {
+// its players, as cfg says, and every property Get of a player with an
+// example player. The connection is a pipe that does the D-Bus handshake; the
+// test's cleanup stops the far end, also while it waits to send a call or on
+// a gate (#278).
+func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	t.Helper()
 	apptrol, bus := net.Pipe()
-	t.Cleanup(func() { _ = apptrol.Close(); _ = bus.Close() })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done); _ = apptrol.Close(); _ = bus.Close() })
 	conn, err := dbus.NewConn(apptrol)
 	if err != nil {
 		t.Fatal(err)
 	}
+	signals := make(chan *dbus.Signal, 64)
+	conn.Signal(signals)
 	replies, err := dbus.NewConn(bus) // sends only; the reader below decodes the calls
 	if err != nil {
 		t.Fatal(err)
@@ -476,21 +530,46 @@ func fakeBus(t *testing.T, owners, errs map[string]string) (*dbus.Conn, <-chan s
 			}
 			member, _ := call.Headers[dbus.FieldMember].Value().(string)
 			dest, _ := call.Headers[dbus.FieldDestination].Value().(string)
-			calls <- member + " " + dest
+			select {
+			case calls <- member + " " + dest:
+			case <-done:
+				return
+			}
+			var arg string
+			key := member
+			if len(call.Body) > 0 {
+				arg, _ = call.Body[0].(string)
+				key += " " + arg
+			}
+			for _, sig := range cfg.before[key] {
+				replies.Send(signalMessage(sig), nil)
+			}
 			headers := map[dbus.HeaderField]dbus.Variant{dbus.FieldReplySerial: dbus.MakeVariant(call.Serial())}
 			reply := &dbus.Message{Type: dbus.TypeMethodReply, Headers: headers}
+			fail := func(name string) {
+				reply.Type = dbus.TypeError
+				headers[dbus.FieldErrorName] = dbus.MakeVariant(name)
+				reply.Body = []any{"example error"}
+			}
 			switch member {
 			case "ListNames":
-				reply.Body = []any{slices.Sorted(maps.Keys(owners))}
+				reply.Body = []any{slices.Sorted(maps.Keys(cfg.owners))}
 			case "GetNameOwner":
-				var name string
-				_ = dbus.Store(call.Body, &name)
-				reply.Body = []any{owners[name]}
+				if owner := cfg.owners[arg]; strings.HasPrefix(owner, "org.freedesktop.DBus.Error.") {
+					fail(owner)
+				} else {
+					reply.Body = []any{owner}
+				}
 			case "Get":
-				if name, failing := errs[dest]; failing {
-					reply.Type = dbus.TypeError
-					headers[dbus.FieldErrorName] = dbus.MakeVariant(name)
-					reply.Body = []any{"example error"}
+				if gate, gated := cfg.gate[dest]; gated {
+					select {
+					case <-gate:
+					case <-done:
+						return
+					}
+				}
+				if name, failing := cfg.errs[dest]; failing {
+					fail(name)
 					break
 				}
 				var iface, prop string
@@ -508,7 +587,20 @@ func fakeBus(t *testing.T, owners, errs map[string]string) (*dbus.Conn, <-chan s
 	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal("0")}); err != nil {
 		t.Fatal(err)
 	}
-	return conn, calls
+	return &fake{conn: conn, calls: calls, signals: signals,
+		emit: func(sig *dbus.Signal) { replies.Send(signalMessage(sig), nil) }}
+}
+
+// received returns the next signal conn received, with its arrival number.
+func received(t *testing.T, f *fake) *dbus.Signal {
+	t.Helper()
+	select {
+	case sig := <-f.signals:
+		return sig
+	case <-time.After(2 * time.Second):
+		t.Fatal("no signal received")
+		return nil
+	}
 }
 
 // drain returns the calls the fake bus has seen since the last drain.
@@ -538,13 +630,22 @@ func found(name, owner string) mixer.Player {
 // the names in owners, and the calls the bus sees after the scan (#278).
 func scanned(t *testing.T, log *syncBuffer, owners, errs map[string]string) (*tracker, <-chan string) {
 	t.Helper()
-	conn, calls := fakeBus(t, owners, errs)
-	tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), conn)
-	if _, err := tr.list(); err != nil {
+	tr, f, _ := scannedWith(t, log, fakeConfig{owners: owners, errs: errs})
+	return tr, f.calls
+}
+
+// scannedWith returns a tracker on a fake bus as cfg says after its startup
+// scan, the bus, and the scan's snapshot (#277, #278).
+func scannedWith(t *testing.T, log *syncBuffer, cfg fakeConfig) (*tracker, *fake, []mixer.Player) {
+	t.Helper()
+	f := fakeBus(t, cfg)
+	tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+	snapshot, err := tr.list()
+	if err != nil {
 		t.Fatal(err)
 	}
-	drain(calls)
-	return tr, calls
+	drain(f.calls)
+	return tr, f, snapshot
 }
 
 // At startup the scan read the name under its current owner, and the name's
@@ -552,21 +653,29 @@ func scanned(t *testing.T, log *syncBuffer, owners, errs map[string]string) (*tr
 // publish the former owner again, even while it still answers through its
 // unique name, or R would pause it while the current owner plays. The same
 // holds for a name whose current owner does not answer: the scan still knows
-// its owner. Nothing reaches the mixer, and no bus call is made (MEDIA-01,
-// MEDIA-07, ADR 0018, #277, #278).
+// its owner. The changes reach Apptrol before the scan's answers, as on the
+// bus, so godbus numbers them before those answers. Nothing reaches the mixer,
+// and no bus call is made (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func TestMEDIA07_AReplayFromBeforeTheScanNeverRewindsTheName(t *testing.T) {
 	const former, current, silent = ":1.7", ":1.8", ":1.9"
 	x, quiet := mprisPrefix+"example.x", mprisPrefix+"example.quiet"
 	log := &syncBuffer{}
-	tr, calls := scanned(t, log, map[string]string{x: current, quiet: silent},
-		map[string]string{silent: "org.freedesktop.DBus.Error.Failed"})
+	queued := []*dbus.Signal{
+		ownerSignal(x, "", former), ownerSignal(x, former, current),
+		ownerSignal(quiet, "", former), ownerSignal(quiet, former, silent),
+	}
+	tr, f, _ := scannedWith(t, log, fakeConfig{
+		owners: map[string]string{x: current, quiet: silent},
+		errs:   map[string]string{silent: "org.freedesktop.DBus.Error.Failed"},
+		before: map[string][]*dbus.Signal{"ListNames": queued},
+	})
+	calls := f.calls
 	if got := tr.players[x].Connection; got != current {
 		t.Fatalf("x is on %q after the scan, want %s", got, current)
 	}
 
-	for _, sig := range []*dbus.Signal{
-		ownerSignal(x, "", former), ownerSignal(x, former, current), ownerSignal(quiet, "", former),
-	} {
+	for range queued {
+		sig := received(t, f)
 		if evs := tr.signal(sig); len(evs) != 0 {
 			t.Errorf("replay %v = %v, want no event", sig.Body, evs)
 		}
@@ -590,9 +699,10 @@ func TestMEDIA07_AReplayFromBeforeTheScanNeverRewindsTheName(t *testing.T) {
 	}
 }
 
-// The scan found C; an older handover A → B is then replayed. C must stay,
-// and B must not be read or published: its own handover to C is older than the
-// scan too (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// The scan found C; a handover A → B then arrives after the scan. It does not
+// start from the known owner, so it is out of step and skipped by the second
+// line, the owner check: C must stay, and B must not be read or published
+// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func TestMEDIA01_AnOlderHandoverNeverRemovesTheKnownOwner(t *testing.T) {
 	const a, b, c = ":1.6", ":1.7", ":1.8"
 	x := mprisPrefix + "example.x"
@@ -626,12 +736,14 @@ func TestMEDIA07_AHandoverFromTheKnownOwnerReplacesIt(t *testing.T) {
 	}
 }
 
-// A handover that is the first change seen for a name the tracker knows
-// nothing of adds the new owner, so it is not lost (MEDIA-01, ADR 0018, #278).
+// The scan listed a name but could not get its owner (GetNameOwner failed).
+// The first change after the scan then applies from any old owner, so its new
+// owner is not lost; from then on the owner check applies again (MEDIA-01,
+// ADR 0018, #278).
 func TestMEDIA01_AHandoverSeenFirstAddsTheNewOwner(t *testing.T) {
-	const a, b = ":1.7", ":1.8"
+	const a, b, c = ":1.7", ":1.8", ":1.9"
 	unknown := mprisPrefix + "example.unknown"
-	tr, calls := scanned(t, &syncBuffer{}, nil, nil)
+	tr, calls := scanned(t, &syncBuffer{}, map[string]string{unknown: "org.freedesktop.DBus.Error.Failed"}, nil)
 
 	want := []mixer.Event{mixer.PlayerAdded{Player: found(unknown, b)}}
 	if evs := tr.signal(ownerSignal(unknown, a, b)); !slices.Equal(evs, want) {
@@ -639,6 +751,57 @@ func TestMEDIA01_AHandoverSeenFirstAddsTheNewOwner(t *testing.T) {
 	}
 	if got := drain(calls); !slices.Equal(got, readsOf(b)) {
 		t.Errorf("bus calls = %v, want only the reads of %s", got, b)
+	}
+	if evs := tr.signal(ownerSignal(unknown, a, c)); len(evs) != 0 {
+		t.Errorf("a second change from another old owner = %v, want no event", evs)
+	}
+}
+
+// A name taken by A and released before the scan answered: ListNames does not
+// list it, or lists it and GetNameOwner then answers NameHasNoOwner. Its
+// queued acquisition and release reach Apptrol before those answers, as on
+// the bus. A still answers through its unique name, yet it is never published,
+// and no bus call is made. A change after the scan still applies: a new
+// acquisition is published, and a change of an unlisted name that does not
+// start from "no owner" is out of step and skipped (MEDIA-01, MEDIA-07,
+// ADR 0018, #277, #278).
+func TestMEDIA07_ANameTakenAndReleasedBeforeTheScanIsNotPublished(t *testing.T) {
+	const a, b, c, d = ":1.7", ":1.8", ":1.9", ":1.10"
+	absent, gone, other := mprisPrefix+"example.absent", mprisPrefix+"example.gone", mprisPrefix+"example.other"
+	log := &syncBuffer{}
+	tr, f, snapshot := scannedWith(t, log, fakeConfig{
+		owners: map[string]string{gone: noOwner},
+		before: map[string][]*dbus.Signal{
+			// absent comes and goes before ListNames; gone is listed and
+			// released before GetNameOwner.
+			"ListNames":            {ownerSignal(absent, "", a), ownerSignal(absent, a, ""), ownerSignal(gone, "", a)},
+			"GetNameOwner " + gone: {ownerSignal(gone, a, "")},
+		},
+	})
+	if len(snapshot) != 0 {
+		t.Fatalf("snapshot = %v, want none", snapshot)
+	}
+
+	for range 4 {
+		sig := received(t, f)
+		if evs := tr.signal(sig); len(evs) != 0 {
+			t.Errorf("replay %v = %v, want no event", sig.Body, evs)
+		}
+	}
+	if len(tr.players) != 0 || len(tr.pending) != 0 || len(tr.nameOwner) != 0 {
+		t.Errorf("after the replay: players %v, pending %v, owners %v; want none", tr.players, tr.pending, tr.nameOwner)
+	}
+	if got := drain(f.calls); len(got) != 0 {
+		t.Errorf("bus calls during the replay: %v, want none", got)
+	}
+
+	f.emit(ownerSignal(absent, "", b))
+	want := []mixer.Event{mixer.PlayerAdded{Player: found(absent, b)}}
+	if evs := tr.signal(received(t, f)); !slices.Equal(evs, want) {
+		t.Errorf("a new acquisition after the scan = %v, want %v", evs, want)
+	}
+	if evs := tr.signal(ownerSignal(other, c, d)); len(evs) != 0 {
+		t.Errorf("an out-of-step change of an unlisted name = %v, want no event", evs)
 	}
 }
 
@@ -705,32 +868,150 @@ func TestMEDIA07_AFormerOwnerNeitherEndsNorTakesAWait(t *testing.T) {
 	}
 }
 
-// When a wait is due while a handover of its name is queued, the handover is
-// handled first: the waiting owner's wait ends and it is never read, and the
-// new owner is published (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
-func TestMEDIA07_AQueuedSignalGoesBeforeADueRetry(t *testing.T) {
+// A wait is due while a handover of its name is queued. The session loop takes
+// either first. Handover first: the waiting owner's wait ends, it is never
+// read, and the new owner is published. Retry first: the waiting owner is
+// read once more (here still not ready; one that answered would be published
+// until the handover, like any change on its way), then the handover ends the
+// wait and publishes the new owner. Either way the name ends on the new owner
+// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_AHandoverAndADueRetryEndOnTheNewOwnerInEitherOrder(t *testing.T) {
 	const a, b = ":1.7", ":1.8"
 	x := mprisPrefix + "example.x"
-	tr, calls := scanned(t, &syncBuffer{}, map[string]string{x: a},
-		map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"})
-	w, waits := tr.pending[x]
-	if !waits {
-		t.Fatal("x does not wait after the scan")
-	}
-	w.due = time.Now().Add(-time.Millisecond)
-	tr.pending[x] = w
+	for _, retryFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry first %v", retryFirst), func(t *testing.T) {
+			tr, calls := scanned(t, &syncBuffer{}, map[string]string{x: a},
+				map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"})
+			if _, waits := tr.pending[x]; !waits {
+				t.Fatal("x does not wait after the scan")
+			}
 
-	signals := make(chan *dbus.Signal, 1)
-	signals <- ownerSignal(x, a, b)
-	evs := tr.due(signals, x)
-	if want := []mixer.Event{mixer.PlayerAdded{Player: found(x, b)}}; !slices.Equal(evs, want) {
-		t.Errorf("due = %v, want %v", evs, want)
+			var evs []mixer.Event
+			var wantCalls []string
+			if retryFirst {
+				evs = append(evs, tr.retry(x)...)
+				wantCalls = append(wantCalls, "Get "+a) // the Identity read, not ready again
+			}
+			evs = append(evs, tr.signal(ownerSignal(x, a, b))...)
+			evs = append(evs, tr.retry(x)...) // ended: no read
+			if want := []mixer.Event{mixer.PlayerAdded{Player: found(x, b)}}; !slices.Equal(evs, want) {
+				t.Errorf("events = %v, want %v", evs, want)
+			}
+			if got, want := drain(calls), slices.Concat(wantCalls, readsOf(b)); !slices.Equal(got, want) {
+				t.Errorf("bus calls = %v, want %v", got, want)
+			}
+			if _, waits := tr.pending[x]; waits {
+				t.Errorf("x still waits: %+v", tr.pending[x])
+			}
+		})
 	}
-	if got := drain(calls); !slices.Equal(got, readsOf(b)) {
-		t.Errorf("bus calls = %v, want only the reads of %s, never %s", got, b, a)
+}
+
+// Without the drain each turn of the session loop handles one signal or one
+// retry and sends its events at once. A release queued before a slow read must
+// reach the mixer while that read still hangs, whichever of the queued signal
+// and the due retry the loop takes first. Go's select chooses at random, so
+// the test runs the case several times; it holds in every order (MEDIA-01,
+// MEDIA-07, ADR 0018, #277, #278).
+//
+//	queued: x released by A,  z "" → D (D's answer held back)   due: y's retry
+func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
+	const a, c, d = ":1.7", ":1.9", ":1.10"
+	x, y, z := mprisPrefix+"example.x", mprisPrefix+"example.y", mprisPrefix+"example.z"
+	for round := range 20 {
+		gate := make(chan struct{})
+		tr, _, _ := scannedWith(t, &syncBuffer{}, fakeConfig{
+			owners: map[string]string{x: a, y: c},
+			errs:   map[string]string{c: "org.freedesktop.DBus.Error.NoSuchObject"},
+			gate:   map[string]chan struct{}{d: gate},
+		})
+		w, waits := tr.pending[y]
+		if !waits {
+			t.Fatal("y does not wait after the scan")
+		}
+		w.due = time.Now().Add(-time.Millisecond)
+		tr.pending[y] = w
+
+		signals := make(chan *dbus.Signal, 2)
+		signals <- ownerSignal(x, a, "")
+		signals <- ownerSignal(z, "", d)
+		out := make(chan mixer.Event, 8)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { _ = tr.follow(ctx, nil, signals, out); close(done) }()
+		open := true
+		stop := func() {
+			if open {
+				close(gate)
+				open = false
+			}
+			cancel()
+			<-done
+		}
+
+		removed := false
+		for !removed {
+			select {
+			case ev := <-out:
+				removed = ev == mixer.Event(mixer.PlayerRemoved{BusName: x})
+			case <-time.After(2 * time.Second):
+				stop()
+				t.Fatalf("round %d: x's release did not reach the mixer while z's read hung", round)
+			}
+		}
+		close(gate)
+		open = false
+		select {
+		case ev := <-out:
+			if want := (mixer.PlayerAdded{Player: found(z, d)}); ev != mixer.Event(want) {
+				t.Errorf("round %d: after the read = %v, want %v", round, ev, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("round %d: z was not published after its read", round)
+		}
+		stop()
 	}
-	if _, waits := tr.pending[x]; waits {
-		t.Errorf("x still waits: %+v", tr.pending[x])
+}
+
+// A NameOwnerChanged that a client sends straight to Apptrol reaches it
+// whatever its match rules say, with the client's unique name as its sender,
+// which godbus passes on unchanged. It is ignored: the known owner stays and
+// nothing is read. The bus's own, sent as org.freedesktop.DBus, still applies
+// (MEDIA-01, MEDIA-07, ADR 0018, #278).
+func TestMEDIA01_ANameChangeNotSentByTheBusIsIgnored(t *testing.T) {
+	const a, b, forger = ":1.7", ":1.8", ":1.66"
+	x, w := mprisPrefix+"example.x", mprisPrefix+"example.w"
+	log := &syncBuffer{}
+	tr, f, _ := scannedWith(t, log, fakeConfig{owners: map[string]string{x: a}})
+
+	for _, forged := range []*dbus.Signal{ownerSignal(x, a, forger), ownerSignal(w, "", forger)} {
+		forged.Sender = forger
+		f.emit(forged)
+		sig := received(t, f)
+		if sig.Sender != forger {
+			t.Fatalf("godbus gave the sender %q, want the header's %s", sig.Sender, forger)
+		}
+		if evs := tr.signal(sig); len(evs) != 0 {
+			t.Errorf("forged change %v = %v, want no event", sig.Body, evs)
+		}
+	}
+	if got := tr.nameOwner[x]; got != a || tr.players[x].Connection != a {
+		t.Errorf("x: known owner %q, player on %q; want %s", got, tr.players[x].Connection, a)
+	}
+	if _, added := tr.players[w]; added {
+		t.Error("a forged acquisition published w")
+	}
+	if got := drain(f.calls); len(got) != 0 {
+		t.Errorf("bus calls for forged changes: %v, want none", got)
+	}
+	if !strings.Contains(log.String(), "media player name change not sent by the bus; ignored") {
+		t.Errorf("no debug log for the forged change:\n%s", log.String())
+	}
+
+	f.emit(ownerSignal(x, a, b))
+	want := []mixer.Event{mixer.PlayerRemoved{BusName: x}, mixer.PlayerAdded{Player: found(x, b)}}
+	if evs := tr.signal(received(t, f)); !slices.Equal(evs, want) {
+		t.Errorf("the bus's handover = %v, want %v", evs, want)
 	}
 }
 

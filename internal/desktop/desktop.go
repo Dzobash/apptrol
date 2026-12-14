@@ -310,9 +310,27 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 		return ctx.Err()
 	}
 
-	// Players that are not ready yet are read again on this loop, between
-	// signals, so a read and a signal never run at the same time (MEDIA-01,
-	// ADR 0018, #254).
+	return t.follow(ctx, conn.Context().Done(), signals, out)
+}
+
+// follow handles the connection's signals and the reads of waiting players
+// until ctx ends or closed is closed. Players that are not ready yet are read
+// again on this loop, between signals, so a read and a signal never run at the
+// same time (MEDIA-01, ADR 0018, #254).
+//
+// Each turn handles one signal or one due retry, and its events go out before
+// the next turn starts, so a release reaches the mixer as soon as it is
+// handled, never held behind reads that come after it. When a signal and a
+// retry are both ready, Go's select takes either. A retry taken before a
+// queued handover of its name can publish the former owner, if it still
+// answers through its unique name, until that handover is handled on a later
+// turn, like any change still on its way; retry reads only for the owner the
+// tracker knows, so a handover already handled ends the wait (MEDIA-01,
+// MEDIA-07, ADR 0018, #277, #278).
+//
+//	queued: x released by A,  y "" → B (B slow to answer)
+//	turn 1: x released → PlayerRemoved x sent      turn 2: y read from B
+func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals <-chan *dbus.Signal, out chan<- mixer.Event) error {
 	retry := time.NewTimer(time.Hour)
 	retry.Stop()
 	defer retry.Stop()
@@ -327,7 +345,7 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-conn.Context().Done():
+		case <-closed:
 			return errors.New("the session bus closed the connection")
 		case sig, ok := <-signals:
 			if !ok {
@@ -335,7 +353,7 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 			}
 			evs = t.signal(sig)
 		case <-due:
-			evs = t.due(signals, next)
+			evs = t.retry(next)
 		}
 		for _, ev := range evs {
 			if !send(ctx, out, ev) {
@@ -365,13 +383,27 @@ func send(ctx context.Context, out chan<- mixer.Event, ev mixer.Event) bool {
 // A player can also own its name a moment before it exports its object:
 // pending keeps such a name until it is read again (MEDIA-01, ADR 0018, #254).
 //
+// The tracker subscribes to NameOwnerChanged before its startup scan, so the
+// changes from before the scan are still queued when it ends, and replaying
+// them would publish a former owner. godbus numbers every signal and reply of
+// a connection in arrival order (dbus.Sequence), and the bus sends them in the
+// order it handled them, so a change that arrived before an answer of the scan
+// is already in that answer. scanSeq is the number of the ListNames answer,
+// nameSeq that of each listed name's GetNameOwner answer: a change numbered
+// below its name's fence is skipped (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+//
 // nameOwner is the owner the tracker knows for each player name: first the
 // startup scan's GetNameOwner answer, then the new owner of every
 // NameOwnerChanged it applies. It also holds names whose player is waiting or
-// does not answer, so that their owner is still known. A NameOwnerChanged is
-// applied only when its old owner is this owner; any other one is older than
-// what the tracker knows, and replaying it would publish a former owner
-// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// does not answer, so that their owner is still known. A name it does not hold
+// has no owner: the scan did not list it, the bus answered NameHasNoOwner, or
+// its owner released it. A change after the fence is applied only when its old
+// owner is this owner; the bus sends one name's changes in order, so any other
+// is out of step and is skipped too (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+//
+// unknown holds the names the scan listed but whose owner it could not get
+// (the GetNameOwner call failed): their first change after the fence applies
+// from any old owner, so the new owner is not lost (#278).
 type tracker struct {
 	b         *Bus
 	conn      *dbus.Conn
@@ -380,7 +412,10 @@ type tracker struct {
 	owners    map[string]map[string]struct{} // unique connection name -> its player bus names
 	players   map[string]mixer.Player        // by bus name
 	pending   map[string]waiting             // by bus name; players not ready yet
-	nameOwner map[string]string              // bus name -> its owner's unique name, as far as known
+	nameOwner map[string]string              // bus name -> its owner's unique name; none = no owner
+	scanSeq   dbus.Sequence                  // the ListNames answer's arrival number
+	nameSeq   map[string]dbus.Sequence       // bus name -> its GetNameOwner answer's arrival number
+	unknown   map[string]bool                // listed names whose owner the scan could not get
 }
 
 // waiting is a player that owns its name but did not answer yet: who owns
@@ -398,7 +433,8 @@ type waiting struct {
 func newTracker(ctx context.Context, b *Bus, conn *dbus.Conn) *tracker {
 	_, session := b.current()
 	return &tracker{b: b, conn: conn, session: session, ctx: ctx, owners: map[string]map[string]struct{}{},
-		players: map[string]mixer.Player{}, pending: map[string]waiting{}, nameOwner: map[string]string{}}
+		players: map[string]mixer.Player{}, pending: map[string]waiting{}, nameOwner: map[string]string{},
+		nameSeq: map[string]dbus.Sequence{}, unknown: map[string]bool{}}
 }
 
 // nextRetry returns the waiting player that is read again first, by name
@@ -442,48 +478,39 @@ func (t *tracker) retry(name string) []mixer.Event {
 	return nil
 }
 
-// due runs when the wait of next is due. The signals that are already queued
-// are handled first, in their order: a handover among them can end or replace
-// the wait, and a retry handled before it could publish the owner it replaced.
-// Go's select picks at random when a signal and the timer are both ready, so
-// the order is made here. Only the signals queued at the start are handled, so
-// a stream of new ones cannot hold the retry back for ever; a closed channel
-// has none queued and is noticed by the session loop. The retry then runs only
-// if next still waits and is due (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
-//
-//	queued: x  A → B        due: x's wait for A
-//	handled: A → B first    → A's wait ends, B is read; A is never published
-func (t *tracker) due(signals <-chan *dbus.Signal, next string) []mixer.Event {
-	var evs []mixer.Event
-	for n := len(signals); n > 0; n-- {
-		evs = append(evs, t.signal(<-signals)...)
-	}
-	if w, waits := t.pending[next]; waits && !time.Now().Before(w.due) {
-		evs = append(evs, t.retry(next)...)
-	}
-	return evs
-}
-
 // list finds every player with a running owner (MEDIA-01). Names that are
 // only activatable are not listed by ListNames, so none is started (DESK-03).
 // Every call has its own timeout: one player that does not answer must not
 // use up the time of the players listed after it (MEDIA-01, #119).
+//
+// The answers' arrival numbers become the fences of the queued changes
+// (tracker): every name gets the ListNames answer's, and a name whose owner
+// the bus answered, also NameHasNoOwner, its GetNameOwner answer's (MEDIA-01,
+// MEDIA-07, ADR 0018, #277, #278).
 func (t *tracker) list() ([]mixer.Player, error) {
 	var names []string
 	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
 	defer cancel()
-	if err := t.conn.BusObject().CallWithContext(ctx, busName+".ListNames", 0).Store(&names); err != nil {
+	call := t.conn.BusObject().CallWithContext(ctx, busName+".ListNames", 0)
+	if err := call.Store(&names); err != nil {
 		return nil, fmt.Errorf("list bus names: %w", err)
 	}
+	t.scanSeq = call.ResponseSequence
 	sort.Strings(names)
 	var out []mixer.Player
 	for _, name := range names {
 		if !strings.HasPrefix(name, mprisPrefix) {
 			continue
 		}
-		owner, err := t.owner(name)
+		owner, seq, err := t.owner(name)
 		if err != nil {
-			// Usually gone in the meantime; it then sent NameOwnerChanged.
+			if errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" && seq != dbus.NoSequence {
+				// Gone in the meantime: no owner from this answer on, so its
+				// queued acquisition and release are both skipped (#277, #278).
+				t.nameSeq[name] = seq
+			} else {
+				t.unknown[name] = true
+			}
 			t.b.log.Debug("media player skipped; its owner is unknown", logattr.KeyPlayerBusName, name,
 				logattr.Error(logattr.ErrPlayerUnreadable, err))
 			continue
@@ -491,6 +518,7 @@ func (t *tracker) list() ([]mixer.Player, error) {
 		// Known from now on, whether or not the player answers, so a queued
 		// change from before this answer cannot rewind the name (#277, #278).
 		t.nameOwner[name] = owner
+		t.nameSeq[name] = seq
 		if p, ok := t.add(name, owner, 0); ok {
 			out = append(out, p)
 		}
@@ -498,13 +526,16 @@ func (t *tracker) list() ([]mixer.Player, error) {
 	return out, nil
 }
 
-// owner asks the bus which connection owns name, with a timeout of its own.
-func (t *tracker) owner(name string) (string, error) {
+// owner asks the bus which connection owns name, with a timeout of its own,
+// and returns the answer's arrival number, also for an error the bus sent
+// (dbus.NoSequence when no answer arrived).
+func (t *tracker) owner(name string) (string, dbus.Sequence, error) {
 	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
 	defer cancel()
 	var owner string
-	err := t.conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name).Store(&owner)
-	return owner, err
+	call := t.conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name)
+	err := call.Store(&owner)
+	return owner, call.ResponseSequence, err
 }
 
 // add reads a player's properties from owner, the unique name of the
@@ -610,24 +641,32 @@ func (t *tracker) remove(name string) []mixer.Event {
 	return []mixer.Event{mixer.PlayerRemoved{BusName: name}}
 }
 
-// follows reports whether a NameOwnerChanged of name from oldOwner continues
-// what the tracker knows: its old owner is the name's known owner, or the
-// tracker knows nothing of the name. The bus sends one name's changes in order, so any
-// other change is from before the tracker's knowledge, the startup scan's
-// answer or a change it applied: a queued replay. It is skipped whole: the
-// known owner is not removed, its wait goes on, and nothing is read. No bus
-// call is made (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// follows reports whether a NameOwnerChanged of name from oldOwner, with the
+// arrival number seq, continues what the tracker knows. A change that arrived
+// before its name's fence (tracker) is already in the scan's answer: a queued
+// replay. After the fence, the bus sends one name's changes in order, so the
+// old owner must be the name's known owner, "" for a name the tracker holds no
+// owner for; only a name whose owner the scan could not get takes its first
+// change from any old owner. Any other change is skipped whole: the known
+// owner is not removed, its wait goes on, and nothing is read. No bus call is
+// made (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 //
 //	queued at the scan:  "" → A,  A → B     scan: GetNameOwner(x) = B
-//	"" → A: old "" ≠ B → skipped           A is never published again
-//	A → B:  old A  ≠ B → skipped           B stays, without a second read
+//	"" → A: before the fence → skipped     A is never published again
+//	A → B:  before the fence → skipped     B stays, without a second read
 //	later:  B → C: old B = B → applied     B is removed, C is read
 //
-// A handover that is the first change seen for an unknown name is applied, so
-// its new owner is not lost: the scan could not ask for that name's owner.
-func (t *tracker) follows(name, oldOwner string) bool {
-	known, isKnown := t.nameOwner[name]
-	return oldOwner == known || !isKnown
+//	taken and released before the scan: ListNames has no x, or GetNameOwner(x) = NameHasNoOwner
+//	"" → A, A → "": before the fence → skipped    A is never published
+func (t *tracker) follows(name, oldOwner string, seq dbus.Sequence) bool {
+	fence, answered := t.nameSeq[name]
+	if !answered {
+		fence = t.scanSeq
+	}
+	if seq < fence {
+		return false
+	}
+	return t.unknown[name] || oldOwner == t.nameOwner[name]
 }
 
 // signal turns one D-Bus signal into mixer events.
@@ -638,12 +677,23 @@ func (t *tracker) signal(sig *dbus.Signal) []mixer.Event {
 		if dbus.Store(sig.Body, &name, &oldOwner, &newOwner) != nil || !strings.HasPrefix(name, mprisPrefix) {
 			return nil
 		}
-		if !t.follows(name, oldOwner) {
+		// Only the bus sends the real one, as org.freedesktop.DBus: it sets
+		// every message's sender, and godbus passes that header on unchanged.
+		// The match rule does not stop a client's copy, as the bus delivers a
+		// signal addressed to Apptrol whatever its match rules say (MEDIA-01,
+		// MEDIA-07, ADR 0018, #278).
+		if sig.Sender != busName {
+			t.b.log.Debug("media player name change not sent by the bus; ignored", logattr.KeyPlayerBusName, name,
+				logattr.KeyPlayerOwnerOld, oldOwner, logattr.KeyPlayerOwnerNew, newOwner)
+			return nil
+		}
+		if !t.follows(name, oldOwner, sig.Sequence) {
 			t.b.log.Debug("media player name change already seen; skipped", logattr.KeyPlayerBusName, name,
 				logattr.KeyPlayerOwnerOld, oldOwner, logattr.KeyPlayerOwnerNew, newOwner,
 				logattr.KeyPlayerOwnerKnown, t.nameOwner[name])
 			return nil
 		}
+		delete(t.unknown, name)
 		if newOwner == "" {
 			delete(t.nameOwner, name)
 		} else {
