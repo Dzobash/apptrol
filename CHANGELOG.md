@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A slider or knob moved while Apptrol waits for its first valid configuration is
+  now saved after the usual short delay, so the move is not lost if Apptrol stops
+  before the configuration is fixed (STATE-02, STATE-08, ADR 0025, #295).
 - A launcher press for an app whose `.desktop` file cannot be read (a read error or more
   than the 4 MiB cap, #260) now logs the same `desktop file could not be read` warning
   as startup and a reload, so the `app could not be started` record that follows is

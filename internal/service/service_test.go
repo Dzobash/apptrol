@@ -594,7 +594,7 @@ func TestSTATE08_AControlMovedWhileWaitingIsSavedToDisk(t *testing.T) {
 	// Once a valid configuration is active, a control it leaves
 	// unassigned does nothing (CTRL-01).
 	e.write(testConfig)
-	e.waitLog("configuration reloaded")
+	e.waitLog("saved state applied") // logged once waiting has ended
 	onDisk, err := os.ReadFile(e.statePath())
 	if err != nil {
 		t.Fatal(err)
