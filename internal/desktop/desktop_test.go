@@ -538,6 +538,18 @@ func (f *fake) sendBefore(key string, sigs ...*dbus.Signal) {
 	f.cfg.before[key] = append(f.cfg.before[key], sigs...)
 }
 
+// setGate holds answers to calls with key (callKey, or "Get <dest> <prop>"
+// for one property) until ch is closed; nil clears the gate.
+func (f *fake) setGate(key string, ch chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ch == nil {
+		delete(f.cfg.gate, key)
+	} else {
+		f.cfg.gate[key] = ch
+	}
+}
+
 // changed applies a NameOwnerChanged the bus itself sends to the owners it
 // answers, as the bus's own change does.
 func (f *fake) changed(sig *dbus.Signal) {
@@ -578,6 +590,10 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	cfg.before = maps.Clone(cfg.before)
 	if cfg.before == nil {
 		cfg.before = map[string][]*dbus.Signal{}
+	}
+	cfg.gate = maps.Clone(cfg.gate)
+	if cfg.gate == nil {
+		cfg.gate = map[string]chan struct{}{}
 	}
 	f := &fake{cfg: cfg}
 	apptrol, bus := net.Pipe()
@@ -623,7 +639,15 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 				return
 			}
 			key := callKey(member, dest, call.Body)
-			if gate, gated := cfg.gate[key]; gated {
+			f.mu.Lock()
+			gate, gated := f.cfg.gate[key]
+			if !gated && member == "Get" && len(call.Body) >= 2 {
+				if prop, ok := call.Body[1].(string); ok {
+					gate, gated = f.cfg.gate[key+" "+prop]
+				}
+			}
+			f.mu.Unlock()
+			if gated {
 				select {
 				case <-gate:
 				case <-done:
@@ -1032,10 +1056,11 @@ func TestMEDIA07_AHandoverAndADueRetryEndOnTheNewOwnerInEitherOrder(t *testing.T
 // Each turn of the session loop handles one signal or one retry and sends its
 // events at once. A release queued before a slow read must reach the mixer
 // while that read still hangs, whichever of the queued signals and a due
-// retry the loop takes first. Each order is driven: without a due retry, the
-// loop takes the two signals in their order; with one, the retry is the only
-// thing ready, and the signals are queued only once its read reached the bus
-// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// retry the loop takes first. Each order is driven deterministically so both
+// signals are guaranteed to be queued before the loop can consume the
+// release: in the signal-first case, both signals are prefilled before the
+// loop starts; in the retry-first case, the retry's reply is held back until
+// both signals are queued (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 //
 //	queued: x released by A,  z "" → D (D's answer held back)   due: y's retry
 func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
@@ -1062,12 +1087,29 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 			tr.pending[y] = w
 
 			signals := make(chan *dbus.Signal, 2)
+			var retryGate chan struct{}
+			retryGateOpen := false
+			if retryFirst {
+				retryGate = make(chan struct{})
+				retryGateOpen = true
+				f.setGate("Get "+c, retryGate)
+			} else {
+				// Prefill both signals before the loop starts so a loop that
+				// drained queued signals before emitting would hang on z.
+				signals <- ownerSignal(x, a, "")
+				signals <- ownerSignal(z, "", d)
+			}
+
 			out := make(chan mixer.Event, 8)
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { _ = tr.follow(ctx, nil, signals, out); close(done) }()
 			open := true
 			stop := func() {
+				if retryGateOpen {
+					close(retryGate)
+					retryGateOpen = false
+				}
 				if open {
 					close(gate)
 					open = false
@@ -1086,9 +1128,13 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 				case <-time.After(2 * time.Second):
 					t.Fatal("y's due retry was not read")
 				}
+				// Hold y's retry reply until both signals are queued so the
+				// next turn sees both signals already waiting.
+				signals <- ownerSignal(x, a, "")
+				signals <- ownerSignal(z, "", d)
+				close(retryGate)
+				retryGateOpen = false
 			}
-			signals <- ownerSignal(x, a, "")
-			signals <- ownerSignal(z, "", d)
 
 			select {
 			case ev := <-out:
@@ -1385,5 +1431,212 @@ func TestMEDIA01_APlaybackChangeFromAnotherObjectIsIgnored(t *testing.T) {
 	want := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused}}
 	if evs := events(tr, statusSignal(a, mixer.StatusPaused)); !slices.Equal(evs, want) {
 		t.Errorf("the player's own change = %v, want %v", evs, want)
+	}
+}
+
+// Every confirmed live name adds a nameSeq fence; an accepted release clears
+// it once the ordered signal stream has passed that fence, so a long session
+// with per-process names does not grow nameSeq without bound, while a release
+// from before the fence is still rejected and keeps its fence until a later
+// release passes it (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_AnAcceptedReleaseDropsItsNameFence(t *testing.T) {
+	t.Run("distinct names leave nameSeq empty", func(t *testing.T) {
+		tr, f := scanned(t, &syncBuffer{}, nil, nil)
+		for i := range 12 {
+			name := fmt.Sprintf("%sexample.instance%d", mprisPrefix, i+1)
+			conn := fmt.Sprintf(":1.%d", 100+i)
+			if evs, want := live(t, tr, f, ownerSignal(name, "", conn)), []mixer.Event{mixer.PlayerAdded{Player: found(name, conn)}}; !slices.Equal(evs, want) {
+				t.Fatalf("acquisition %d = %v, want %v", i, evs, want)
+			}
+			if tr.nameSeq[name] == 0 {
+				t.Fatalf("confirmed %s has no nameSeq fence", name)
+			}
+			if evs, want := live(t, tr, f, ownerSignal(name, conn, "")), []mixer.Event{mixer.PlayerRemoved{BusName: name}}; !slices.Equal(evs, want) {
+				t.Fatalf("release %d = %v, want %v", i, evs, want)
+			}
+		}
+		if len(tr.nameSeq) != 0 || len(tr.nameOwner) != 0 || len(tr.players) != 0 || len(tr.owners) != 0 {
+			t.Errorf("left behind after releases: nameSeq=%v nameOwner=%v players=%v owners=%v",
+				tr.nameSeq, tr.nameOwner, tr.players, tr.owners)
+		}
+	})
+
+	t.Run("pre-fence release keeps fence until post-fence release", func(t *testing.T) {
+		const a, b = ":1.7", ":1.8"
+		x := mprisPrefix + "example.x"
+		tr, f := scanned(t, &syncBuffer{}, nil, nil)
+		// A release and re-acquisition land before confirm's answer during A's read.
+		f.sendBefore("Get "+a, ownerSignal(x, a, ""), ownerSignal(x, "", a))
+
+		if evs, want := live(t, tr, f, ownerSignal(x, "", a)), []mixer.Event{mixer.PlayerAdded{Player: found(x, a)}}; !slices.Equal(evs, want) {
+			t.Fatalf("A's acquisition = %v, want %v", evs, want)
+		}
+		fence := tr.nameSeq[x]
+		if fence == 0 {
+			t.Fatal("confirmed x has no nameSeq fence")
+		}
+		// The queued pre-fence release is rejected and must leave the fence intact
+		// so the queued re-acquisition right behind it is also skipped.
+		if evs := events(tr, received(t, f)); len(evs) != 0 {
+			t.Errorf("pre-fence release = %v, want no event", evs)
+		}
+		if got := tr.nameSeq[x]; got != fence {
+			t.Fatalf("nameSeq[x] after pre-fence release = %d, want %d", got, fence)
+		}
+		if evs := events(tr, received(t, f)); len(evs) != 0 {
+			t.Errorf("pre-fence re-acquisition = %v, want no event", evs)
+		}
+		// A live post-fence release is accepted and drops the fence.
+		if evs, want := live(t, tr, f, ownerSignal(x, a, "")), []mixer.Event{mixer.PlayerRemoved{BusName: x}}; !slices.Equal(evs, want) {
+			t.Errorf("live release = %v, want %v", evs, want)
+		}
+		if _, fenced := tr.nameSeq[x]; fenced {
+			t.Errorf("nameSeq still holds %s after accepted release: %v", x, tr.nameSeq)
+		}
+		// After dropping the fence, pre-scan and out-of-step changes are still
+		// rejected, while a new live acquisition works.
+		preScan := ownerSignal(x, "", b)
+		preScan.Sequence = tr.scanSeq - 1
+		if evs := events(tr, preScan); len(evs) != 0 {
+			t.Errorf("pre-scan change after release = %v, want no event", evs)
+		}
+		if evs := events(tr, ownerSignal(x, a, b)); len(evs) != 0 {
+			t.Errorf("out-of-step change after release = %v, want no event", evs)
+		}
+		if evs, want := live(t, tr, f, ownerSignal(x, "", b)), []mixer.Event{mixer.PlayerAdded{Player: found(x, b)}}; !slices.Equal(evs, want) {
+			t.Errorf("new acquisition after release = %v, want %v", evs, want)
+		}
+	})
+}
+
+// A player's property read and its post-read GetNameOwner confirmation share
+// one callTimeout deadline: with a slow property read and a stalled
+// GetNameOwner, an unrelated release queued behind it is processed as soon as
+// the single budget expires (not after two), both when the read finishes just
+// before expiry and when the read consumes the entire budget (MEDIA-01,
+// MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
+	const a, d = ":1.7", ":1.10"
+	x, z := mprisPrefix+"example.x", mprisPrefix+"example.z"
+
+	for _, tc := range []struct {
+		name          string
+		exhaustOnRead bool
+		wantStatus    string
+	}{
+		{"slow read then stalled confirm", false, mixer.StatusPlaying},
+		{"read uses whole budget", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &syncBuffer{}
+			readGate := make(chan struct{})
+			confirmGate := make(chan struct{})
+			gates := map[string]chan struct{}{"GetNameOwner " + z: confirmGate}
+			if tc.exhaustOnRead {
+				gates["Get "+d+" PlaybackStatus"] = readGate
+			} else {
+				gates["Get "+d] = readGate
+			}
+			tr, f, _ := scannedWith(t, log, fakeConfig{
+				owners: map[string]string{x: a},
+				gate:   gates,
+			})
+			f.setOwner(z, d)
+
+			var budgets atomic.Int32
+			budgetExpired := make(chan struct{})
+			tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+				if limit != callTimeout {
+					t.Errorf("timeout limit = %v, want %v", limit, callTimeout)
+				}
+				ctx, cancel := context.WithCancel(parent)
+				// Only the first budget expires on budgetExpired; a second
+				// budget (if confirm created its own instead of sharing add's)
+				// stays live so confirm remains stalled.
+				if budgets.Add(1) == 1 {
+					go func() {
+						select {
+						case <-budgetExpired:
+							cancel()
+						case <-ctx.Done():
+						}
+					}()
+				}
+				return ctx, cancel
+			}
+
+			signals := make(chan *dbus.Signal, 2)
+			signals <- ownerSignal(z, "", d)
+			signals <- ownerSignal(x, a, "")
+			out := make(chan mixer.Event, 4)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { _ = tr.follow(ctx, nil, signals, out); close(done) }()
+			readGateOpen := true
+			defer func() {
+				if readGateOpen {
+					close(readGate)
+				}
+				close(confirmGate)
+				cancel()
+				<-done
+			}()
+
+			waitCall := func(want string) {
+				t.Helper()
+				select {
+				case got := <-f.calls:
+					if got != want {
+						t.Fatalf("bus call = %q, want %q", got, want)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("timed out waiting for bus call %q", want)
+				}
+			}
+
+			if tc.exhaustOnRead {
+				// Identity, DesktopEntry, then PlaybackStatus (stalled on readGate).
+				waitCall("Get " + d)
+				waitCall("Get " + d)
+				waitCall("Get " + d)
+			} else {
+				// Identity starts and blocks on readGate; releasing it lets
+				// all three Gets finish, leaving confirm stalled on confirmGate.
+				waitCall("Get " + d)
+				close(readGate)
+				readGateOpen = false
+				waitCall("Get " + d)
+				waitCall("Get " + d)
+				waitCall("GetNameOwner " + busName)
+			}
+
+			// Expire the single callTimeout budget.
+			close(budgetExpired)
+
+			wantZ := found(z, d)
+			wantZ.Status = tc.wantStatus
+			select {
+			case ev := <-out:
+				if want := (mixer.PlayerAdded{Player: wantZ}); ev != mixer.Event(want) {
+					t.Fatalf("first event = %v, want %v", ev, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("z was not published (fail-open) when the single call budget expired")
+			}
+			select {
+			case ev := <-out:
+				if want := (mixer.PlayerRemoved{BusName: x}); ev != mixer.Event(want) {
+					t.Fatalf("second event = %v, want %v", ev, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("x's queued release was not processed within one call budget")
+			}
+			if got := budgets.Load(); got != 1 {
+				t.Errorf("callTimeout budgets created = %d, want 1", got)
+			}
+			if !strings.Contains(log.String(), "media player owner check failed; publishing it") {
+				t.Errorf("no debug log for the failed owner check:\n%s", log.String())
+			}
+		})
 	}
 }

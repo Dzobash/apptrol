@@ -324,9 +324,10 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 // turn, the old owner's PlayerRemoved goes out before the new owner is read,
 // so R cannot reach the old owner through a name it has lost while that read
 // takes up to callTimeout. When a signal and a retry are both ready, Go's
-// select takes either; a player is published only after the bus confirmed its
-// owner (confirm), so a retry taken before a queued handover of its name does
-// not publish the former owner (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// select takes either; before publishing a player, confirm asks the bus for
+// its owner under the read's callTimeout budget, so unless that check fails or
+// times out, a retry taken before a queued handover of its name does not
+// publish the former owner (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 //
 //	queued: x released by A,  y "" → B (B slow to answer)
 //	turn 1: x released → PlayerRemoved x sent      turn 2: y read from B
@@ -397,8 +398,11 @@ func send(ctx context.Context, out chan<- mixer.Event, ev mixer.Event) bool {
 // a connection in arrival order (dbus.Sequence), and the bus sends them in the
 // order it handled them, so a change that arrived before an answer of the scan
 // is already in that answer. scanSeq is the number of the ListNames answer,
-// nameSeq that of each listed name's GetNameOwner answer: a change numbered
-// below its name's fence is skipped (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// nameSeq that of each listed or confirmed name's GetNameOwner answer: a
+// change numbered below its name's fence is skipped. An accepted release of a
+// name drops its nameSeq entry once the ordered signal stream has passed that
+// fence, so per-process names do not grow nameSeq without bound (MEDIA-01,
+// MEDIA-07, ADR 0018, #277, #278).
 //
 // nameOwner is the owner the tracker knows for each player name: first the
 // startup scan's GetNameOwner answer, then the new owner of every
@@ -430,6 +434,12 @@ type tracker struct {
 	scanSeq   dbus.Sequence                  // the ListNames answer's arrival number
 	nameSeq   map[string]dbus.Sequence       // bus name -> its GetNameOwner answer's arrival number
 	unknown   map[string]bool                // listed names whose owner the scan could not get
+
+	// withTimeout bounds one call (or a player's read and its owner check
+	// together); defaults to context.WithTimeout. Overridable in unit tests so
+	// shared deadlines are verified without real sleeps (MEDIA-01, MEDIA-07,
+	// ADR 0018, #277, #278).
+	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 // waiting is a player that owns its name but did not answer yet: who owns
@@ -493,6 +503,14 @@ func (t *tracker) retry(name string) []mixer.Event {
 	return nil
 }
 
+// timeout returns a child context of t.ctx bounded by callTimeout.
+func (t *tracker) timeout() (context.Context, context.CancelFunc) {
+	if t.withTimeout != nil {
+		return t.withTimeout(t.ctx, callTimeout)
+	}
+	return context.WithTimeout(t.ctx, callTimeout)
+}
+
 // list finds every player with a running owner (MEDIA-01). Names that are
 // only activatable are not listed by ListNames, so none is started (DESK-03).
 // Every call has its own timeout: one player that does not answer must not
@@ -504,7 +522,7 @@ func (t *tracker) retry(name string) []mixer.Event {
 // MEDIA-07, ADR 0018, #277, #278).
 func (t *tracker) list() ([]mixer.Player, error) {
 	var names []string
-	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
+	ctx, cancel := t.timeout()
 	defer cancel()
 	call := t.conn.BusObject().CallWithContext(ctx, busName+".ListNames", 0)
 	if err := call.Store(&names); err != nil {
@@ -517,7 +535,9 @@ func (t *tracker) list() ([]mixer.Player, error) {
 		if !strings.HasPrefix(name, mprisPrefix) {
 			continue
 		}
-		owner, seq, err := t.owner(name)
+		octx, ocancel := t.timeout()
+		owner, seq, err := t.owner(octx, name)
+		ocancel()
 		if err != nil {
 			if errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" && seq != dbus.NoSequence {
 				// Gone in the meantime: no owner from this answer on, so its
@@ -541,12 +561,15 @@ func (t *tracker) list() ([]mixer.Player, error) {
 	return out, nil
 }
 
-// owner asks the bus which connection owns name, with a timeout of its own,
-// and returns the answer's arrival number, also for an error the bus sent
-// (dbus.NoSequence when no answer arrived).
-func (t *tracker) owner(name string) (string, dbus.Sequence, error) {
-	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
-	defer cancel()
+// owner asks the bus which connection owns name under ctx, and returns the
+// answer's arrival number, also for an error the bus sent (dbus.NoSequence
+// when no answer arrived). If ctx has already ended, it returns at once
+// without sending a doomed bus call (MEDIA-01, MEDIA-07, ADR 0018, #277,
+// #278).
+func (t *tracker) owner(ctx context.Context, name string) (string, dbus.Sequence, error) {
+	if err := ctx.Err(); err != nil {
+		return "", dbus.NoSequence, err
+	}
 	var owner string
 	call := t.conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name)
 	err := call.Store(&owner)
@@ -560,8 +583,10 @@ func (t *tracker) owner(name string) (string, dbus.Sequence, error) {
 // does not answer at all, is logged and left out (MEDIA-01, ADR 0018, #119,
 // #254). A player that answered is remembered only when the bus confirms
 // that owner still owns name, after the read, so a handover that lands
-// during the read is caught too (confirm; MEDIA-01, MEDIA-07, ADR 0018, #277,
-// #278).
+// during the read is caught too. The property read and confirm share one
+// callTimeout deadline, so a slow read plus a stalled owner lookup can hold
+// queued signals for at most one callTimeout (confirm; MEDIA-01, MEDIA-07,
+// ADR 0018, #277, #278).
 func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	delete(t.pending, name)
 	p := mixer.Player{BusName: name, Connection: owner, BusSession: t.session}
@@ -573,7 +598,7 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 		dest = name
 	}
 	obj := t.conn.Object(dest, mprisPath)
-	ctx, cancel := context.WithTimeout(t.ctx, callTimeout)
+	ctx, cancel := t.timeout()
 	defer cancel()
 	get := func(iface, prop string) (string, error) {
 		var v dbus.Variant
@@ -604,7 +629,7 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	}
 	p.DesktopEntry, _ = get(ifaceRoot, "DesktopEntry") // optional in MPRIS
 	p.Status, _ = get(ifacePlayer, "PlaybackStatus")
-	if owner != "" && !t.confirm(name, owner) {
+	if owner != "" && !t.confirm(ctx, name, owner) {
 		return p, false
 	}
 	t.track(p)
@@ -617,11 +642,12 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 }
 
 // confirm asks the bus, after a player's read, whether owner still owns name,
-// with the timeout of every bus call. The bus handles one request at a time
-// and sends its messages in that order, so a change of name it handled before
-// this answer reached Apptrol first, with a lower arrival number, and waits in
-// the signal queue behind the turn that reads (MEDIA-01, MEDIA-07, ADR 0018,
-// #277, #278):
+// sharing ctx (the read's single callTimeout deadline) so a slow read plus a
+// stalled lookup holds queued signals for at most one callTimeout. The bus
+// handles one request at a time and sends its messages in that order, so a
+// change of name it handled before this answer reached Apptrol first, with a
+// lower arrival number, and waits in the signal queue behind the turn that
+// reads (MEDIA-01, MEDIA-07, ADR 0018, #277, #278):
 //
 //   - The same owner: name is published. The answer is the name's new fence,
 //     as a scan answer is: every change of name before it is in it, e.g. a
@@ -629,8 +655,15 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //   - Another owner, or NameHasNoOwner: name is not published. The known
 //     owner and the fence stay, so the queued change from that owner still
 //     applies next, and reads the new owner or ends the name.
-//   - No answer, or any other error: name is published, as without the
-//     check. A failed check never drops a player.
+//   - No answer (including when the read used the whole shared budget), or
+//     any other error: name is published (fail-open), so player discovery
+//     does not die when the bus answers badly or a slow read leaves no budget
+//     for confirmation. The bus daemon normally never fails or stalls
+//     GetNameOwner; when it does (or the read consumed the budget) with a
+//     handover A → B already queued (e.g. a retry or earlier acquisition
+//     reading A first), A is published briefly and removed as soon as the
+//     queued handover is processed, and an R press in that window goes to A's
+//     connection.
 //
 // A change the bus handles after its answer cannot be known yet; it applies
 // when its signal arrives, as any change on its way.
@@ -638,8 +671,8 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //	queued:  x "" → A,  x A → B          A still answers through its unique name
 //	"" → A   applied: A read, GetNameOwner(x) = B → A not published
 //	A → B    old A = known A → applied: B read, GetNameOwner(x) = B → B published
-func (t *tracker) confirm(name, owner string) bool {
-	current, seq, err := t.owner(name)
+func (t *tracker) confirm(ctx context.Context, name, owner string) bool {
+	current, seq, err := t.owner(ctx, name)
 	switch {
 	case err == nil && current == owner:
 		if seq > t.nameSeq[name] {
@@ -762,6 +795,19 @@ func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool 
 		delete(t.unknown, name)
 		if newOwner == "" {
 			delete(t.nameOwner, name)
+			// Drop the per-name fence once an accepted release is processed,
+			// so long sessions with per-process names do not grow nameSeq
+			// without bound. No ordering the fence still needs is lost: godbus
+			// numbers every signal and reply from one monotonic per-connection
+			// counter and NewSequentialSignalHandler delivers signals in
+			// arrival order, and follows already proved sig.Sequence >= fence.
+			// Every signal older than the scan or confirm reply that set
+			// nameSeq[name] therefore arrived and was skipped before this
+			// release, and every later signal has a sequence strictly above
+			// both; scanSeq still fences anything older than ListNames, and
+			// clearing nameOwner rejects any out-of-step change whose oldOwner
+			// is non-empty (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+			delete(t.nameSeq, name)
 		} else {
 			t.nameOwner[name] = newOwner
 		}
