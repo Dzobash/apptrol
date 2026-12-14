@@ -53,3 +53,4 @@ Copy [`template.md`](template.md) and use the next free number.
 | [0048](0048-docker-sandboxes.md) | Docker Sandboxes (sbx): what a trial showed, and where it could fit | Proposed |
 | [0050](0050-pin-govulncheck-in-a-tools-module.md) | Pin govulncheck in a tools module, with a weekly scheduled scan | Accepted |
 | [0051](0051-the-controllers-led-language.md) | The controller's LED language: shapes, ticks from the service, and who wins | Accepted |
+| [0052](0052-on-screen-display.md) | An on-screen display for volume and mute changes | Proposed |
