@@ -155,6 +155,10 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | SOLO-05 | Pressing S on the soloed column MUST turn solo off. Every app then returns to its own state: user-muted apps stay muted, all others become audible. Solo MUST NOT return to a previously soloed column. | MUST |
 | SOLO-06 | A soloed column's own user mute still applies (soloing a user-muted app results in silence). | MUST |
 | SOLO-07 | Pressing S on an input column MUST NOT solo; it acts in the column's S mode (INPUT-01, default cough). *(Until 0.1.x: it did nothing.)* | MUST |
+| SOLO-08 | While the soloed app has not played for 2 s (section 5's table; not while its state is unknown), its S LED MUST blink; it MUST be steady again at once when the app plays. Solo itself MUST NOT change. When S is pressed, or a saved solo is restored, and the app is not playing, one info record MUST say so with `paused` or `not_running`, at once, or when the state is first known. | MUST |
+
+Section 5 of [ADR 0051](adr/0051-the-controllers-led-language.md#5-solo-on-an-app-that-is-not-playing-101)
+defines the playback states in SOLO-08.
 
 ### 4.5 LED feedback
 
@@ -237,7 +241,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | LOG-12 | Every record about an error MUST carry `error.type` (a fixed word for the kind of error) and, where there is an error message, `exception.message`. | MUST |
 | LOG-13 | Every record MUST be one line with a fixed message; values go into attributes. Several problems (e.g. in the configuration) MUST be logged as one record each. | MUST |
 | LOG-14 | A record about a control MUST name the layout, the control and, if assigned, the app on it (id, name, type); a record caused by a button MUST name the button. Every button press MUST be logged: mute and solo changes at info, presses without a function at debug. | MUST |
-| LOG-15 | *Phase 1.5.* Every decision MUST be logged with its reason, so a feature can be troubleshot from its logs alone: a media player matched to a control (info, with what matched), not matched or ignored (debug, with the reason); an app started (info, with its unit), not started because it runs (info, with how that was found) or failed to start (error); held states starting and ending (info, with the reason they ended). Records follow ADR 0018 (point 9), ADR 0019 (point 15) and ADR 0020 (point 9). | MUST |
+| LOG-15 | *Phase 1.5.* Every decision MUST be logged with its reason, so a feature can be troubleshot from its logs alone: a media player matched to a control (info, with what matched), not matched or ignored (debug, with the reason); an app started (info, with its unit), not started because it runs (info, with how that was found) or failed to start (error); held states starting and ending (info, with the reason they ended). Records follow ADR 0018 (point 9), ADR 0019 (point 15) and ADR 0020 (point 9). *Phase 1.7.* A solo activated on an app that is not playing is logged at info. S starting to blink and playback restoring steady S are logged at debug (SOLO-08, ADR 0051 section 9). | MUST |
 | LOG-16 | *Phase 1.5.* `--log-level` SHOULD set the log level for one run without changing the configuration file. It MUST win over the configured level for the whole run, also after a reload; an invalid value MUST stop Apptrol with a clear message; the start record MUST say where the level came from (flag or configuration). | SHOULD |
 
 ### 4.10 Service and runtime

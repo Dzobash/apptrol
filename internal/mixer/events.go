@@ -96,6 +96,10 @@ type AudioSnapshot struct {
 	DefaultInput  string // server's default capture device (INPUT-09, ADR 0038)
 }
 
+// AudioLost reports that the audio adapter started or a connection ended.
+// Only an AudioSnapshot makes stream observations current again (ADR 0051).
+type AudioLost struct{}
+
 // StreamAdded reports a playback stream that appeared or changed its properties.
 type StreamAdded struct{ Stream Stream }
 
@@ -189,6 +193,7 @@ func (SystemResumed) isEvent()          {}
 func (ScreenChanged) isEvent()          {}
 func (SeatChanged) isEvent()            {}
 func (AudioSnapshot) isEvent()          {}
+func (AudioLost) isEvent()              {}
 func (StreamAdded) isEvent()            {}
 func (StreamRemoved) isEvent()          {}
 func (DeviceAdded) isEvent()            {}
@@ -238,6 +243,8 @@ type WaitReason uint8
 const (
 	// WaitPlayerPause holds the playback LEDs through short pauses (MEDIA-09, ADR 0033).
 	WaitPlayerPause WaitReason = iota + 1
+	// WaitSolo waits for sustained silence on the soloed app (SOLO-08, ADR 0051).
+	WaitSolo
 	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
 	WaitReasonCount
 )

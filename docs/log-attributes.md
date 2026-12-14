@@ -36,6 +36,8 @@ Apptrol's own:
 | `apptrol.app.match` | The target's `match` list; on a monitor warning, the offending fragment only |
 | `apptrol.solo.previous_control` | Where solo was before it moved |
 | `apptrol.solo.previous_app` | The app solo moved away from |
+| `apptrol.solo.app_state` | `paused` when a matching stream or player exists but playback is idle, `not_running` when neither was reported (SOLO-08, ADR 0051) |
+| `apptrol.solo.player_evidence` | `no matching player reported` on the `not_running` solo info record. The desktop adapter can still discover a player later. |
 | `apptrol.volume_percent` | A volume, in percent (100 = normal) |
 | `apptrol.wanted_percent` | The volume Apptrol set, when PipeWire changed it back |
 | `apptrol.muted` | A mute state |

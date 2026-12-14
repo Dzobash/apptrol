@@ -132,6 +132,10 @@ const audioLEDResync = 2 * time.Second
 // (MEDIA-09, ADR 0033).
 const playerPauseDelay = 500 * time.Millisecond
 
+// soloPauseDelay is how long the soloed app must be silent before S blinks
+// (SOLO-08, ADR 0051).
+const soloPauseDelay = 2 * time.Second
+
 type service struct {
 	o     Options
 	log   *slog.Logger // apptrol.component=service; see logFor for the others
@@ -642,6 +646,8 @@ func (s *service) after(a mixer.After) {
 	switch a.Reason {
 	case mixer.WaitPlayerPause:
 		delay = s.o.PauseDelay
+	case mixer.WaitSolo:
+		delay = soloPauseDelay
 	default:
 		return
 	}
