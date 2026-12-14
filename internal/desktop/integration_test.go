@@ -746,3 +746,36 @@ func TestIntegration_MEDIA01_PropertiesAreReadFromTheOwnerNamedInTheEvent(t *tes
 		t.Errorf("add(%s, first owner) = %+v, %v; want %+v", name, p, ok, want)
 	}
 }
+
+// A program owns two names and the first moves to another program before the
+// mixer has heard of it. The mixer's command, chosen for the first program,
+// still reaches it, through its connection, and not the program that owns the
+// name now (MEDIA-04, MEDIA-07, ADR 0018, #278).
+func TestIntegration_MEDIA04_ACommandReachesTheConnectionItWasChosenFor(t *testing.T) {
+	requireBus(t)
+	moved, kept := mprisPrefix+"apptroltest_moved_name", mprisPrefix+"apptroltest_kept_name"
+	first := connect(t)
+	firstPlayer := exportPlayer(t, first, moved, "First", "", "Playing")
+	requestName(t, first, moved, dbus.NameFlagAllowReplacement)
+	requestName(t, first, kept, 0)
+	second := connect(t)
+	secondPlayer := exportPlayer(t, second, moved, "Second", "", "Playing")
+	requestName(t, second, moved, dbus.NameFlagReplaceExisting)
+
+	h := runBus(t, "")
+	h.snapshot()
+	cmd := mixer.PlayerCommand{BusName: moved, Connection: first.Names()[0], Command: mixer.CommandPause}
+	if err := h.bus.Apply(cmd); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for firstPlayer.props.GetMust(ifacePlayer, "PlaybackStatus") != "Paused" {
+		if time.Now().After(deadline) {
+			t.Fatalf("the program the command was chosen for did not pause; log:\n%s", h.log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := secondPlayer.props.GetMust(ifacePlayer, "PlaybackStatus"); got != "Playing" {
+		t.Errorf("the new owner of the name = %q, want Playing: the command went through the name", got)
+	}
+}

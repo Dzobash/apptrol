@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -250,5 +251,85 @@ drain:
 	}
 	if _, _, playing := m.SoloStatus(); playing {
 		t.Error("after reconnect: SoloStatus playing = true for spotify, want false")
+	}
+}
+
+// statusSignal is the PropertiesChanged a player's connection sends when its
+// PlaybackStatus changes.
+func statusSignal(sender, status string) *dbus.Signal {
+	return &dbus.Signal{
+		Sender: sender,
+		Name:   ifaceProps + ".PropertiesChanged",
+		Body:   []any{ifacePlayer, map[string]dbus.Variant{"PlaybackStatus": dbus.MakeVariant(status)}, []string{}},
+	}
+}
+
+// At startup the snapshot can see a name under one program, and the name's own
+// queued acquisition, from before the scan, is handled afterwards under
+// another. The name then belongs to the newer owner only: a status that the
+// first program sends must not reach it, and the new owner's other names keep
+// following their own program (MEDIA-01, MEDIA-07, MEDIA-09, ADR 0018,
+// ADR 0033, #278).
+func TestMEDIA01_ASnapshotAndAQueuedAcquisitionLeaveTheNameWithOneOwner(t *testing.T) {
+	const first, second = ":1.7", ":1.8"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	tr := newTracker(context.Background(), New(slog.New(slog.DiscardHandler), ""), nil)
+
+	// The snapshot: the second program owns x, the first only y.
+	tr.track(mixer.Player{BusName: y, Connection: first, Status: mixer.StatusPlaying})
+	tr.track(mixer.Player{BusName: x, Connection: second, Status: mixer.StatusPlaying})
+	// The replay of the first program's older acquisition of x.
+	tr.track(mixer.Player{BusName: x, Connection: first, Status: mixer.StatusPlaying})
+
+	if _, still := tr.owners[second][x]; still || len(tr.owners[second]) != 0 {
+		t.Errorf("x is still in the second program's names: %v", tr.owners)
+	}
+	if got := slices.Sorted(maps.Keys(tr.owners[first])); !slices.Equal(got, []string{x, y}) {
+		t.Errorf("the first program's names = %v, want x and y", got)
+	}
+
+	// The second program's queued pause reaches nobody.
+	if evs := tr.signal(statusSignal(second, mixer.StatusPaused)); len(evs) != 0 {
+		t.Errorf("a status of the second program reached %v", evs)
+	}
+	if got := tr.players[x].Status; got != mixer.StatusPlaying {
+		t.Errorf("x = %q after the second program's pause, want Playing", got)
+	}
+	// The first program's own status still reaches both of its names.
+	want := []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPaused},
+	}
+	if evs := tr.signal(statusSignal(first, mixer.StatusPaused)); !slices.Equal(evs, want) {
+		t.Errorf("first program's pause = %v, want %v", evs, want)
+	}
+}
+
+// A signal only changes the names whose player is on the sender's connection,
+// whatever the sets of names say (MEDIA-01, ADR 0018, #278).
+func TestMEDIA01_ASignalNeverChangesAPlayerOfAnotherConnection(t *testing.T) {
+	const first, second = ":1.7", ":1.8"
+	name := mprisPrefix + "example.x"
+	tr := newTracker(context.Background(), New(slog.New(slog.DiscardHandler), ""), nil)
+	tr.players[name] = mixer.Player{BusName: name, Connection: second, Status: mixer.StatusPlaying}
+	tr.owners[first] = map[string]struct{}{name: {}} // out of step with the player
+
+	if evs := tr.signal(statusSignal(first, mixer.StatusPaused)); len(evs) != 0 {
+		t.Errorf("a status of %s reached the player of %s: %v", first, second, evs)
+	}
+	if got := tr.players[name].Status; got != mixer.StatusPlaying {
+		t.Errorf("status = %q, want Playing", got)
+	}
+}
+
+// A command goes to the connection the mixer chose it for, and to the bus name
+// only without one (MEDIA-04, MEDIA-07, ADR 0018, #278).
+func TestMEDIA04_ACommandGoesToTheChosenConnection(t *testing.T) {
+	name := mprisPrefix + "example.x"
+	if got := commandDest(mixer.PlayerCommand{BusName: name, Connection: ":1.7", Command: mixer.CommandPause}); got != ":1.7" {
+		t.Errorf("destination with a connection = %q, want the connection", got)
+	}
+	if got := commandDest(mixer.PlayerCommand{BusName: name, Command: mixer.CommandPause}); got != name {
+		t.Errorf("destination without a connection = %q, want the bus name", got)
 	}
 }

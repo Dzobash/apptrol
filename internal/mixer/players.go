@@ -151,6 +151,19 @@ func (m *Mixer) setPlayerStatus(st *playerState, status string) {
 	}
 }
 
+// refreshStatus sets st's status from a fresh read of a name the mixer already
+// knew: the LEDs show it at once, a pending pause delay ends, and a pause that
+// Apptrol asked for is no longer waited for (MEDIA-09, ADR 0033, #278).
+func (m *Mixer) refreshStatus(st *playerState, status string) {
+	m.setPlayerStatus(st, status)
+	m.endHold(st)
+	st.pauseCommanded = false
+	st.ledPlaying = status == StatusPlaying
+	if status == StatusPlaying {
+		st.lastPlaying = m.nextPlaySeq()
+	}
+}
+
 // holdSubject returns a non-ignored player sharing st to name in the pause
 // debug logs: preferred if it still belongs to st and is not ignored, else the
 // first non-ignored name sharing st by bus name, or nil when every name of st
@@ -255,13 +268,21 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 	// An empty status means the desktop adapter could not read PlaybackStatus:
 	// unknown never replaces what another name of the program reported (#278).
 	if hadState && p.Status != "" && p.Status != st.status {
-		if mode == placeSnapshot {
+		switch {
+		case mode == placeSnapshot:
 			m.setPlayerStatus(st, p.Status)
 			st.ledPlaying = p.Status == StatusPlaying
 			if p.Status == StatusPlaying && st.lastPlaying == 0 {
 				st.lastPlaying = m.nextPlaySeq()
 			}
-		} else {
+		case mode == placeAdded && known && before.Connection == p.Connection:
+			// A read of a name that is already known is not a status change the
+			// player made: the startup scan can publish Playing, and the name's
+			// queued first acquisition then reads Paused. The new status is
+			// what the program is, so the LEDs follow it at once, without a
+			// pause delay (MEDIA-09, ADR 0033, #278).
+			m.refreshStatus(st, p.Status)
+		default:
 			m.statusChanged(a, info, p.Status)
 		}
 	}
@@ -441,7 +462,7 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 		seen[p.state] = true
 		switch p.state.status {
 		case StatusPlaying:
-			a.add(PlayerCommand{BusName: p.BusName, Command: CommandPause})
+			a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, Command: CommandPause})
 			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 			a.notice(slog.LevelInfo, "paused", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, p.BusName)...)
 			paused = true
@@ -456,7 +477,7 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 	case resume == nil:
 		a.notice(slog.LevelDebug, "button has no function: no paused media player for this app", m.about(c, logattr.KeyButton, button)...)
 	default:
-		a.add(PlayerCommand{BusName: resume.BusName, Command: CommandPlay})
+		a.add(PlayerCommand{BusName: resume.BusName, Connection: resume.Connection, Command: CommandPlay})
 		a.notice(slog.LevelInfo, "playing", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, resume.BusName)...)
 	}
 }

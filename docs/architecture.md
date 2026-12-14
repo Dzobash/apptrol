@@ -680,7 +680,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   player that does not answer is left out (a warning) without using up the time of the
   players after it (MEDIA-01, #119). The read goes to the owner's unique name, not the
   player name, so a name that moved to another program before the read cannot bring
-  that program's status (MEDIA-01, #278).
+  that program's status (MEDIA-01, #278). A name belongs to one connection at a time:
+  when the startup scan and the name's own queued first acquisition disagree about its
+  owner, the later read replaces the earlier one in the connection's set of names, and
+  a signal only changes the names whose player is on the sender's connection (MEDIA-01,
+  ADR 0018, #278).
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it
@@ -697,7 +701,12 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   timer  →  read x: Identity, DesktopEntry, PlaybackStatus  →  PlayerAdded x
   ```
 - **Commands** (`Play`, `Pause`, `Stop`, `Next`, `Previous`) are sent without waiting;
-  a player that refuses is logged when its answer arrives.
+  a player that refuses is logged when its answer arrives. A `PlayerCommand` carries the
+  bus name and the unique name of the connection that owned it when the mixer chose the
+  command; the adapter sends it to the connection, and to the bus name only for a
+  player without one. R sends one command per program, so a name that moved to another
+  program before the mixer handled the handover must not take the command with it
+  (MEDIA-04, MEDIA-07, ADR 0018, #278).
 - **LEDs from players:** R and ▶ follow the players' `PlaybackStatus`, which arrives
   milliseconds after a command, not the audio stream, which apps pause only seconds
   later (ADR 0018, notes). They go dark only after a player has stayed `Paused` for
@@ -711,7 +720,10 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   predecessor's timer (ADR 0051). Player names on one D-Bus connection are one
   program: they share one status and one wait, which still ends the hold if the
   name it started under is removed meanwhile (#278). A pause started by R or ▶
-  darkens the LEDs at once. Buttons always act on the player's actual status.
+  darkens the LEDs at once. A name that is read again while the mixer already knows it
+  (the startup scan found it, then its queued first acquisition reads it) is not a
+  change the player made: its status is the program's status at once, with no wait
+  (MEDIA-09, ADR 0033, #278). Buttons always act on the player's actual status.
 
 ## LED frames
 

@@ -110,6 +110,18 @@ func (b *Bus) setConn(c *dbus.Conn) {
 	b.mu.Unlock()
 }
 
+// commandDest is where a command goes: the unique name of the connection the
+// mixer chose it for, else the well-known bus name. A well-known name can move
+// to another program before the mixer handles the handover, and a command
+// sent through the name would then reach the wrong program, while the chosen
+// one keeps playing (MEDIA-04, MEDIA-07, ADR 0018, #278).
+func commandDest(cmd mixer.PlayerCommand) string {
+	if cmd.Connection != "" {
+		return cmd.Connection
+	}
+	return cmd.BusName
+}
+
 // Apply carries out a mixer action: a PlayerCommand is sent to its player
 // without waiting for the answer, so a slow or hanging player cannot hold up
 // the controller. A player that refuses is logged when its answer arrives.
@@ -127,7 +139,7 @@ func (b *Bus) Apply(a mixer.Action) error {
 	ctx, cancel := context.WithTimeout(conn.Context(), callTimeout)
 	done := make(chan *dbus.Call, 1)
 	// FlagNoAutoStart: a player that has just gone is not started (DESK-03).
-	conn.Object(cmd.BusName, mprisPath).GoWithContext(ctx, ifacePlayer+"."+cmd.Command, dbus.FlagNoAutoStart, done)
+	conn.Object(commandDest(cmd), mprisPath).GoWithContext(ctx, ifacePlayer+"."+cmd.Command, dbus.FlagNoAutoStart, done)
 	go func() {
 		defer cancel()
 		if call := <-done; call.Err != nil {
@@ -462,17 +474,39 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	}
 	p.DesktopEntry, _ = get(ifaceRoot, "DesktopEntry") // optional in MPRIS
 	p.Status, _ = get(ifacePlayer, "PlaybackStatus")
-	if t.owners[owner] == nil {
-		t.owners[owner] = map[string]struct{}{}
-	}
-	t.owners[owner][name] = struct{}{}
-	t.players[name] = p
+	t.track(p)
 	attrs := []any{logattr.KeyPlayerBusName, name, logattr.KeyPlayerIdentity, p.Identity}
 	if p.DesktopEntry != "" {
 		attrs = append(attrs, logattr.KeyPlayerDesktopEntry, p.DesktopEntry)
 	}
 	t.b.log.Debug("media player found", append(attrs, logattr.KeyPlayerStatus, p.Status)...)
 	return p, true
+}
+
+// track remembers p under its name and its connection. A name that is already
+// tracked first leaves its old connection's set: at startup the snapshot can
+// see a name under one program while an older, queued acquisition of the same
+// name is handled afterwards under another, and the name must then belong to
+// one connection only, or the first one's status would still reach it
+// (MEDIA-01, ADR 0018, #278).
+func (t *tracker) track(p mixer.Player) {
+	t.untrack(p.BusName)
+	if t.owners[p.Connection] == nil {
+		t.owners[p.Connection] = map[string]struct{}{}
+	}
+	t.owners[p.Connection][p.BusName] = struct{}{}
+	t.players[p.BusName] = p
+}
+
+// untrack takes name out of every connection's set of names, and drops a set
+// that is left empty (MEDIA-01, ADR 0018, #278).
+func (t *tracker) untrack(name string) {
+	for owner, names := range t.owners {
+		delete(names, name)
+		if len(names) == 0 {
+			delete(t.owners, owner)
+		}
+	}
 }
 
 // remove forgets a player and returns the event for it. Only this name
@@ -491,12 +525,7 @@ func (t *tracker) remove(name string) []mixer.Event {
 		return nil
 	}
 	delete(t.players, name)
-	for owner, names := range t.owners {
-		delete(names, name)
-		if len(names) == 0 {
-			delete(t.owners, owner)
-		}
-	}
+	t.untrack(name)
 	t.b.log.Debug("media player gone", logattr.KeyPlayerBusName, name)
 	return []mixer.Event{mixer.PlayerRemoved{BusName: name}}
 }
@@ -540,6 +569,9 @@ func (t *tracker) signal(sig *dbus.Signal) []mixer.Event {
 		var evs []mixer.Event
 		for _, name := range slices.Sorted(maps.Keys(owned)) {
 			p := t.players[name]
+			if p.Connection != sig.Sender { // not this sender's name any more (#278)
+				continue
+			}
 			if status == p.Status {
 				continue
 			}

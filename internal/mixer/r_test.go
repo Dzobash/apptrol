@@ -342,7 +342,7 @@ func TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce(t *testi
 		w.wantPlayLED(true)
 
 		w.key(Play)
-		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause})
 		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
 		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
 
@@ -362,7 +362,7 @@ func TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce(t *testi
 		w.wantPlayLED(true)
 
 		w.key(Play)
-		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause})
 		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
 		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
 
@@ -382,7 +382,7 @@ func TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce(t *testi
 		w.wantPlayLED(true)
 
 		w.press(ButtonR, 2)
-		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause})
 		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
 		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
 
@@ -400,7 +400,7 @@ func TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce(t *testi
 		w.do(PlayerSnapshot{Players: []Player{a, b}})
 
 		w.press(ButtonR, 2)
-		w.wantCommands(PlayerCommand{BusName: b.BusName, Command: CommandPause})
+		w.wantCommands(PlayerCommand{BusName: b.BusName, Connection: b.Connection, Command: CommandPause})
 		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
 		w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
 
@@ -426,11 +426,11 @@ func TestMEDIA09_RAndPlayDecideFromTheProgramAsAWholeBetweenUpdates(t *testing.T
 
 	// R lands before name b's update: the program is already paused -> Play.
 	w.press(ButtonR, 2)
-	w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPlay})
+	w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPlay})
 
 	// ▶ also sees the program as paused -> Play.
 	w.key(Play)
-	w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPlay})
+	w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPlay})
 
 	// Name b's Paused arrives afterwards: already paused, so no extra hold.
 	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
@@ -499,15 +499,15 @@ func TestMEDIA09_SeparateConnectionsAndEmptyConnectionsStayIndependent(t *testin
 			// Outside pause on a leaves b playing -> R2 pauses b.
 			w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
 			w.press(ButtonR, 2)
-			w.wantCommands(PlayerCommand{BusName: b.BusName, Command: CommandPause})
+			w.wantCommands(PlayerCommand{BusName: b.BusName, Connection: b.Connection, Command: CommandPause})
 
 			// Both playing again -> R2 pauses both separate players.
 			w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPlaying})
 			w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPlaying})
 			w.press(ButtonR, 2)
 			w.wantCommands(
-				PlayerCommand{BusName: a.BusName, Command: CommandPause},
-				PlayerCommand{BusName: b.BusName, Command: CommandPause})
+				PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause},
+				PlayerCommand{BusName: b.BusName, Connection: b.Connection, Command: CommandPause})
 		})
 	}
 }
@@ -544,7 +544,7 @@ func TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches(t *testing.
 		b := withConn(player("firefox.b", "Multi", ""), ":1.7")
 		w.do(PlayerSnapshot{Players: []Player{a}})
 		w.press(ButtonR, 2)
-		w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause})
 
 		// Second name arrives already reporting Paused before a's signal arrives.
 		w.do(PlayerAdded{Player: withStatus(b, StatusPaused)})
@@ -727,7 +727,102 @@ func TestMEDIA09_ANameWithUnknownStatusKeepsTheProgramsStatus(t *testing.T) {
 			w.wantPlayLED(true)
 
 			w.press(ButtonR, 2)
-			w.wantCommands(PlayerCommand{BusName: a.BusName, Command: CommandPause})
+			w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause})
 		})
 	}
+}
+
+// The startup scan can publish a name as Playing, and the name's own queued
+// first acquisition then reads it again, as Paused, and reports it as added
+// without a removal. That read is what the program is, not a short pause the
+// player made: the LEDs follow it at once, as they did before names were
+// grouped, with no pause delay (MEDIA-01, MEDIA-09, ADR 0018, ADR 0033, #278).
+func TestMEDIA09_AKnownNameReadAgainChangesTheLEDsAtOnce(t *testing.T) {
+	for name, conn := range map[string]string{"with a connection": ":1.7", "without one": ""} {
+		t.Run(name, func(t *testing.T) {
+			w := started(t)
+			tab := withConn(player("firefox.a", "Firefox", ""), conn)
+			w.do(PlayerSnapshot{Players: []Player{tab}})
+			w.wantLEDs(2, false, false, true)
+			w.wantPlayLED(true)
+
+			w.do(PlayerAdded{Player: withStatus(tab, StatusPaused)})
+			w.wantLEDs(2, false, false, false)
+			w.wantPlayLED(false)
+			if len(w.holds) != 0 {
+				t.Errorf("pause delays asked for = %v, want none", w.holds)
+			}
+
+			// And the other way round: Playing lights at once.
+			w.do(PlayerAdded{Player: tab})
+			w.wantLEDs(2, false, false, true)
+			w.wantPlayLED(true)
+			if len(w.holds) != 0 {
+				t.Errorf("pause delays asked for = %v, want none", w.holds)
+			}
+		})
+	}
+
+	t.Run("a pause delay that is running ends", func(t *testing.T) {
+		w := started(t)
+		tab := withConn(player("firefox.a", "Firefox", ""), ":1.7")
+		w.do(PlayerSnapshot{Players: []Player{tab}})
+		w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused})
+		if len(w.holds) != 1 {
+			t.Fatalf("pause delays asked for = %v, want 1", w.holds)
+		}
+		held := w.holds[0]
+		w.do(PlayerAdded{Player: withStatus(tab, StatusPaused)}) // the same status: nothing to refresh
+		w.wantLEDs(2, false, false, true)
+
+		w.do(PlayerAdded{Player: tab}) // read as Playing: lit, and the delay is over
+		w.wantLEDs(2, false, false, true)
+		w.do(Elapsed(held))
+		w.wantLEDs(2, false, false, true) // the old timer does not darken it
+	})
+}
+
+// A command carries the connection of the program the mixer chose it for, so
+// the adapter reaches that program even when the selected name has moved to
+// another program that the mixer has not heard of yet. R sends one command per
+// program, so a command sent through the moved name would pause the other
+// program and leave the chosen one playing (MEDIA-04, MEDIA-07, ADR 0018,
+// ADR 0033, #278).
+func TestMEDIA07_ACommandCarriesTheConnectionOfTheProgramItWasChosenFor(t *testing.T) {
+	const program, other = ":1.7", ":1.8"
+	a := withConn(player("firefox.a", "Multi", ""), program)
+	b := withConn(player("firefox.b", "Multi", ""), program)
+
+	t.Run("R pauses", func(t *testing.T) {
+		w := started(t)
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		// Name a has moved to another program on the bus; the mixer has not
+		// handled the handover yet, so it still sees the first program.
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: program, Command: CommandPause})
+
+		// After the handover, the name belongs to the other program.
+		w.do(PlayerRemoved{BusName: a.BusName}, PlayerAdded{Player: withConn(a, other)})
+		w.press(ButtonR, 2) // the first program still plays through b
+		w.wantCommands(
+			PlayerCommand{BusName: a.BusName, Connection: other, Command: CommandPause},
+			PlayerCommand{BusName: b.BusName, Connection: program, Command: CommandPause})
+	})
+
+	t.Run("R plays", func(t *testing.T) {
+		w := started(t)
+		w.do(PlayerSnapshot{Players: []Player{withStatus(a, StatusPaused), withStatus(b, StatusPaused)}})
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: program, Command: CommandPlay})
+	})
+
+	t.Run("the media keys", func(t *testing.T) {
+		w := started(t)
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		w.key(Play)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: program, Command: CommandPause})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+		w.key(FastForward)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: program, Command: CommandNext})
+	})
 }

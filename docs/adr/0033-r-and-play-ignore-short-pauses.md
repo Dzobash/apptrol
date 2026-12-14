@@ -93,6 +93,16 @@ LED new: ●●●●●●●●●●●●●○○○○○○○○○○�
   (empty) never replaces the program's known status, and the adapter reads a new
   name's properties through its owner's unique name, so a name that moved on before
   the read cannot bring another program's status (MEDIA-09, MEDIA-02, MEDIA-01, #278).
+  Three more points of #278. A name that is read again while the mixer already
+  knows it (the startup scan found it, then its queued first acquisition reads it,
+  and the adapter reports it as added without a removal) takes the new status at once,
+  with no hold, as before names were grouped: that read is what the program is, not a
+  short pause. The adapter keeps a name in the set of one connection only, so after
+  such a replay a status of the first owner no longer reaches it. And a
+  `PlayerCommand` carries the connection that owned the chosen name, and the adapter
+  sends the command there: R sends one command per program, so a name that moved to
+  another program before the mixer handled the handover must not take it with it
+  (MEDIA-09, MEDIA-07, MEDIA-04, MEDIA-01, #278).
 
   ```text
   one program, names a and b    before                       after

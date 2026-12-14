@@ -223,7 +223,7 @@ func (m *Mixer) transportPressed(a *actions, b TransportButton) {
 			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 		}
 	}
-	a.add(PlayerCommand{BusName: p.BusName, Command: command})
+	a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, Command: command})
 	attrs := []any{logattr.KeyButton, b.String(), logattr.KeyPlayerBusName, p.BusName,
 		logattr.KeyPlayerIdentity, p.Identity, logattr.KeyPlayerCommand, command, logattr.KeyPlayerSelection, selection}
 	if p.target != "" {
