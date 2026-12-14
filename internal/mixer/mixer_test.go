@@ -110,8 +110,8 @@ func TestPRIO01_ControlAlwaysWinsOnNextMove(t *testing.T) {
 func TestPRIO02_ExternalChangesAreNotReverted(t *testing.T) {
 	w := started(t)
 	w.move(Slider, 1, 100)
-	w.streamVol[spotify.ID] = 0.2
-	w.do(StreamAdded{firefox}) // any unrelated event
+	w.elsewhere(spotify.ID, 0.2) // changed in the desktop mixer
+	w.do(StreamAdded{firefox})   // any unrelated event
 	if !near(w.streamVol[spotify.ID], 0.2) {
 		t.Error("the mixer reverted an external volume change on its own")
 	}

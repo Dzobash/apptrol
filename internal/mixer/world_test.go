@@ -213,6 +213,8 @@ func (w *world) forgetGone(ev Event) {
 		}
 	case StreamMuteChanged: // someone else changed it on the server (MUTE-07)
 		w.streamMute[e.ID] = e.Muted
+	case StreamVolumeChanged: // the stream now has this volume (PRIO-02, INPUT-04)
+		w.streamVol[e.ID] = e.Volume
 	case DeviceMuteChanged:
 		w.devMute[e.Name] = e.Muted
 	case StreamAdded:
@@ -230,6 +232,12 @@ func (w *world) move(k ControlKind, col, value int) *world {
 func (w *world) press(b ButtonKind, col int) *world { return w.do(ButtonPressed{b, col}) }
 
 func (w *world) release(b ButtonKind, col int) { w.do(ButtonReleased{b, col}) }
+
+// elsewhere models a volume changed outside Apptrol, e.g. by the desktop's
+// volume applet: the server has it now, and the mixer hears of it (PRIO-02).
+func (w *world) elsewhere(id uint32, volume float64) {
+	w.do(StreamVolumeChanged{ID: id, Volume: volume})
+}
 
 func (w *world) volume(id uint32) (float64, bool) {
 	v, ok := w.streamVol[id]

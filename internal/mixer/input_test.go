@@ -170,6 +170,43 @@ func TestINPUT04_TalkOverTurnsAppsDownNeverUp(t *testing.T) {
 	}
 }
 
+// (INPUT-04, INPUT-06, PRIO-02, ADR 0020)
+//
+// A stream turned down elsewhere is not raised when talk-over starts: the
+// control's position says 80 %, but one tab of the app is at 10 %.
+func TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere(t *testing.T) {
+	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+	w.do(StreamAdded{ffTab2})    // a second tab of the browser
+	w.move(Slider, 2, 102)       // the browser at 80 %: both its streams
+	w.elsewhere(ffTab2.ID, 0.10) // the desktop turns one tab down
+	w.press(ButtonS, 8)
+	w.wantVolume(firefox.ID, 0.25) // held down to the talk-over level
+	w.wantVolume(ffTab2.ID, 0.10)  // already below it: stays
+	w.wantMuted(true, discord.ID)  // unknown position: muted instead
+	w.release(ButtonS, 8)
+	w.wantVolume(firefox.ID, 102.0/127) // back to the control's position
+	w.wantVolume(ffTab2.ID, 102.0/127)
+}
+
+// (INPUT-04, INPUT-06, PRIO-02, ADR 0020)
+//
+// A control moved during talk-over wins over a level changed elsewhere, is held
+// down to the talk-over level, and applies when talk-over ends.
+func TestINPUT06_ControlMovedDuringTalkOverWinsOverAnOutsideLevel(t *testing.T) {
+	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+	w.do(StreamAdded{ffTab2})
+	w.move(Slider, 2, 102)
+	w.elsewhere(ffTab2.ID, 0.10)
+	w.press(ButtonS, 8)
+	w.wantVolume(ffTab2.ID, 0.10) // below the talk-over level: stays
+	w.move(Slider, 2, 25)         // the user asks for less than the tab has
+	w.wantVolume(ffTab2.ID, 25.0/127)
+	w.move(Slider, 2, 51) // more, but still held down to the talk-over level
+	w.wantVolume(ffTab2.ID, 0.25)
+	w.release(ButtonS, 8)
+	w.wantVolume(ffTab2.ID, 51.0/127)
+}
+
 func TestINPUT04_TalkOverMutesAppsWithUnknownPosition(t *testing.T) {
 	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
 	w.press(ButtonS, 8)

@@ -136,6 +136,16 @@ type StreamMuteChanged struct {
 	Muted bool
 }
 
+// StreamVolumeChanged reports that a playback stream's volume changed, 0–1
+// (above 1 when boosted). It does not follow that someone else changed it: a
+// write of Apptrol's comes back too. Apptrol never reverts it (PRIO-02); it
+// keeps the level so talk-over never raises a stream that is already below its
+// volume, e.g. one the desktop turned down (#291, INPUT-04).
+type StreamVolumeChanged struct {
+	ID     uint32
+	Volume float64
+}
+
 // StreamCorkChanged reports that a playback stream was paused (corked) or
 // resumed by its app, e.g. a paused browser tab (MEDIA-10). Only the app can
 // cork its stream; Apptrol only observes it.
@@ -199,6 +209,7 @@ func (OutputMuteChanged) isEvent()      {}
 func (DefaultOutputChanged) isEvent()   {}
 func (DefaultInputChanged) isEvent()    {}
 func (StreamMuteChanged) isEvent()      {}
+func (StreamVolumeChanged) isEvent()    {}
 func (StreamCorkChanged) isEvent()      {}
 func (DeviceMuteChanged) isEvent()      {}
 func (ConfigChanged) isEvent()          {}

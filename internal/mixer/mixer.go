@@ -69,6 +69,11 @@ type streamInfo struct {
 	target    string // assigned target id, "" if none
 	muteSent  bool
 	muteKnown bool
+	// level is the stream's volume as last set or read, 0–1 (above 1 when
+	// boosted); levelKnown says whether it is known. Talk-over keeps a stream
+	// that is already below its volume where it is (INPUT-04, #291).
+	level      float64
+	levelKnown bool
 }
 
 // New creates a mixer for setup, restoring saved state (STATE-03, STATE-04).
@@ -340,6 +345,8 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.answerDevice(&a, e.Device, from)
 	case StreamMuteChanged:
 		m.streamMuteChanged(&a, e)
+	case StreamVolumeChanged:
+		m.streamVolumeChanged(e)
 	case StreamCorkChanged:
 		m.streamCorkChanged(&a, e)
 	case DeviceMuteChanged:
@@ -395,7 +402,7 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 	case App:
 		for _, s := range m.sortedStreams() {
 			if s.target == id {
-				m.applyStreamVolume(a, s) // CTRL-02, CTRL-04; during talk-over INPUT-06
+				m.applyStreamVolume(a, s, false) // CTRL-02, CTRL-04; during talk-over INPUT-06
 			}
 		}
 		if m.talkingOver() {
@@ -591,6 +598,18 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 	}
 	s.muteSent, s.muteKnown = e.Muted, true
 	m.followMute(a, s.target, e.Muted, streamAttrs(s.Stream)...)
+}
+
+// streamVolumeChanged keeps track of a stream's level. It changes nothing by
+// itself: a change made outside Apptrol is not reverted, it is overridden the
+// next time the control is moved (PRIO-02). The level is kept so talk-over
+// leaves a stream that is already below its volume where it is (INPUT-04, #291).
+func (m *Mixer) streamVolumeChanged(e StreamVolumeChanged) {
+	s, known := m.streams[e.ID]
+	if !known {
+		return // not ours (CTRL-06)
+	}
+	s.level, s.levelKnown = e.Volume, true
 }
 
 // streamCorkChanged keeps track of whether a stream's app has paused it
@@ -919,7 +938,7 @@ func (m *Mixer) applyChange(a *actions, before talkOverState, c Control) {
 	}
 	m.applyMutes(a)
 	if !after.same(before) {
-		m.applyVolumes(a)
+		m.applyVolumes(a, after.on && !before.on)
 	}
 	m.syncLEDs(a, false)
 }
@@ -1029,6 +1048,9 @@ func (m *Mixer) streamAdded(a *actions, s Stream) {
 		info = &streamInfo{}
 		m.streams[s.ID] = info
 	}
+	if known && !SameStream(info.Stream, s) {
+		info.level, info.levelKnown = 0, false // another stream has the id now
+	}
 	oldTarget := info.target
 	info.Stream = s
 	info.target = m.matchStream(s)
@@ -1045,16 +1067,19 @@ func (m *Mixer) streamAdded(a *actions, s Stream) {
 // applyStream gives a stream its control's position (PRIO-03, or leaves the
 // volume alone when unknown, PRIO-04) and its mute (PRIO-05).
 // During talk-over, a new stream gets the lower of the talk-over level and its
-// control's position (INPUT-06).
+// control's position (INPUT-06), and never more than the level it has.
 func (m *Mixer) applyStream(a *actions, s *streamInfo) {
-	m.applyStreamVolume(a, s)
+	m.applyStreamVolume(a, s, true)
 	m.applyStreamMute(a, s)
 }
 
 // applyStreamVolume sets a stream's volume from its control's position, held
 // down to the talk-over level while talk-over is on (INPUT-04). A stream whose
 // control has not been moved is left alone (PRIO-04).
-func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo) {
+// With neverUp, talk-over also keeps a stream that is already below its level
+// where it is: someone who asked for quieter audio before talk-over started
+// must not hear it louder (#291, INPUT-04, INPUT-06, PRIO-02, ADR 0020).
+func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, neverUp bool) {
 	if s.target == "" {
 		return
 	}
@@ -1065,15 +1090,20 @@ func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo) {
 	vol := m.volume(s.target, v)
 	if m.talkingOver() {
 		vol = math.Min(vol, float64(m.talkOverPercent())/100) // never up
+		if neverUp && s.levelKnown {
+			vol = math.Min(vol, s.level)
+		}
 	}
+	s.level, s.levelKnown = vol, true // what the stream has from now on
 	a.add(SetStreamVolume{StreamID: s.ID, Volume: vol})
 }
 
 // applyVolumes sets the volume of every app stream; used when talk-over
-// starts or ends.
-func (m *Mixer) applyVolumes(a *actions) {
+// starts, changes its level or ends. entry says talk-over starts, where a
+// stream below the talk-over level is not raised (#291, INPUT-04).
+func (m *Mixer) applyVolumes(a *actions, entry bool) {
 	for _, s := range m.sortedStreams() {
-		m.applyStreamVolume(a, s)
+		m.applyStreamVolume(a, s, entry)
 	}
 }
 

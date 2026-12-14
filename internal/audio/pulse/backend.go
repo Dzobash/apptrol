@@ -235,6 +235,7 @@ type tracker struct {
 	streams map[uint32]mixer.Stream
 	devices map[uint32]mixer.Device // by source index
 	muted   map[uint32]bool         // last seen mute, by stream
+	vol     map[uint32]float64      // last read volume, by stream (PRIO-02, INPUT-04)
 	devMute map[uint32]bool         // last seen mute, by source index
 	outputs map[uint32]mixer.Device // by sink index (OUT-12, ADR 0027)
 	outMute map[uint32]bool         // last observed output mute (OUT-05, ADR 0027)
@@ -291,12 +292,13 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) 
 			return err
 		}
 		t = tracker{streams: map[uint32]mixer.Stream{}, devices: map[uint32]mixer.Device{},
-			muted: map[uint32]bool{}, devMute: map[uint32]bool{}, outputs: map[uint32]mixer.Device{}, outMute: map[uint32]bool{},
+			muted: map[uint32]bool{}, vol: map[uint32]float64{}, devMute: map[uint32]bool{}, outputs: map[uint32]mixer.Device{}, outMute: map[uint32]bool{},
 			defaultSink: info.DefaultSinkName, defaultSource: info.DefaultSourceName}
 		chans, devChans, outChans := map[uint32]int{}, map[string]int{}, map[string]int{}
 		for _, s := range streams {
 			t.streams[s.ID] = s.Stream
 			t.muted[s.ID] = s.Muted
+			t.vol[s.ID] = s.Volume
 			chans[s.ID] = s.Channels
 		}
 		b.mu.Lock()
@@ -433,12 +435,15 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 				b.mu.Unlock()
 				wasMuted := t.muted[s.ID]
 				t.muted[s.ID] = s.Muted
+				wasVolume, volumeSeen := t.vol[s.ID]
+				t.vol[s.ID] = s.Volume
 				t.streams[s.ID] = s.Stream
 				if known && mixer.SameStream(old, s.Stream) {
 					if err := b.defend(k, s); err != nil { // a volume change and the like
 						return nil, err
 					}
-					return streamChanges(old, wasMuted, s, b.outsideStreamMute), nil
+					evs := streamChanges(old, wasMuted, s, b.outsideStreamMute)
+					return append(evs, streamLevel(s, wasVolume, volumeSeen)...), nil
 				}
 				return []mixer.Event{mixer.StreamAdded{Stream: s.Stream}}, nil
 			case !IsGone(err):
@@ -451,6 +456,7 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 		}
 		delete(t.streams, e.Index)
 		delete(t.muted, e.Index)
+		delete(t.vol, e.Index)
 		b.mu.Lock()
 		delete(b.channels, e.Index)
 		delete(b.guards, e.Index)
@@ -652,6 +658,18 @@ func streamChanges(old mixer.Stream, wasMuted bool, s StreamInfo, outsideMute fu
 		evs = append(evs, mixer.StreamCorkChanged{ID: s.ID, Corked: s.Corked})
 	}
 	return evs
+}
+
+// streamLevel reports a stream's volume when it differs from the previous
+// read, and nothing when it does not. wasVolume is that read; seen says whether
+// there was one. Apptrol never reverts a change made outside itself (PRIO-02),
+// but talk-over keeps a stream that is already below its volume where it is, so
+// the mixer needs the level (#291, INPUT-04).
+func streamLevel(s StreamInfo, wasVolume float64, seen bool) []mixer.Event {
+	if seen && wasVolume == s.Volume {
+		return nil
+	}
+	return []mixer.Event{mixer.StreamVolumeChanged{ID: s.ID, Volume: s.Volume}}
 }
 
 // defend sets the volume and mute Apptrol chose for a new stream again if the

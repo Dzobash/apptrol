@@ -96,6 +96,24 @@ func TestMEDIA10_StreamChanges(t *testing.T) {
 	}
 }
 
+// (INPUT-04, PRIO-02)
+//
+// The mixer is told a stream's level when it changed, so talk-over does not
+// raise a stream that was turned down elsewhere; an unchanged read says nothing.
+func TestINPUT04_StreamLevelReportedWhenItChanged(t *testing.T) {
+	tab := StreamInfo{Stream: mixer.Stream{ID: 7, AppName: "Firefox"}, Volume: 0.1}
+	if got := streamLevel(tab, 0.1, true); got != nil {
+		t.Errorf("unchanged level reported: %v", got)
+	}
+	want := []mixer.Event{mixer.StreamVolumeChanged{ID: 7, Volume: 0.1}}
+	if got := streamLevel(tab, 0.8, true); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := streamLevel(tab, 0, false); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("first read: got %v, want %v", got, want)
+	}
+}
+
 func TestMEDIA10_CorkingIsNotANewStream(t *testing.T) {
 	if !mixer.SameStream(mixer.Stream{ID: 7, AppName: "Firefox"}, mixer.Stream{ID: 7, AppName: "Firefox", Corked: true}) {
 		t.Error("a paused stream counts as a different stream; it would be matched and set again")
