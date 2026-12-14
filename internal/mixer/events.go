@@ -28,7 +28,7 @@ type ButtonReleased struct {
 	Column int
 }
 
-// TransportPressed reports a transport button press. Ignored in Phase 1.
+// TransportPressed reports a transport button press.
 type TransportPressed struct{ Button TransportButton }
 
 // ControllerConnected reports that the controller (re)appeared; all LEDs are

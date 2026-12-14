@@ -872,6 +872,68 @@ record = { app = "discord" }
 	})
 }
 
+// The triple answer replaces the Record flash, restarts on a second press,
+// and leaves the silent solo on its own phase (MEDIA-13, LED-11, ADR 0051).
+func TestMEDIA13_TripleAnswerRestartsOverTheNormalFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig+`
+[layouts.default.buttons]
+record = { app = "discord" }
+`)
+		e.audio.snapshot.Streams = nil
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+		tab := mixer.Player{BusName: "org.mpris.MediaPlayer2.firefox", Identity: "Firefox", Status: mixer.StatusPaused}
+		e.send(mixer.PlayerSnapshot{Players: []mixer.Player{tab}})
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
+		synctest.Wait()
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+
+		s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
+		r2 := mixer.LED{Button: mixer.ButtonR, Column: 2}
+		rec := mixer.LED{Transport: mixer.Record}
+		wantLED := func(led mixer.LED, on bool) {
+			t.Helper()
+			if got := e.ctl.led(led); got != on {
+				t.Errorf("%s lit = %v, want %v", led, got, on)
+			}
+		}
+		wantLED(s1, true)
+		wantLED(r2, false)
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		wantLED(rec, true)
+		e.send(mixer.TransportPressed{Button: mixer.MarkerSet})
+		synctest.Wait()
+		wantLED(rec, false)
+		wantLED(r2, true)
+		<-time.After(200 * time.Millisecond)
+		synctest.Wait()
+		wantLED(r2, false)
+		e.send(mixer.TransportPressed{Button: mixer.MarkerSet})
+		synctest.Wait()
+
+		const shape = "110011001100"
+		for i, on := range shape {
+			wantLED(r2, on == '1')
+			wantLED(s1, (i+2)%10 < 5) // solo kept the phase from service startup
+			if i == 2 {
+				e.send(mixer.PlayerStatusChanged{BusName: tab.BusName, Status: mixer.StatusPlaying})
+				synctest.Wait()
+				wantLED(r2, false) // the new steady state is covered until the answer ends
+			}
+			<-time.After(100 * time.Millisecond)
+			synctest.Wait()
+		}
+		wantLED(r2, true)
+		if got := e.launcher.count(); got != 1 {
+			t.Errorf("launcher started %d apps, want only Record's app", got)
+		}
+	})
+}
+
 // A failed LED write is logged at debug level, as ADR 0051 §9 and
 // docs/log-attributes.md promise, but only once per backed-off retry, so a
 // wedged controller cannot flood the log. A closed device is not logged: the
