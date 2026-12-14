@@ -247,17 +247,37 @@ func TestSVC05_FailedLEDWritesBackOff(t *testing.T) {
 			wantWrites(t, &writes, write{"M1", true})
 		}
 
+		// M1 recovers but M2 stalls in the same draw: the backoff stays at the cap.
 		fail = "M2"
 		d.Set("M2", Off)
 		drawAfter(t, d, 3200*time.Millisecond)
 		wantWrites(t, &writes, write{"M1", true}, write{"M2", false})
-		drawAfter(t, d, 100*time.Millisecond)
+		drawAfter(t, d, 3200*time.Millisecond)
 		wantWrites(t, &writes, write{"M2", false})
 		fail = ""
-		drawAfter(t, d, 200*time.Millisecond)
+		drawAfter(t, d, 3200*time.Millisecond)
 		wantWrites(t, &writes, write{"M2", false}, write{"record", false})
 		if d.Wake() != nil {
 			t.Error("steady frame kept waking after writes recovered")
+		}
+
+		// A whole frame reset the backoff. A success followed by a failure in
+		// one draw still doubles it, so a slow controller cannot pin it at 100 ms.
+		fail = "M2"
+		d.Set("M1", Off)
+		d.Set("M2", On)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", false}, write{"M2", true})
+		d.Set("M1", On)
+		drawAfter(t, d, 100*time.Millisecond)
+		wantWrites(t, &writes, write{"M1", true}, write{"M2", true})
+		drawAfter(t, d, 200*time.Millisecond)
+		wantWrites(t, &writes, write{"M2", true})
+		fail = ""
+		drawAfter(t, d, 400*time.Millisecond)
+		wantWrites(t, &writes, write{"M2", true})
+		if d.Wake() != nil {
+			t.Error("steady frame kept waking after the second recovery")
 		}
 	})
 }

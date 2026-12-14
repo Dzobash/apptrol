@@ -19,6 +19,7 @@ import (
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/audio/pulse"
 	"github.com/Dzobash/apptrol/internal/config"
+	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -202,7 +203,7 @@ func Run(ctx context.Context, o Options) error {
 	})
 	s.saver.Loaded(saved)
 	s.ctl = o.NewController(s.port)
-	s.leds = leds.NewDriver(s.ctl.SetLED)
+	s.leds = leds.NewDriver(s.sendLED)
 
 	// The adapters get their own context: on shutdown they must keep running
 	// until solo has been ended and the LEDs are off.
@@ -595,6 +596,19 @@ func (s *service) drawLEDs() {
 	}
 }
 
+// sendLED writes one LED for the driver and logs a failed write at debug level,
+// as ADR 0051 §9 and docs/log-attributes.md promise. The driver stops each draw
+// at the first failure and backs off, so this logs at most once per retry
+// (SVC-05, LED-10, ADR 0051).
+func (s *service) sendLED(led mixer.LED, on bool) error {
+	err := s.ctl.SetLED(led, on)
+	if err != nil && !errors.Is(err, rawmidi.ErrNotConnected) {
+		s.logFor(logattr.Controller).Debug("could not set an LED",
+			logattr.KeyLED, led.String(), logattr.Error(logattr.ErrLEDFailed, err))
+	}
+	return err
+}
+
 func (s *service) after(a mixer.After) {
 	var delay time.Duration
 	switch a.Reason {
@@ -720,7 +734,10 @@ func (s *service) shutdown() {
 // when Apptrol stops (LED-08), and before it lets go of the controller (SVC-09).
 func (s *service) ledsOff() {
 	s.leds.Suspend()
-	if !s.connected {
+	// While released, the other user's session owns the controller (SVC-09).
+	// Otherwise write even if the connect event is still queued: a closed device
+	// just answers ErrNotConnected, and LED-08 wants the all-off frame.
+	if s.released {
 		return
 	}
 	for col := 1; col <= mixer.NumColumns; col++ {

@@ -122,9 +122,12 @@ func (d *Driver[LED]) Draw() {
 			return // the whole frame shares one device and one retry deadline
 		}
 		d.sent[led] = on
-		d.retryDelay = 0
 	}
+	// Only a whole frame resets the backoff: a slow controller that takes the
+	// first write and stalls on the next must not keep retrying every tick
+	// (SVC-05, ADR 0051).
 	d.retryAt = time.Time{}
+	d.retryDelay = 0
 
 	if blinking {
 		next = earlier(next, d.gridStart.Add(time.Duration(gridTick+1)*step))

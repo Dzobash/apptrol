@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/config"
+	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
@@ -68,6 +70,7 @@ type fakeController struct {
 	ons   map[mixer.LED]int // how often each LED was turned on
 	offs  map[mixer.LED]int // how often each LED was turned off
 	calls []string          // "release" (with "lit" if an LED was still on) and "take", in order
+	fail  error             // returned by every SetLED, which then changes nothing
 }
 
 func (f *fakeController) Release() {
@@ -109,6 +112,9 @@ func (f *fakeController) Run(ctx context.Context, out chan<- mixer.Event) error 
 func (f *fakeController) SetLED(l mixer.LED, on bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fail != nil {
+		return f.fail
+	}
 	f.leds[l] = on
 	if f.sets == nil {
 		f.sets = map[mixer.LED]int{}
@@ -679,6 +685,38 @@ record = { app = "discord" }
 			t.Fatal("restarted Record flash did not end after 300 ms")
 		}
 	})
+}
+
+// A failed LED write is logged at debug level, as ADR 0051 §9 and
+// docs/log-attributes.md promise, but only once per backed-off retry, so a
+// wedged controller cannot flood the log. A closed device is not logged: the
+// adapter reports the outage itself (SVC-05, LED-10, ADR 0051).
+func TestSVC05_FailedLEDWriteLoggedOncePerRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		min, max int
+	}{
+		// 10 s of backoff: 100, 200, … 3200 ms, so about eight draws in all.
+		{"write error", errors.New("write timed out"), 2, 10},
+		{"not connected", rawmidi.ErrNotConnected, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t, testConfig)
+				e.ctl.fail = tc.err
+				e.run()
+				defer e.stop()
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				n := strings.Count(e.out.String(), "could not set an LED")
+				if n < tc.min || n > tc.max {
+					t.Errorf("%d debug records for failed LED writes in 10 s, want %d to %d\nlog:\n%s",
+						n, tc.min, tc.max, e.out.String())
+				}
+			})
+		})
+	}
 }
 
 // Losing the controller or stopping during a Record flash stops LED writes
