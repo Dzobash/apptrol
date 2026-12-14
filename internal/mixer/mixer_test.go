@@ -413,6 +413,17 @@ func TestSTATE08_AControlMovedWhileWaitingKeepsItsNewPosition(t *testing.T) {
 	if got := w.m.Snapshot().Positions[Control{Slider, 1}]; got != 100 {
 		t.Errorf("saved position of slider1 = %d, want the newer 100", got)
 	}
+	// The move changes the state, so the service saves it after the usual
+	// delay even while waiting (STATE-02, STATE-08, ADR 0025).
+	changed := false
+	for _, a := range w.last {
+		if _, ok := a.(StateChanged); ok {
+			changed = true
+		}
+	}
+	if !changed {
+		t.Error("a control moved while waiting did not change the state")
+	}
 	w.do(ConfigChanged{Setup: testSetup()})
 	w.wantVolume(spotify.ID, 100.0/127)
 }

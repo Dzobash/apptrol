@@ -553,6 +553,59 @@ func TestSTATE08_InvalidConfigurationKeepsTheSavedState(t *testing.T) {
 	e.waitApplied(mixer.SetStreamMute{StreamID: spotify.ID, Muted: true})
 }
 
+// A control moved while Apptrol waits for a valid configuration is written
+// to disk after the usual save delay, before any reload or shutdown, keeping
+// the other saved values. An invalid configuration alone writes nothing,
+// and an unassigned control stays inert once a valid configuration is active
+// (STATE-02, STATE-08, CTRL-01, ADR 0025, #295).
+func TestSTATE08_AControlMovedWhileWaitingIsSavedToDisk(t *testing.T) {
+	e := newEnv(t, "[apps.x]\nname = 1\n") // invalid: Apptrol waits for a valid one
+	saved := mixer.State{
+		Positions: map[mixer.Control]int{{Kind: mixer.Slider, Column: 1}: 30, {Kind: mixer.Slider, Column: 2}: 40},
+		Muted:     map[mixer.Control]bool{{Kind: mixer.Slider, Column: 2}: true},
+		Solo:      1,
+	}
+	if err := state.Save(e.statePath(), saved); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(e.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.waitLog("saved state kept until a valid configuration is loaded")
+	time.Sleep(100 * time.Millisecond) // far past the save delay
+	if after, err := os.ReadFile(e.statePath()); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("an invalid configuration alone wrote the state: %v", err)
+	}
+
+	e.send(slider(1, 100))
+	var st mixer.State
+	e.eventually("the moved position written to disk", func() bool {
+		s, _, err := state.Load(e.statePath())
+		st = s
+		return err == nil && s.Positions[mixer.Control{Kind: mixer.Slider, Column: 1}] == 100
+	})
+	if st.Positions[mixer.Control{Kind: mixer.Slider, Column: 2}] != 40 ||
+		!st.Muted[mixer.Control{Kind: mixer.Slider, Column: 2}] || st.Solo != 1 {
+		t.Errorf("the move lost the other saved values: %+v", st)
+	}
+
+	// Once a valid configuration is active, a control it leaves
+	// unassigned does nothing (CTRL-01).
+	e.write(testConfig)
+	e.waitLog("configuration reloaded")
+	onDisk, err := os.ReadFile(e.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.send(slider(5, 90)) // testConfig assigns slider1, slider2 and slider8 only
+	time.Sleep(100 * time.Millisecond)
+	if after, err := os.ReadFile(e.statePath()); err != nil || !bytes.Equal(after, onDisk) {
+		t.Errorf("a move of an unassigned control wrote the state: %v", err)
+	}
+}
+
 func TestSTATE05_DamagedState(t *testing.T) {
 	e := newEnv(t, testConfig)
 	if err := os.MkdirAll(filepath.Dir(e.statePath()), 0o700); err != nil {
