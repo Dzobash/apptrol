@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Dzobash/apptrol/internal/mixer"
@@ -202,4 +203,64 @@ func TestSVC13_DESK02_StatusSoloClearsStalePlayerOnBusDisconnect(t *testing.T) {
 	})
 	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 2})
 	e.waitStatus(statusLine("controller connected · solo on slider 2 (Browser not playing)"))
+}
+
+// A configured display name with embedded line breaks or control characters
+// must still produce a single readable Status line without altering the name
+// kept in the mixer or config (SVC-13, ADR 0007).
+func TestSVC13_StatusSoloKeepsMultilineNamesOnOneLine(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rawName  string
+		wantName string
+	}{
+		{name: "line feed", rawName: "Player\nOne", wantName: "Player One"},
+		{name: "carriage return and crlf", rawName: "Player\rTwo\r\n\nThree", wantName: "Player Two Three"},
+		{name: "unicode with line break", rawName: "Café\nМузыка 🎵", wantName: "Café Музыка 🎵"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := mixer.Setup{
+				Targets:     map[string]mixer.Target{"app": {Name: tc.rawName, Match: []string{"example"}}},
+				Assignments: map[mixer.Control]string{{Kind: mixer.Slider, Column: 5}: "app"},
+			}
+			f := &fakeStatus{}
+			s := &service{m: mixer.New(setup, mixer.State{Solo: 5}), connected: true, controls: 1, o: Options{Status: f}}
+
+			s.updateStatus()
+			wantPaused := statusLine("controller connected · solo on slider 5 (" + tc.wantName + " not playing)")
+			if got := f.last(); got != wantPaused {
+				t.Fatalf("paused status = %q, want %q", got, wantPaused)
+			}
+			if strings.ContainsAny(f.last(), "\r\n") {
+				t.Fatalf("paused status contains line break: %q", f.last())
+			}
+
+			// Duplicate suppression: a second update or unrelated stream must not resend.
+			s.m.Handle(mixer.StreamAdded{Stream: mixer.Stream{ID: 9, AppName: "unrelated"}})
+			s.updateStatus()
+			if got := len(f.list()); got != 1 {
+				t.Fatalf("after unchanged update: sent %d lines, want 1", got)
+			}
+
+			// Active playback drops the "not playing" suffix and sends once.
+			s.m.Handle(mixer.StreamAdded{Stream: mixer.Stream{ID: 1, AppName: "example"}})
+			s.updateStatus()
+			wantPlaying := statusLine("controller connected · solo on slider 5 (" + tc.wantName + ")")
+			if got := f.last(); got != wantPlaying {
+				t.Fatalf("playing status = %q, want %q", got, wantPlaying)
+			}
+			if got := len(f.list()); got != 2 {
+				t.Fatalf("after playback start: sent %d lines, want 2", got)
+			}
+
+			s.updateStatus()
+			if got := len(f.list()); got != 2 {
+				t.Fatalf("after duplicate playing update: sent %d lines, want 2", got)
+			}
+
+			if _, gotRaw, _ := s.m.SoloStatus(); gotRaw != tc.rawName {
+				t.Fatalf("mixer SoloStatus name = %q, want unchanged %q", gotRaw, tc.rawName)
+			}
+		})
+	}
 }
