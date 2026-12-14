@@ -285,7 +285,13 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   (row 2); a reply after its call timed out with nothing newer sent — stored (row 5);
   a named call that timed out, then a lock, then its reply — closed (row 4); a
   named update re-using a stored redacted id, then a lock before its reply — the id
-  is withdrawn on entry (OD-1 entry item 2), so the reply is not kept by row 2; an
+  is withdrawn on entry (OD-1 entry item 2), so the reply is not kept by row 2; a
+  named launcher result, then a name-free update to the same id that fails, then a
+  lock — the id is still flagged and withdrawn (item 2); a still-relevant named
+  `Notify(0)` shown by the daemon but unanswered at lock — one redacted copy is sent
+  (item 5) and the named one closed when its reply comes (row 4); LED-12 call A
+  timed out, retry B stored, B dismissed, then A's reply — row 4 closes A and the
+  warning is sent again (the LED-12 check); an
   LED-12 retry stored, then the earlier call's reply after its own
   `NotificationClosed` — no re-send (row 3, a copy is stored); two timeouts, then an
   owner replacement in the same outage — the warning is sent to the new owner; a
@@ -309,11 +315,15 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   one of its calls is handled by the reply table above:
   - it becomes **due** after the first `AudioLost` and 2 s without an `AudioSnapshot`,
     and is sent then with `replaces_id = 0`;
-  - while due, it must be on screen. It is re-sent with `replaces_id = 0` when the
-    daemon reports it closed and no other copy is stored or outstanding (also
-    before its reply, row 3), or when an owner *replacement* takes it away. Its own initial activation is not a reason to
-    re-send. If a daemon appears while it has no stored id and no outstanding call
-    (none was reachable when it became due), it is sent then;
+  - while due, it must be on screen. One check enforces this: **after every event
+    that touches the warning** — a reply (any row), a `NotificationClosed` for it, a
+    call error, an owner change or a daemon appearing — if it is still due and has
+    no stored id and no outstanding call, it is sent with `replaces_id = 0`. This
+    covers a close reported before its reply (row 3), a dismissed copy, a copy
+    closed by row 4 because a newer call was sent, an owner replacement, and a
+    daemon that appears when none was reachable. Its own initial activation is not
+    a reason to send: its call is still outstanding. After a call **error** the
+    check waits 30 s before sending (next item);
   - when its `Notify` returns an **error**, the daemon showed nothing: it is re-sent
     every 30 s while due. When its `Notify` **times out**, Apptrol cannot know
     whether the daemon showed it: it is re-sent **once** (the timed-out call is
@@ -401,13 +411,13 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
 
 1. queued feedback is not dropped — it is sent redacted (the percentage and any
    supported bar kept, names stripped);
-2. every stored id that may show a name is withdrawn at once: a target's stored id
-   is **withdrawn** — `CloseNotification` to its owner, then forgotten — when the
-   last update sent for that target carried a name, whether that update was
-   answered or is still outstanding. This includes an id that a named update
-   re-used through `replaces_id` (e.g. a redacted notification updated with a name
-   after unlock and not yet answered). If its event is still relevant, a redacted
-   copy is sent with `replaces_id = 0`;
+2. every stored id that **may show a name** is withdrawn — `CloseNotification` to
+   its owner, then forgotten. A stored id may show a name from the moment any
+   update sent with it (the `Notify` that created it, or a later one through
+   `replaces_id`) carried a name, and keeps that flag until a name-free update for
+   it is **answered** successfully — a name-free update that failed or is still
+   outstanding does not clear it. This includes an id that a named update re-used
+   and that is not yet answered;
 3. every outstanding named call — in flight, or past its timeout with its reply
    still possible — is not cancelled (D-Bus has no cancel); entry marks it. Because
    item 2 has already forgotten every id a named update may have used, row 2 of the
@@ -436,6 +446,11 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
    Residual exposure, documented: on Plasma ≤ 6.6 a named native OSD shown just
    before locking stays up for its timeout (a few seconds) — users who want none
    keep the default notification route (`native = false`).
+
+5. then, for every target touched by item 2 or item 3 — a withdrawn id or a
+   marked call — whose feedback is still relevant, **one** redacted copy is sent
+   with `replaces_id = 0`, whether or not the daemon had shown the named version;
+   its reply is stored by row 5 as usual.
 
 **On the way back to `unlocked`: nothing is re-sent retroactively** — a withdrawn
 notification stays withdrawn until a new event arrives. The LED-12 warning is not an
