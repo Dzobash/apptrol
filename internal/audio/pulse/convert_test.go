@@ -114,6 +114,30 @@ func TestINPUT04_StreamLevelReportedWhenItChanged(t *testing.T) {
 	}
 }
 
+// (PRIO-03, PRIO-02, #291)
+//
+// A volume the new-stream guard set again is not reported as the stream's
+// level: it is the level the server restored and Apptrol rejected, and the
+// mixer would clamp talk-over to it.
+func TestPRIO03_DefendedVolumeRestoreIsNotReportedAsTheLevel(t *testing.T) {
+	playing := mixer.Stream{ID: 7, AppName: "Firefox"}
+	outside := func(uint32, bool) bool { return true }
+	restored := StreamInfo{Stream: playing, Volume: 0.3}
+	if got := streamUpdate(playing, false, 1, true, true, restored, outside); len(got) != 0 {
+		t.Errorf("rejected level reported: %v", got)
+	}
+	want := []mixer.Event{mixer.StreamVolumeChanged{ID: 7, Volume: 0.3}}
+	if got := streamUpdate(playing, false, 1, true, false, restored, outside); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// The other changes of the same notification still count.
+	paused := StreamInfo{Stream: mixer.Stream{ID: 7, AppName: "Firefox", Corked: true}, Volume: 0.3, Muted: true}
+	mixed := []mixer.Event{mixer.StreamMuteChanged{ID: 7, Muted: true}, mixer.StreamCorkChanged{ID: 7, Corked: true}}
+	if got := streamUpdate(playing, false, 1, true, true, paused, outside); fmt.Sprint(got) != fmt.Sprint(mixed) {
+		t.Errorf("got %v, want %v", got, mixed)
+	}
+}
+
 func TestMEDIA10_CorkingIsNotANewStream(t *testing.T) {
 	if !mixer.SameStream(mixer.Stream{ID: 7, AppName: "Firefox"}, mixer.Stream{ID: 7, AppName: "Firefox", Corked: true}) {
 		t.Error("a paused stream counts as a different stream; it would be matched and set again")
@@ -904,6 +928,32 @@ func TestPRIO03_GuardReappliesChangesToNewStreams(t *testing.T) {
 	}
 }
 
+// (PRIO-03, #291)
+//
+// defend says whether it set the volume again, so handle can leave out the
+// level it rejected and report a level it did not touch.
+func TestPRIO03_DefendReportsAVolumeRewrite(t *testing.T) {
+	b := New(quietLog(), "")
+	b.cur = &conn{} // never used: writes go through streamWrite
+	writes := 0
+	b.streamWrite = func(uint32, int, float64) error { writes++; return nil }
+	b.guards = map[uint32]*guard{7: newGuardNow()}
+	b.guards[7].volume = ptr(1.0) // the slider was at 100 % when the stream appeared
+
+	// The server restored 30 %; the guard sets 100 % again.
+	restored := StreamInfo{Stream: mixer.Stream{ID: 7}, Volume: 0.3, Channels: 2}
+	defended, err := b.defend(b.cur, restored)
+	if err != nil || !defended || writes != 1 {
+		t.Errorf("defended = %v with %d writes, err = %v; want true and one write", defended, writes, err)
+	}
+	// The write's own notification reads back what Apptrol set: no rewrite, so
+	// its level is reported.
+	settled := StreamInfo{Stream: mixer.Stream{ID: 7}, Volume: 1, Channels: 2}
+	if defended, err := b.defend(b.cur, settled); err != nil || defended || writes != 1 {
+		t.Errorf("defended = %v with %d writes, err = %v; want false and no further write", defended, writes, err)
+	}
+}
+
 // A slider moved while the new-stream guard is writing the volume it had set
 // before wins: its write waits for the guard's, instead of being overwritten
 // by it, and the guard defends the new value from then on (CTRL-04, PRIO-03,
@@ -918,7 +968,10 @@ func TestCTRL04_LatestSliderPositionWinsOverAGuardWrite(t *testing.T) {
 
 	// The server restored 50 %; the guard sets 100 % again.
 	s := StreamInfo{Stream: mixer.Stream{ID: 7}, Volume: 0.5, Channels: 2}
-	r.run(t, b, func() error { return b.defend(b.cur, s) }, mixer.SetStreamVolume{StreamID: 7, Volume: 0.1})
+	r.run(t, b, func() error {
+		_, err := b.defend(b.cur, s)
+		return err
+	}, mixer.SetStreamVolume{StreamID: 7, Volume: 0.1})
 	if g := b.guards[7]; g.volume == nil || *g.volume != 0.1 {
 		t.Errorf("guard defends %v, want 0.1", g.volume)
 	}

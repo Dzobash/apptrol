@@ -439,11 +439,12 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 				t.vol[s.ID] = s.Volume
 				t.streams[s.ID] = s.Stream
 				if known && mixer.SameStream(old, s.Stream) {
-					if err := b.defend(k, s); err != nil { // a volume change and the like
+					defendedVol, err := b.defend(k, s) // a volume change and the like
+					if err != nil {
 						return nil, err
 					}
-					evs := streamChanges(old, wasMuted, s, b.outsideStreamMute)
-					return append(evs, streamLevel(s, wasVolume, volumeSeen)...), nil
+					return streamUpdate(old, wasMuted, wasVolume, volumeSeen, defendedVol,
+						s, b.outsideStreamMute), nil
 				}
 				return []mixer.Event{mixer.StreamAdded{Stream: s.Stream}}, nil
 			case !IsGone(err):
@@ -660,6 +661,20 @@ func streamChanges(old mixer.Stream, wasMuted bool, s StreamInfo, outsideMute fu
 	return evs
 }
 
+// streamUpdate returns the events for a known stream that changed. A volume
+// that defend set again is not reported: it is the level the server restored
+// and Apptrol rejected, and reporting it would let talk-over clamp a stream to
+// a level it does not have; the rewrite's own notification settles the level
+// instead, as a mute the guard holds back is settled (PRIO-03, PRIO-02, #291).
+func streamUpdate(old mixer.Stream, wasMuted bool, wasVolume float64, volumeSeen, defendedVol bool,
+	s StreamInfo, outsideMute func(id uint32, muted bool) bool) []mixer.Event {
+	evs := streamChanges(old, wasMuted, s, outsideMute)
+	if defendedVol {
+		return evs
+	}
+	return append(evs, streamLevel(s, wasVolume, volumeSeen)...)
+}
+
 // streamLevel reports a stream's volume when it differs from the previous
 // read, and nothing when it does not. wasVolume is that read; seen says whether
 // there was one. Apptrol never reverts a change made outside itself (PRIO-02),
@@ -673,8 +688,10 @@ func streamLevel(s StreamInfo, wasVolume float64, seen bool) []mixer.Event {
 }
 
 // defend sets the volume and mute Apptrol chose for a new stream again if the
-// server changed them within newGuard.
-func (b *Backend) defend(k *conn, s StreamInfo) error {
+// server changed them within newGuard. defendedVol reports that it set the
+// volume again: the read that made it do so is the level the server restored,
+// not the one Apptrol wants, so the caller does not report it (PRIO-03, #291).
+func (b *Backend) defend(k *conn, s StreamInfo) (defendedVol bool, err error) {
 	var vol *float64
 	var muted *bool
 	b.mu.Lock()
@@ -690,8 +707,9 @@ func (b *Backend) defend(k *conn, s StreamInfo) error {
 		b.log.Debug("audio server changed the volume of a new stream; setting it again",
 			logattr.KeyStreamID, s.ID, logattr.KeyStreamName, s.AppName,
 			logattr.KeyVolume, percent(s.Volume), logattr.KeyWanted, percent(*vol))
+		defendedVol = true
 		if err := b.setStreamVolume(k, s.ID, s.Channels, *vol); err != nil && !IsGone(err) {
-			return err
+			return defendedVol, err
 		}
 	}
 	if muted != nil {
@@ -699,10 +717,10 @@ func (b *Backend) defend(k *conn, s StreamInfo) error {
 			logattr.KeyStreamID, s.ID, logattr.KeyStreamName, s.AppName,
 			logattr.KeyMuted, s.Muted, logattr.KeyWantMut, *muted)
 		if err := k.setStreamMute(s.ID, *muted); err != nil && !IsGone(err) {
-			return err
+			return defendedVol, err
 		}
 	}
-	return nil
+	return defendedVol, nil
 }
 
 // defendDevice waits for input ownership before restoring volume and mute;

@@ -1,7 +1,9 @@
 package mixer
 
 import (
+	"fmt"
 	"log/slog"
+	"math"
 	"testing"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -183,6 +185,8 @@ func TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere(t *testing.T) {
 	w.wantVolume(firefox.ID, 0.25) // held down to the talk-over level
 	w.wantVolume(ffTab2.ID, 0.10)  // already below it: stays
 	w.wantMuted(true, discord.ID)  // unknown position: muted instead
+	// The tab is not written again: rewriting its level would round it up.
+	w.noActionFor(ffTab2.ID)
 	w.release(ButtonS, 8)
 	w.wantVolume(firefox.ID, 102.0/127) // back to the control's position
 	w.wantVolume(ffTab2.ID, 102.0/127)
@@ -273,6 +277,121 @@ func TestINPUT04_LowestTalkOverVolumeApplies(t *testing.T) {
 	w.wantVolume(spotify.ID, 0.10)
 	w.release(ButtonS, 7)
 	w.wantVolume(spotify.ID, 0.25)
+}
+
+// twoTalkOverInputs: the microphone on slider 8 (25 %) and a webcam on slider 7
+// with the given talk-over volume, both in talk-over mode. Spotify is at 100 %,
+// the browser at 80 %.
+func twoTalkOverInputs(t *testing.T, cam int) *world {
+	t.Helper()
+	setup := testSetup()
+	setup.Targets["cam"] = Target{ID: "cam", Name: "Webcam", Kind: Input, Match: []string{"webcam"}, TalkOverVolume: cam}
+	setup.Assignments[Control{Slider, 7}] = "cam"
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}, {Button: ButtonS, Column: 7}: {Mode: ModeTalkOver}}
+	w := newWorld(t, setup, State{})
+	w.do(AudioSnapshot{Streams: []Stream{spotify, firefox, ffTab2}, Devices: []Device{goxlr, webcam}})
+	w.move(Slider, 1, 127).move(Slider, 2, 102)
+	return w
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// A lower talk-over level is no reason to raise a stream that a desktop turned
+// down below it: the tab stays at 5 % when the second input takes over with
+// 10 % or 15 % (#291).
+func TestINPUT04_LowerTalkOverLevelNeverRaisesAStream(t *testing.T) {
+	for _, cam := range []int{10, 15} {
+		t.Run(fmt.Sprintf("second input at %d %%", cam), func(t *testing.T) {
+			w := twoTalkOverInputs(t, cam)
+			w.elsewhere(ffTab2.ID, 0.05) // turned down before talk-over
+			w.press(ButtonS, 8)
+			w.wantVolume(ffTab2.ID, 0.05)
+			w.press(ButtonS, 7) // the lower level takes over
+			w.wantVolume(ffTab2.ID, 0.05)
+			w.release(ButtonS, 7)
+			w.wantVolume(ffTab2.ID, 0.05)
+		})
+	}
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// Releasing the second input raises the talk-over level back to 25 %: a stream
+// ducked further by it comes back to the level it had before talk-over, and one
+// that was already below both levels stays where it is (#291).
+func TestINPUT04_HigherTalkOverLevelNeverRaisesAStream(t *testing.T) {
+	for _, cam := range []int{5, 15} {
+		t.Run(fmt.Sprintf("second input at %d %%", cam), func(t *testing.T) {
+			w := twoTalkOverInputs(t, cam)
+			w.elsewhere(ffTab2.ID, 0.10) // turned down before talk-over
+			w.press(ButtonS, 8)          // 25 %: above the tab, which stays
+			w.wantVolume(ffTab2.ID, 0.10)
+			w.press(ButtonS, 7) // ducks it further, or is still above it
+			w.wantVolume(ffTab2.ID, math.Min(0.10, float64(cam)/100))
+			w.release(ButtonS, 7) // back to 25 %: still above the tab
+			w.wantVolume(ffTab2.ID, 0.10)
+		})
+	}
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// A level the desktop lowers while talk-over runs is kept, also after a control
+// move cleared what the mixer knew: changing the talk-over level does not raise
+// it again (#291).
+func TestINPUT04_LevelLoweredDuringTalkOverIsKept(t *testing.T) {
+	w := twoTalkOverInputs(t, 15)
+	w.press(ButtonS, 8)
+	// The tab follows its control, still ducked; then it is turned down.
+	w.move(Slider, 2, 102)
+	w.elsewhere(ffTab2.ID, 0.05)
+	w.press(ButtonS, 7) // 15 %: above the tab, which stays
+	w.wantVolume(ffTab2.ID, 0.05)
+	w.release(ButtonS, 7) // back to 25 %: still above the tab
+	w.wantVolume(ffTab2.ID, 0.05)
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// A reload that lowers talk_over_volume is no reason to raise a stream turned
+// down below it, while the apps talk-over holds down follow the new level
+// (#291).
+func TestINPUT04_ReloadLoweringTheLevelNeverRaisesAStream(t *testing.T) {
+	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+	w.do(StreamAdded{ffTab2})
+	w.move(Slider, 2, 102)
+	w.elsewhere(ffTab2.ID, 0.05)
+	w.press(ButtonS, 8)
+	w.wantVolume(spotify.ID, 0.25)
+	w.wantVolume(ffTab2.ID, 0.05)
+	setup := testSetup()
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+	mic := setup.Targets["mic"]
+	mic.TalkOverVolume = 10
+	setup.Targets["mic"] = mic
+	w.do(ConfigChanged{setup})
+	// The apps talk-over holds down follow the new level; the tab stays where
+	// the desktop left it.
+	w.wantVolume(spotify.ID, 0.10)
+	w.wantVolume(ffTab2.ID, 0.05)
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// A stream that goes, and a new one that reuses its id, leave the level the
+// mixer kept for the old one behind: talk-over must not duck a stream to a
+// level it never had (#291).
+func TestINPUT04_RemovedAndReusedStreamsForgetTheirLevel(t *testing.T) {
+	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+	w.press(ButtonS, 8)
+	w.elsewhere(spotify.ID, 0.05) // turned down while talk-over runs
+	w.do(StreamRemoved{ID: spotify.ID})
+	w.do(StreamAdded{spotify}) // the same app again: a new stream
+	w.wantVolume(spotify.ID, 0.25)
+	w.elsewhere(spotify.ID, 0.05)
+	// The id belongs to another app now: the browser's position applies.
+	w.do(StreamAdded{Stream{ID: spotify.ID, AppName: "Vivaldi"}})
+	w.wantVolume(spotify.ID, 10.0/127)
 }
 
 func TestINPUT05_MMuteAndCoughAreSeparate(t *testing.T) {

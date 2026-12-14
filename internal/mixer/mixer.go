@@ -74,6 +74,13 @@ type streamInfo struct {
 	// that is already below its volume where it is (INPUT-04, #291).
 	level      float64
 	levelKnown bool
+	// talkOverCap is the level the stream had when talk-over started, and
+	// talkOverCapKnown says whether there was one. Talk-over never raises a
+	// stream above it, also not when its level changes while talk-over runs: a
+	// stream turned down before talk-over stays down when the talk-over level
+	// changes or a reload lowers it (#291, INPUT-04, PRIO-02, ADR 0020).
+	talkOverCap      float64
+	talkOverCapKnown bool
 }
 
 // New creates a mixer for setup, restoring saved state (STATE-03, STATE-04).
@@ -402,6 +409,9 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 	case App:
 		for _, s := range m.sortedStreams() {
 			if s.target == id {
+				// The control decides on its own from now on, also over a level
+				// the app had when talk-over started (INPUT-06, #291).
+				s.talkOverCap, s.talkOverCapKnown = 0, false
 				m.applyStreamVolume(a, s, false) // CTRL-02, CTRL-04; during talk-over INPUT-06
 			}
 		}
@@ -608,6 +618,16 @@ func (m *Mixer) streamVolumeChanged(e StreamVolumeChanged) {
 	s, known := m.streams[e.ID]
 	if !known {
 		return // not ours (CTRL-06)
+	}
+	// A level below the one Apptrol last set was turned down outside, also
+	// during talk-over: it becomes the ceiling talk-over keeps, so a later
+	// change of the talk-over level cannot raise it again (PRIO-02, INPUT-04,
+	// #291). levelSlack keeps rounding apart: the server stores volumes in
+	// finer steps than the control sets them, so a read of Apptrol's own write
+	// can come back a hair lower.
+	const levelSlack = 1e-4
+	if m.talkingOver() && s.levelKnown && e.Volume < s.level-levelSlack {
+		s.talkOverCap, s.talkOverCapKnown = e.Volume, true
 	}
 	s.level, s.levelKnown = e.Volume, true
 }
@@ -937,6 +957,9 @@ func (m *Mixer) applyChange(a *actions, before talkOverState, c Control) {
 		}
 	}
 	m.applyMutes(a)
+	if !after.on {
+		m.forgetTalkOverCaps() // the next talk-over captures the levels of that moment (INPUT-04, #291)
+	}
 	if !after.same(before) {
 		m.applyVolumes(a, after.on && !before.on)
 	}
@@ -1049,7 +1072,10 @@ func (m *Mixer) streamAdded(a *actions, s Stream) {
 		m.streams[s.ID] = info
 	}
 	if known && !SameStream(info.Stream, s) {
-		info.level, info.levelKnown = 0, false // another stream has the id now
+		// Another stream has the id now: nothing known about the old one
+		// applies to it (INPUT-04, #291).
+		info.level, info.levelKnown = 0, false
+		info.talkOverCap, info.talkOverCapKnown = 0, false
 	}
 	oldTarget := info.target
 	info.Stream = s
@@ -1066,19 +1092,24 @@ func (m *Mixer) streamAdded(a *actions, s Stream) {
 
 // applyStream gives a stream its control's position (PRIO-03, or leaves the
 // volume alone when unknown, PRIO-04) and its mute (PRIO-05).
-// During talk-over, a new stream gets the lower of the talk-over level and its
-// control's position (INPUT-06), and never more than the level it has.
+// During talk-over it never raises a stream: a brand-new stream gets the lower
+// of the talk-over level and its control's position (INPUT-06, PRIO-03), and a
+// stream whose level is already known keeps it, so a config rematch does not
+// raise it above the level it had when talk-over started (#291, INPUT-04,
+// PRIO-02, ADR 0020).
 func (m *Mixer) applyStream(a *actions, s *streamInfo) {
 	m.applyStreamVolume(a, s, true)
 	m.applyStreamMute(a, s)
 }
 
 // applyStreamVolume sets a stream's volume from its control's position, held
-// down to the talk-over level while talk-over is on (INPUT-04). A stream whose
+// down to the talk-over level while talk-over is on (INPUT-04), and never above
+// the level the stream had when talk-over started (talkOverCap). A stream whose
 // control has not been moved is left alone (PRIO-04).
-// With neverUp, talk-over also keeps a stream that is already below its level
-// where it is: someone who asked for quieter audio before talk-over started
-// must not hear it louder (#291, INPUT-04, INPUT-06, PRIO-02, ADR 0020).
+// With neverUp, talk-over also keeps a stream that is already at or below what
+// it allows where it is, writing nothing: someone who asked for quieter audio
+// before talk-over started must not hear it louder (#291, INPUT-04, INPUT-06,
+// PRIO-02, ADR 0020).
 func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, neverUp bool) {
 	if s.target == "" {
 		return
@@ -1089,20 +1120,44 @@ func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, neverUp bool) {
 	}
 	vol := m.volume(s.target, v)
 	if m.talkingOver() {
-		vol = math.Min(vol, float64(m.talkOverPercent())/100) // never up
-		if neverUp && s.levelKnown {
-			vol = math.Min(vol, s.level)
+		vol = math.Min(vol, float64(m.talkOverPercent())/100) // never above the talk-over level
+		if s.talkOverCapKnown {
+			vol = math.Min(vol, s.talkOverCap) // nor above the level it started talk-over with
+		}
+		if neverUp && s.levelKnown && s.level <= vol {
+			// Already at or below what talk-over allows: leave it, as writing
+			// its level again rounds the quieter channels of a balanced stream
+			// up (#291, INPUT-04).
+			return
 		}
 	}
 	s.level, s.levelKnown = vol, true // what the stream has from now on
 	a.add(SetStreamVolume{StreamID: s.ID, Volume: vol})
 }
 
+// captureTalkOverCap records the level a stream has as talk-over starts: the
+// ceiling talk-over keeps it under for as long as it lasts (#291, INPUT-04).
+func (m *Mixer) captureTalkOverCap(s *streamInfo) {
+	s.talkOverCap, s.talkOverCapKnown = s.level, s.levelKnown
+}
+
+// forgetTalkOverCaps drops every ceiling captured when talk-over started, so
+// the next talk-over captures the levels the streams have by then (INPUT-04).
+func (m *Mixer) forgetTalkOverCaps() {
+	for _, s := range m.streams {
+		s.talkOverCap, s.talkOverCapKnown = 0, false
+	}
+}
+
 // applyVolumes sets the volume of every app stream; used when talk-over
-// starts, changes its level or ends. entry says talk-over starts, where a
-// stream below the talk-over level is not raised (#291, INPUT-04).
+// starts, changes its level or ends. entry says talk-over starts: it captures
+// each stream's level as the ceiling talk-over keeps it under, and a stream
+// below the talk-over level is not raised (#291, INPUT-04).
 func (m *Mixer) applyVolumes(a *actions, entry bool) {
 	for _, s := range m.sortedStreams() {
+		if entry {
+			m.captureTalkOverCap(s)
+		}
 		m.applyStreamVolume(a, s, entry)
 	}
 }
