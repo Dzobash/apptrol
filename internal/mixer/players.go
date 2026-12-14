@@ -289,14 +289,17 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 				st.lastPlaying = m.nextPlaySeq()
 			}
 		case mode == placeAdded && known && before.Connection == p.Connection && m.onlyName(st, p.BusName):
-			// A read of a name that is already known: the startup scan can
-			// publish Playing, and the name's queued first acquisition then reads
-			// Paused. A program with this one name takes the new status at once,
-			// without a pause delay, as before names were grouped, even when the
-			// read caught a real short pause (MEDIA-09, ADR 0033, #278). A program
-			// with more names goes through statusChanged below: its other names
-			// still wait for the queued signal of that pause, which finds the
-			// status already Paused and could not start the hold any more.
+			// A new read of a name already known on the same connection. The
+			// desktop adapter no longer sends one for the startup scan's queued
+			// replay of the name's acquisition: its owner guard skips that replay
+			// (MEDIA-01, ADR 0018, #277). The mixer still defines the case and
+			// does not rely on the adapter: a program with this one name takes
+			// the new status at once, without a pause delay, as before names were
+			// grouped, even when the read caught a real short pause (MEDIA-09,
+			// ADR 0033, #278). A program with more names goes through
+			// statusChanged below: its other names would still wait for the
+			// queued signal of that pause, which would find the status already
+			// Paused and could not start the hold any more.
 			m.refreshStatus(st, p.Status)
 		default:
 			m.statusChanged(a, info, p.Status)

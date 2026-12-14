@@ -246,3 +246,56 @@ func TestSOLO08_ExpiryWhilePlayingDoesNotBlink(t *testing.T) {
 		t.Fatal("S blinks with no solo")
 	}
 }
+
+// The S blink and the Status line follow the program, not one name's record:
+// the names on one D-Bus connection are one player, and soloPlayback reads
+// their shared status (SOLO-08, MEDIA-09, ADR 0051, ADR 0033, #278). The
+// mixer keeps each name's Status in step today; the test puts one out of step
+// on purpose, so a read of the per-name field fails it.
+func TestSOLO08_MEDIA09_SoloFollowsTheProgramNotOneName(t *testing.T) {
+	a := withConn(player("spotify", "Spotify", "spotify"), ":1.7")
+	b := withConn(player("spotify.second", "Spotify", "spotify"), ":1.7")
+	led := LED{Button: ButtonS, Column: 1}
+	start := func(t *testing.T) *Mixer {
+		t.Helper()
+		m := New(testSetup(), State{})
+		m.Handle(ControllerConnected{})
+		m.Handle(AudioSnapshot{})
+		m.Handle(PlayerSnapshot{Players: []Player{a, b}})
+		if acts := m.Handle(ButtonPressed{ButtonS, 1}); soloAfter(acts).Seq != 0 {
+			t.Fatalf("a playing program started the silent-solo wait: %v", acts)
+		}
+		return m
+	}
+
+	t.Run("a paused program blinks although one name's record says Playing", func(t *testing.T) {
+		m := start(t)
+		wait := soloAfter(m.Handle(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused}))
+		if wait.Seq == 0 {
+			t.Fatal("the program's pause did not start the silent-solo wait")
+		}
+		m.players[b.BusName].Status = StatusPlaying // out of step with the program
+		m.Handle(Elapsed(wait))
+		if m.ledPatterns[led] != leds.Blink {
+			t.Errorf("S = %v, want it blinking for the paused program", m.ledPatterns[led])
+		}
+		if _, _, playing := m.SoloStatus(); playing {
+			t.Error("Status says the paused program plays")
+		}
+	})
+
+	t.Run("a playing program stays steady although every name's record says Paused", func(t *testing.T) {
+		m := start(t)
+		for _, p := range m.players {
+			p.Status = StatusPaused // out of step with the program
+		}
+		var acts actions
+		m.soloElapsed(&acts) // as if a stale wait had survived
+		if m.soloFeedback.blink {
+			t.Error("S blinks for a program that plays")
+		}
+		if _, _, playing := m.SoloStatus(); !playing {
+			t.Error("Status says the playing program does not play")
+		}
+	})
+}
