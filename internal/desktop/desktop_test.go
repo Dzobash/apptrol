@@ -14,6 +14,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
@@ -179,11 +180,11 @@ func TestDESK02_BusDisconnectClearsStalePlaybackIndicators(t *testing.T) {
 		},
 	}
 	m := mixer.New(setup, mixer.State{Solo: 1})
-	leds := map[mixer.LED]bool{}
+	levels := map[mixer.LED]bool{}
 	apply := func(ev mixer.Event) {
 		for _, a := range m.Handle(ev) {
 			if l, ok := a.(mixer.SetLED); ok {
-				leds[l.LED] = l.On
+				levels[l.LED] = l.Pattern == leds.On
 			}
 		}
 	}
@@ -199,8 +200,8 @@ func TestDESK02_BusDisconnectClearsStalePlaybackIndicators(t *testing.T) {
 	r1 := mixer.LED{Button: mixer.ButtonR, Column: 1}
 	r2 := mixer.LED{Button: mixer.ButtonR, Column: 2}
 	play := mixer.LED{Transport: mixer.Play}
-	if !leds[r1] || !leds[r2] || !leds[play] {
-		t.Fatalf("before disconnect: R1=%v R2=%v Play=%v, want all true", leds[r1], leds[r2], leds[play])
+	if !levels[r1] || !levels[r2] || !levels[play] {
+		t.Fatalf("before disconnect: R1=%v R2=%v Play=%v, want all true", levels[r1], levels[r2], levels[play])
 	}
 	if _, _, playing := m.SoloStatus(); !playing {
 		t.Fatal("before disconnect: SoloStatus playing = false, want true")
@@ -226,8 +227,8 @@ drain:
 	}
 
 	// During the outage, stale indicators must be cleared.
-	if leds[r1] || leds[r2] || leds[play] {
-		t.Errorf("during outage: R1=%v R2=%v Play=%v, want all false", leds[r1], leds[r2], leds[play])
+	if levels[r1] || levels[r2] || levels[play] {
+		t.Errorf("during outage: R1=%v R2=%v Play=%v, want all false", levels[r1], levels[r2], levels[play])
 	}
 	if _, _, playing := m.SoloStatus(); playing {
 		t.Error("during outage: SoloStatus playing = true, want false")
@@ -241,11 +242,11 @@ drain:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for reconnect snapshot")
 	}
-	if leds[r1] {
+	if levels[r1] {
 		t.Error("after reconnect: R1 = true, want false (spotify disappeared while disconnected)")
 	}
-	if !leds[r2] || !leds[play] {
-		t.Errorf("after reconnect: R2=%v Play=%v, want both true", leds[r2], leds[play])
+	if !levels[r2] || !levels[play] {
+		t.Errorf("after reconnect: R2=%v Play=%v, want both true", levels[r2], levels[play])
 	}
 	if _, _, playing := m.SoloStatus(); playing {
 		t.Error("after reconnect: SoloStatus playing = true for spotify, want false")

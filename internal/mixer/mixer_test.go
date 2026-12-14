@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
 
@@ -284,16 +285,9 @@ func TestLED04_InputColumnMLEDGoesDarkWhenMuted(t *testing.T) {
 func TestLED07_AllLEDsResentOnReconnect(t *testing.T) {
 	w := started(t)
 	w.press(ButtonM, 1)
+	clear(w.leds) // the controller forgot its LEDs
 	w.do(ControllerConnected{})
-	leds := 0
-	for _, a := range w.last {
-		if _, ok := a.(SetLED); ok {
-			leds++
-		}
-	}
-	if want := NumColumns*3 + len(AllTransport); leds != want {
-		t.Errorf("reconnect sent %d LEDs, want all %d", leds, want)
-	}
+	w.wantFullLEDResend()
 	w.wantLEDs(1, false, true, false)
 }
 
@@ -683,7 +677,9 @@ func TestCFG06_InputMovedToAnotherControl(t *testing.T) {
 	s := testSetup()
 	delete(s.Assignments, Control{Slider, 8})
 	s.Assignments[Control{Slider, 7}] = "mic"
+	clear(w.leds)
 	w.do(ConfigChanged{s})
+	w.wantFullLEDResend()
 	if !near(w.devVol[goxlr.Name], 30.0/127) {
 		t.Errorf("mic volume = %v, want slider7's position", w.devVol[goxlr.Name])
 	}
@@ -700,7 +696,7 @@ func TestSVC07_ShutdownEndsSolo(t *testing.T) {
 		case SetStreamMute:
 			w.streamMute[a.StreamID] = a.Muted
 		case SetLED:
-			w.leds[a.LED] = a.On
+			w.leds[a.LED] = a.Pattern == leds.On
 		}
 	}
 	w.wantMuted(false, firefox.ID, steam.ID) // were silenced by solo only
@@ -805,16 +801,9 @@ func TestCFG06_MaxVolumeChangeIsApplied(t *testing.T) {
 func TestLED07_ResyncSendsEveryLEDAgain(t *testing.T) {
 	w := started(t)
 	w.press(ButtonM, 1)
+	clear(w.leds)
 	w.do(ControllerConnected{Resync: true})
-	var n int
-	for _, a := range w.last {
-		if _, ok := a.(SetLED); ok {
-			n++
-		}
-	}
-	if want := 3*NumColumns + len(AllTransport); n != want {
-		t.Errorf("resync sent %d LEDs, want all %d", n, want)
-	}
+	w.wantFullLEDResend()
 	w.wantLEDs(1, false, true, false)
 	w.wantLEDs(8, true, true, true)
 }
@@ -830,15 +819,7 @@ func TestLED09_ResumeSendsEveryLEDAgain(t *testing.T) {
 		t.Fatal("S8 or R8 sent without a resume; the test no longer shows the problem")
 	}
 	w.do(SystemResumed{})
-	var n int
-	for _, a := range w.last {
-		if _, ok := a.(SetLED); ok {
-			n++
-		}
-	}
-	if want := 3*NumColumns + len(AllTransport); n != want {
-		t.Errorf("resume sent %d LEDs, want all %d", n, want)
-	}
+	w.wantFullLEDResend()
 	w.wantLEDs(1, false, true, false)
 	w.wantLEDs(8, true, true, true)
 }
@@ -847,10 +828,8 @@ func TestLED09_ResumeChangesNothingElse(t *testing.T) {
 	w := started(t)
 	w.press(ButtonM, 1)
 	w.do(SystemResumed{})
-	for _, a := range w.last {
-		if _, ok := a.(SetLED); !ok {
-			t.Errorf("resume did %T, want only LEDs", a)
-		}
+	if want := []Action{ResendLEDs{}}; !reflect.DeepEqual(w.last, want) {
+		t.Errorf("resume actions = %v, want %v", w.last, want)
 	}
 	w.wantMuted(true, spotify.ID)
 }
@@ -861,9 +840,23 @@ func TestLED07_AudioReconnectSendsEveryLEDAgain(t *testing.T) {
 	w.press(ButtonS, 1)
 	w.leds = map[LED]bool{} // the controller forgot its LEDs
 	w.do(AudioSnapshot{Streams: []Stream{spotify, firefox}, Devices: []Device{goxlr}})
+	w.wantFullLEDResend()
 	w.wantLEDs(1, true, false, false)
 	w.wantLEDs(8, true, true, true)
 	w.wantMuted(true, firefox.ID)
+}
+
+func (w *world) wantFullLEDResend() {
+	w.t.Helper()
+	if want := 3*NumColumns + len(AllTransport); len(w.leds) != want {
+		w.t.Errorf("resend drew %d LEDs, want all %d", len(w.leds), want)
+	}
+	for _, a := range w.last {
+		if _, ok := a.(ResendLEDs); ok {
+			return
+		}
+	}
+	w.t.Errorf("no ResendLEDs action in %v", w.last)
 }
 
 // effects drops log notices: actions that change something.

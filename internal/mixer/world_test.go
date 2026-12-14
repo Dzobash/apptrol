@@ -3,8 +3,11 @@ package mixer
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
+
+	"github.com/Dzobash/apptrol/internal/leds"
 )
 
 // world is a fake audio server and controller: it applies the mixer's actions,
@@ -23,11 +26,12 @@ type world struct {
 	kept       []string           // output devices kept (KeepOutput), in order
 	forgot     []string           // output volumes no longer defended (ForgetOutputVolume), in order
 	leds       map[LED]bool
+	ledBase    map[LED]bool
 	saves      int
 	notices    []Notice
 	commands   []PlayerCommand // media player commands sent
 	launched   []LaunchApp     // apps started
-	holds      []HoldPauseLED  // pause delays the service was asked to run
+	holds      []After         // pause delays the service was asked to run
 	controller []Action        // ReleaseController and TakeController, in order
 	last       []Action        // actions of the most recent event
 }
@@ -74,7 +78,7 @@ func newWorld(t *testing.T, setup Setup, saved State) *world {
 		t: t, m: New(setup, saved),
 		streamVol: map[uint32]float64{}, streamMute: map[uint32]bool{},
 		devVol: map[string]float64{}, devMute: map[string]bool{}, outVol: map[string]float64{},
-		leds: map[LED]bool{}, outMute: map[string]bool{},
+		leds: map[LED]bool{}, ledBase: map[LED]bool{}, outMute: map[string]bool{},
 	}
 	return w
 }
@@ -138,7 +142,12 @@ func (w *world) apply(acts []Action) {
 		case ReleaseDevice, KeepDevice, ForgetDeviceVolume:
 			// Adapter ownership answers have no simulated hardware effect (INPUT-09, ADR 0038).
 		case SetLED:
-			w.leds[a.LED] = a.On
+			w.ledBase[a.LED] = a.Pattern == leds.On
+			w.leds[a.LED] = w.ledBase[a.LED]
+		case ResendLEDs:
+			maps.Copy(w.leds, w.ledBase)
+		case StartLEDAnswer, EndLEDAnswer:
+			// Answer frames are tested in the driver and service.
 		case StateChanged:
 			w.saves++
 		case Notice:
@@ -147,7 +156,7 @@ func (w *world) apply(acts []Action) {
 			w.commands = append(w.commands, a)
 		case LaunchApp:
 			w.launched = append(w.launched, a)
-		case HoldPauseLED:
+		case After:
 			w.holds = append(w.holds, a)
 		case ReleaseController, TakeController:
 			w.controller = append(w.controller, a)

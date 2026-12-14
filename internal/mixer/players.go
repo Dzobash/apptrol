@@ -24,15 +24,10 @@ type playerInfo struct {
 	// Apptrol ran (MEDIA-07); 0 = not since Apptrol started.
 	lastPlaying int
 	// ledPlaying is what R and ▶ show: the player plays. It follows Status,
-	// except that a pause stays unshown while holding is set, so the short
+	// except that a pause stays unshown while its wait is pending, so the short
 	// pauses a browser makes while you seek do not blink the LEDs (MEDIA-09,
 	// ADR 0033). Buttons always act on Status.
 	ledPlaying bool
-	holding    bool // Paused, LEDs still lit, waiting for PlayerPauseSettled
-	// holdSeq names the running hold. It comes from a counter of the whole
-	// mixer, not of the player: a player that goes away and comes back under
-	// the same bus name must not match the timer of its predecessor.
-	holdSeq int
 	// pauseCommanded is set when Apptrol itself sent Pause: that pause is
 	// real and shows at once (ADR 0033).
 	pauseCommanded bool
@@ -120,8 +115,9 @@ func (m *Mixer) placePlayer(a *actions, p Player, quiet bool) {
 	if known {
 		info.lastPlaying = before.lastPlaying
 		if before.Status == p.Status { // a configuration reload must not end a hold early
-			info.ledPlaying, info.holding = before.ledPlaying, before.holding
-			info.holdSeq, info.pauseCommanded = before.holdSeq, before.pauseCommanded
+			info.ledPlaying, info.pauseCommanded = before.ledPlaying, before.pauseCommanded
+		} else {
+			m.endWait(waitKey{WaitPlayerPause, p.BusName})
 		}
 	}
 	if p.Status == StatusPlaying && (!known || before.Status != StatusPlaying) {
@@ -152,30 +148,41 @@ func (m *Mixer) placePlayer(a *actions, p Player, quiet bool) {
 func (m *Mixer) playersChanged(a *actions, ev Event) {
 	switch e := ev.(type) {
 	case PlayerSnapshot:
-		m.players = map[string]*playerInfo{}
+		m.forgetPlayers()
 		for _, p := range e.Players {
 			m.placePlayer(a, p, false)
 		}
 	case DesktopDisconnected:
-		// Clear stale player state on connection loss without resetting
-		// holdSeq, so any in-flight pause timer cannot match a replacement
-		// player after reconnect (DESK-02, MEDIA-09, SVC-13, ADR 0033).
-		m.players = map[string]*playerInfo{}
+		m.forgetPlayers()
 	case PlayerAdded:
 		m.placePlayer(a, e.Player, false)
 	case PlayerRemoved:
 		delete(m.players, e.BusName)
+		m.endWait(waitKey{WaitPlayerPause, e.BusName})
 	case PlayerStatusChanged:
 		if p, ok := m.players[e.BusName]; ok {
 			m.statusChanged(a, p, e.Status)
 		}
-	case PlayerPauseSettled:
-		if p, ok := m.players[e.BusName]; ok && p.holding && p.holdSeq == e.Seq {
-			p.holding, p.ledPlaying = false, false
-			a.notice(slog.LevelDebug, "pause shown on the LEDs", playerAttrs(p.Player)...)
-		}
 	}
 	m.syncLEDs(a, false) // a player playing, pausing or going changes the R LED (MEDIA-09)
+}
+
+// Forget only the players' waits on a session bus reset (DESK-02, ADR 0051).
+func (m *Mixer) forgetPlayers() {
+	for name := range m.players {
+		m.endWait(waitKey{WaitPlayerPause, name})
+	}
+	clear(m.players)
+}
+
+func (m *Mixer) playerPauseElapsed(a *actions, busName string) {
+	p := m.players[busName]
+	if p == nil {
+		return
+	}
+	p.ledPlaying = false
+	a.notice(slog.LevelDebug, "pause shown on the LEDs", playerAttrs(p.Player)...)
+	m.syncLEDs(a, false)
 }
 
 // statusChanged applies a player's new status and decides what the LEDs show.
@@ -193,21 +200,21 @@ func (m *Mixer) statusChanged(a *actions, p *playerInfo, status string) {
 		p.lastPlaying = m.nextPlaySeq()
 	}
 	p.Status = status
+	wait := waitKey{WaitPlayerPause, p.BusName}
+	held := m.endWait(wait)
 	commanded := p.pauseCommanded
 	p.pauseCommanded = false
 	ignored := ignoredReason(p.BusName) != ""
 	switch {
 	case status == StatusPlaying:
-		if p.holding {
+		if held {
 			a.notice(slog.LevelDebug, "short pause not shown on the LEDs", playerAttrs(p.Player)...)
 		}
-		p.holding, p.ledPlaying = false, true
+		p.ledPlaying = true
 	case status == StatusPaused && before == StatusPlaying && p.ledPlaying && !commanded && !ignored:
-		m.holdSeq++
-		p.holding, p.holdSeq = true, m.holdSeq
-		a.add(HoldPauseLED{BusName: p.BusName, Seq: p.holdSeq})
+		m.after(a, wait)
 	default:
-		p.holding, p.ledPlaying = false, false
+		p.ledPlaying = false
 	}
 }
 

@@ -169,6 +169,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | LED-07 | LEDs MUST be re-sent whenever the controller (re)connects, the audio server (re)connects, and the configuration or state changes. After a controller connect they MUST be sent again once the controller has started up (it ignores LED messages for a moment after being plugged in); after an audio server connect, again 2 seconds later (a PipeWire restart can reset the controller's LEDs). Taking the controller back after another user was in front counts as a controller connect (SVC-09). | MUST |
 | LED-08 | When Apptrol stops, it SHOULD turn all LEDs off, so no LED shows a state that no longer applies. | SHOULD |
 | LED-09 | When the computer wakes from sleep or hibernation, Apptrol MUST send every LED again, and again once the controller has started up (it loses power during sleep and starts with its LEDs off). Apptrol learns of the wake-up from systemd-logind on the D-Bus system bus; without a system bus it MUST log a warning, keep working and reconnect (ADR 0023). | MUST |
+| LED-10 | LEDs MUST use only the shapes of ADR 0051 (steady, flash, blink, triple answer, running light; double pulse and alternating columns reserved). Animation MUST be timed by the service; endless patterns MUST share one 100 ms counter. A short answer MUST start at its own beginning, a new answer MUST replace it (one at a time), and when it ends the LED MUST show its newest state. The mixer MUST NOT hold a clock (ADR 0015). | MUST |
 
 ### 4.6 Other buttons
 

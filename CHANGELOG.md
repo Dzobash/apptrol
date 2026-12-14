@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release builds and local packaging targets now require GoReleaser v2.20.6. CI
   verifies snapshot checksums and checks that Debian and RPM snapshots sort
   before the matching stable packages (QA-01, NFR-05, #312).
+- Failed controller LED writes are retried at increasing intervals even when
+  nothing else happens, and reloading the configuration sends every LED again
+  (LED-10, ADR 0051).
 
 ### Documentation
 - The README, the configuration reference and the example configuration now say which
