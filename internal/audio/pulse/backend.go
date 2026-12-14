@@ -192,16 +192,33 @@ func New(log *slog.Logger, server string) *Backend {
 		recheck: make(chan string, 64)}
 }
 
-// Run connects and keeps the connection until ctx is canceled. After each
-// (re)connect it sends a full mixer.AudioSnapshot, then single changes:
+// Run connects and keeps the connection until ctx is canceled. It sends
+// mixer.AudioLost at startup and when a connected attempt ends (ADR 0051).
+// After each successful (re)connect it sends a full mixer.AudioSnapshot, then single changes:
 // StreamAdded, StreamRemoved, DeviceAdded, DeviceRemoved, OutputAdded and
 // OutputRemoved (OUT-12, ADR 0027). If the server goes away, Run logs it and
 // reconnects (SVC-04). It returns ctx's error.
 func (b *Backend) Run(ctx context.Context, out chan<- mixer.Event) error {
+	return b.run(ctx, out, dial, b.session)
+}
+
+func (b *Backend) run(ctx context.Context, out chan<- mixer.Event,
+	connect func(string) (*conn, error), runSession func(context.Context, *conn, chan<- mixer.Event) error) error {
+	sendLost := func() error {
+		select {
+		case out <- mixer.AudioLost{}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := sendLost(); err != nil {
+		return err
+	}
 	wait := b.retryMin
 	failed := false // the last attempt failed; don't repeat the error log
 	for {
-		k, err := dial(b.server)
+		k, err := connect(b.server)
 		if err != nil {
 			if !failed {
 				b.log.Error("cannot connect to the audio server; retrying", logattr.Error(logattr.ErrAudioUnreachable, err))
@@ -212,7 +229,7 @@ func (b *Backend) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			wait = b.retryMin
-			err = b.session(ctx, k, out)
+			err = runSession(ctx, k, out)
 			b.setConn(nil)
 			k.shutdown()
 			if ctx.Err() != nil {
@@ -220,6 +237,9 @@ func (b *Backend) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 			b.log.Error("lost the connection to the audio server; reconnecting", logattr.Error(logattr.ErrAudioLost, err))
 			failed = true // already reported; retries are logged at debug level
+			if err := sendLost(); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- S blinks when the soloed app has gone two seconds without playing and lights
+  steadily again as soon as the app plays. If you solo an app that is paused or
+  closed, the log says that the other apps are silent. This also applies when
+  Apptrol restores a saved solo (SOLO-08, ADR 0051, #101).
 - Inputs can follow the desktop's default microphone with `device = "default"`.
   Mute follows the control; volume stays with the microphone until the control moves.
   Switching microphones ends held button states, so hold-to-talk needs a fresh press.

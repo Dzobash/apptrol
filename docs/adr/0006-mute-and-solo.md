@@ -49,3 +49,7 @@ desks handle multiple solos differently (additive vs. exclusive).
   protocol (ADR 0003). From Phase 1.5 it is talk-over (hold to turn apps down), and R on
   an input column is a cough button (hold to mute). Both are held states, kept apart from
   the M mute like solo is, and never saved.
+- 2026-12-14: The soloed app's S LED blinks after two seconds of known silence and
+  becomes steady as soon as the app plays. Pressing S or restoring a saved solo
+  logs a silent app once, when its state is first known. Solo still silences the
+  other apps throughout (SOLO-08, [ADR 0051](0051-the-controllers-led-language.md#5-solo-on-an-app-that-is-not-playing-101)).

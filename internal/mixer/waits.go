@@ -26,7 +26,10 @@ func (m *Mixer) elapsed(a *actions, e Elapsed) {
 		return
 	}
 	delete(m.waits, id)
-	if e.Reason == WaitPlayerPause {
+	switch e.Reason {
+	case WaitPlayerPause:
 		m.playerPauseElapsed(a, e.Key)
+	case WaitSolo:
+		m.soloElapsed(a)
 	}
 }

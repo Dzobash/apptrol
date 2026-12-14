@@ -505,13 +505,19 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   changes:
 
   ```
-  connect ──► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
+  start or a connected attempt ends ──► AudioLost
+  connect or a full re-read ───────────► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
   later   ──► StreamAdded / StreamRemoved    a playback stream
               DeviceAdded / DeviceRemoved    an input
               OutputAdded / OutputRemoved    an output (also when its description changes)
               OutputMuteChanged              an outside output mute (own echoes filtered)
               DefaultInputChanged            the server's default microphone changed
   ```
+- The first `AudioLost` opens an outage, even when subscription or the initial read
+  failed. Failed dials send no event. The mixer retains its stream list for the
+  existing controls and Status text, but solo feedback treats it as unknown until
+  the next `AudioSnapshot`. Repeated losses in the same outage leave the mixer state
+  as it is (SVC-04, SOLO-08, ADR 0051).
 - Output devices (OUT-12, [ADR 0027](adr/0027-output-volume.md)): the adapter reports
   each sink's unique name and description; a volume-only change is not an event.
   Mute changes are reported separately, including when the description changes in the
@@ -735,6 +741,21 @@ next keeps backing off (SVC-05, ADR 0051). The driver stops waking when there
 is no animation or write to retry, and suspends while the controller is
 disconnected or released (LED-10, ADR 0051).
 
+### Silent solo
+
+The mixer uses current stream cork state and actual player status for the solo S
+LED (SOLO-08, ADR 0051). One uncorked stream or playing MPRIS player matched to the
+app is enough to show steady S. Silence needs both lists: `AudioSnapshot` makes
+streams known until `AudioLost`, and `PlayerSnapshot` makes players known until
+`DesktopDisconnected`. With both lists known, a matched app that has no playback
+is `paused`. An app with no matches is `not_running`.
+
+The mixer sends `After` with reason `WaitSolo` and the soloed slider as the key.
+When the service returns the matching `Elapsed` after two seconds, S takes the
+blink pattern. Playback or unknown state ends the wait or restores steady S.
+Moving or ending solo discards its pending wait. A press that activates solo and a
+saved solo restoration each log the first known state if it is silent.
+
 ## Sleep and wake-up
 
 While the computer sleeps (suspend or hibernation), its USB ports lose power. The
@@ -918,11 +939,13 @@ unplugged      controller not found · solo on slider 5 (VLC not playing)
 An active app solo replaces the assignment count and is also appended to the
 controller-not-found or controller-released text. The name comes from configuration,
 not a media title or a player's identity. Playing means at least one matched stream
-is uncorked **or** at least one matched MPRIS player reports `Playing`, as planned for
-#101. Otherwise the name is followed by `not playing`; this does not distinguish a
+is uncorked **or** at least one matched MPRIS player reports `Playing`. Otherwise the
+name is followed by `not playing`; this does not distinguish a
 paused app from a closed one or promise that a playing app is audible. User mute and
 output mute do not change this fact. Raw player status is used, without the LEDs'
-pause delay. Solo, stream, player and configuration events all lead to a fresh text
+pause delay. The Status text uses the lists already reported, including retained
+streams during an audio outage, and updates without the solo LED's two-second wait.
+Solo, stream, player and configuration events all lead to a fresh text
 after the event batch, including restoration of a saved solo. Waiting for valid
 configuration and stopping keep their short texts.
 
