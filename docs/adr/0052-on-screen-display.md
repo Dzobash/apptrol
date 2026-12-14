@@ -123,8 +123,9 @@ is its first `org.freedesktop.Notifications` client.
    `<= 0` as muted and the app slot `== 0` — so the ordinary feedback for an unmuted
    0 % on any target (output, mic or app) goes to the notification as
    "<target>: 0 %" with `value` 0; the muted icon/word is reserved for a confirmed
-   mute. (The one native call at an unmuted 0 % is the text correction of a visible
-   "Microphone Muted" popup — `showText`, a text slot, under Rules.) Above 100, app and mic targets use the
+   mute. (The one native call at an unmuted 0 % is the mic correction — a `showText`,
+   a text slot, sent when Apptrol's last native call was its own "Microphone Muted",
+   under Rules.) Above 100, app and mic targets use the
    notification (their slots cap at 100); only the two-argument output slot can show
    it; the 0 %, 150 % and disabled-OSD trials check the chosen route.
 
@@ -142,8 +143,8 @@ failed audio write. The feedback event carries three separate facts:
 
 Mapping: v > 0 → the target's route with v; unmuted 0 → "<target>: 0 %" on the
 notification route only — never a native volume slot, never the muted icon (the
-correction of a visible "Microphone Muted" popup is the one `showText` exception,
-under Rules); confirmed mute
+mic correction — a `showText` sent when Apptrol's last native call was its own
+"Microphone Muted" — is the one exception, under Rules); confirmed mute
 → "<target>: muted"; unconfirmed → "<target>: muting…"
 (never "Muted" for a mic before §3.1 confirms). A failed M write shows "muting…" till
 a later write or read confirms.
@@ -238,48 +239,55 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   a text slot, not a volume slot, so it cannot read 0 as muted; the ordinary 0 %
   feedback for that event still goes to the notification. *Test:* an unmuted mic at 0 %
   with `[osd] native = true` goes to `Notify`, never to `microphoneVolumeChanged`.
-- **Notification IDs are scoped per target and per daemon owner, and closed IDs are
-  forgotten.** A stored `replaces_id` is valid only for the target it was stored for
-  and only for the unique bus name that issued it while that name still owns
-  `org.freedesktop.Notifications`; a non-zero `replaces_id` is sent only to that
+- **Notification IDs are scoped per target and per daemon owner, and every reply is
+  handled by one table.** A stored `replaces_id` is valid only for the target it was
+  stored for and only for the unique bus name that issued it while that name still
+  owns `org.freedesktop.Notifications`; a non-zero `replaces_id` is sent only to that
   unique name, never to the well-known name. The sender forgets a stored id when
-  `NotificationClosed(id, reason)` arrives for that id from the owning unique name,
-  and forgets **all** stored ids only on an owner *replacement* — `NameOwnerChanged`
-  with a non-empty old owner and a different new owner (e.g. a daemon restart); the
-  next send then goes out with `replaces_id = 0`. An *initial activation* —
-  `NameOwnerChanged` from no owner to a new owner, which is what the first `Notify`
-  on a D-Bus-activatable daemon produces (fact 3) — is not a replacement, and never
-  by itself makes a reply late: the in-flight call's reply belongs to the new owner
-  and is handled like any other reply. Replies and
-  `NotificationClosed` signals are matched to the unique name that sent them; a
-  signal from a unique name that does not own the well-known name is ignored. A
-  reply is **stored** when its notification is still wanted when the reply arrives;
-  this includes a reply that comes after its call timed out, if its target still has
-  no stored id and no newer call in flight (it is then the only copy on screen). A
-  **late reply** is one for a notification that is no longer wanted when the reply
-  arrives — and only for these reasons: the screen entered
-  `locked`/`inactive`/`unknown` while a named call was in flight; the LED-12 warning
-  stopped being due; or the call timed out and a newer call for the same target was
-  sent or stored since. A late reply is handled in this order, the same everywhere in
-  this record:
-  1. its issuing owner was replaced (or the bus reconnected) → **discarded**: the
-     owner's notifications went with it;
-  2. `NotificationClosed` for that id already arrived from the issuing owner →
-     **discarded**: the notification is gone; nothing is stored or closed;
-  3. otherwise the notification may still be shown → used **once** for an
-     owner-scoped `CloseNotification`, then forgotten; never stored for reuse.
-  *Test:* a daemon that shows the notification before returning its ID; the first
-  `Notify(0)` activating an activatable daemon with `NameOwnerChanged` (no owner →
-  owner) arriving before the reply — the reply is stored, the next `replaces_id` goes
-  to that unique owner, and an LED-12 warning sent first and still due is not
-  closed; `NotificationClosed` for a stored id (the next `Notify` sends 0); a reply
-  after its call timed out with nothing newer sent is stored; a late reply
-  whose id is still open closed once, owner-scoped, then forgotten; a late reply whose
-  id was already closed discarded with no `CloseNotification`; a
+  `NotificationClosed(id, reason)` arrives for it from the owning unique name, and
+  forgets **all** stored ids on an owner *replacement* — `NameOwnerChanged` with a
+  non-empty old owner and a different new owner (e.g. a daemon restart) — or a
+  session-bus reconnect; the next send then uses `replaces_id = 0`. An *initial
+  activation* — `NameOwnerChanged` from no owner to a new owner, which the first
+  `Notify` on a D-Bus-activatable daemon produces (fact 3) — is not a replacement
+  and changes nothing for the call in flight. Replies and `NotificationClosed`
+  signals are matched to the unique name that sent them; a signal from a unique name
+  that does not own the well-known name is ignored.
+
+  A `Notify` is **outstanding** from the moment it is sent until its reply arrives,
+  its owner is replaced or the bus reconnects — its call timeout does not end it,
+  because a reply can still come. While a call is outstanding the sender remembers
+  the ids its owner reports closed. Three events **mark** outstanding calls, and
+  nothing else does:
+  - entering `locked`/`inactive`/`unknown` marks every outstanding call that carries
+    a name (OD-1 B);
+  - the LED-12 warning stopping being due marks every outstanding LED-12 call;
+  - sending a newer call for the same target marks that target's older outstanding
+    calls.
+
+  **Every reply** (id N from owner O for target T) is handled by the first matching
+  row — there is no other reply rule in this record:
+
+  | # | when | then |
+  |---|---|---|
+  | 1 | O no longer owns the name, or the bus reconnected | discard |
+  | 2 | N is an id currently stored by O for any target | nothing — N already names a live, wanted notification; a stale reply never closes it |
+  | 3 | O reported N closed while this call was outstanding | nothing is stored or closed; if T is the LED-12 warning and it is still due, it is re-sent with `replaces_id = 0` |
+  | 4 | the call is marked | `CloseNotification(N)` once, sent to O; then forgotten |
+  | 5 | otherwise | store N for T |
+
+  *Test:* one fake-daemon case per row; a daemon that shows the notification before
+  returning its ID; the first `Notify(0)` activating an activatable daemon with
+  `NameOwnerChanged` (no owner → owner) arriving before the reply — stored (row 5),
+  the next `replaces_id` goes to that unique owner; `NotificationClosed` for a stored
+  id (the next `Notify` sends 0); two updates sent with the same live id, the first
+  timing out and replying after the second — the late first reply closes nothing
+  (row 2); a reply after its call timed out with nothing newer sent — stored (row 5);
+  a named call that timed out, then a lock, then its reply — closed (row 4); a
   `NotificationClosed` from a non-owner unique name ignored; a reply racing an owner
-  replacement (owner A → owner B) discarded — after it all stored ids are forgotten
-  and the next `Notify` uses 0; a new owner that would reuse a stored id's value
-  (never sent to it).
+  replacement (owner A → owner B) discarded (row 1), all stored ids forgotten and the
+  next `Notify` uses 0; a new owner that would reuse a stored id's value (never sent
+  to it).
 - **The LED-12 outage notification is never suppressed.** No rule in this record may
   drop, withhold or silence it: not a screen state, not a missing bar or daemon
   route, and not `[osd] enabled = false`
@@ -292,28 +300,28 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   no app, target or device (e.g. "Audio server not reachable"), so OD-1 B has nothing
   to redact: it is the same while `locked`/`inactive`/`unknown` and `unlocked`, and a
   screen-state change neither withdraws, replaces nor re-sends it. The warning
-  follows ADR 0051's outage lifecycle as one state, **due** or not, with at most one
-  LED-12 `Notify` in flight at a time:
+  follows ADR 0051's outage lifecycle as one state, **due** or not; every reply to
+  one of its calls is handled by the reply table above:
   - it becomes **due** after the first `AudioLost` and 2 s without an `AudioSnapshot`,
     and is sent then with `replaces_id = 0`;
   - while due, it must be on screen. It is re-sent with `replaces_id = 0` when the
-    daemon reports it closed, or when an owner *replacement* (as defined under the
-    ID rule, which also clears its stored id) takes it away. An *initial activation*
-    caused by its own in-flight `Notify` is not a reason to re-send: that call's
-    reply stores the id. If a daemon appears while the warning has no stored id and
-    no call in flight (none was reachable when it became due), it is sent then. If
-    its `Notify` returns an error, or times out with no reply, while it is due and
-    the owner is unchanged, it is re-sent with `replaces_id = 0` every 30 s until a
-    reply stores an id (a reply to an earlier timed-out call that arrives after a
-    newer call was sent is a late reply, so at most one copy stays). Residual limit,
-    documented: a daemon that accepts the call but shows nothing (fact 3) cannot be
-    detected;
+    daemon reports it closed (also before its reply, row 3), or when an owner
+    *replacement* takes it away. Its own initial activation is not a reason to
+    re-send. If a daemon appears while it has no stored id and no outstanding call
+    (none was reachable when it became due), it is sent then;
+  - when its `Notify` returns an **error**, the daemon showed nothing: it is re-sent
+    every 30 s while due. When its `Notify` **times out**, Apptrol cannot know
+    whether the daemon showed it: it is re-sent **once** (the timed-out call is
+    then marked, so if its reply comes, row 4 closes that copy), and after a second
+    timeout no more re-sends follow in this outage — the `notification not sent`
+    line is logged. Residual limit, documented: a daemon that shows the warning but
+    never replies leaves at most two copies, which Apptrol cannot close (they expire
+    or the user dismisses them); a daemon that accepts the call but shows nothing
+    (fact 3) cannot be detected;
   - it stops being **due** only when an `AudioSnapshot` ends the outage; then it is
-    withdrawn — `CloseNotification` with its stored id, owner-scoped. If its `Notify`
-    is still in flight at that moment there is no id yet: the reply, when it comes,
-    is a late reply under the ID rule (closed once if still open, discarded if
-    already closed or its owner replaced) — also when that call was the one that
-    activated the daemon. This is the only withdrawal.
+    withdrawn: `CloseNotification` with its stored id, owner-scoped, and its
+    outstanding calls are marked, so a reply that comes later closes its copy
+    (row 4). This is the only withdrawal.
   *Test:* while `locked`, an audio outage on an all-microphone layout still opens the
   notification, with the same text as unlocked; locking and unlocking during an
   outage send nothing for it; with `[osd] enabled = false` and a daemon available it
@@ -323,9 +331,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   delivered, then the daemon restarts during the same outage: it is re-sent to the new
   owner; an `AudioSnapshot` withdraws it; an `AudioSnapshot` arriving before the first
   reply closes that notification once the reply arrives, also when that first call
-  activated the daemon; a daemon that answers `Notify` with an error, then one that
-  never answers, gets a re-send every 30 s while due and ends with exactly one
-  notification once it answers.
+  activated the daemon; a daemon that shows it and sends `NotificationClosed` before
+  its reply gets one re-send (row 3); a daemon that answers with an error gets a
+  re-send every 30 s and ends with one notification once it accepts; a daemon that
+  shows nothing and never answers gets exactly one re-send, then the log line; a
+  daemon that shows it and never answers ends with at most two copies.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -384,10 +394,11 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
 
 1. queued feedback is not dropped — it is sent redacted (the percentage and any
    supported bar kept, names stripped);
-2. an in-flight named call is not cancelled (D-Bus has no cancel); its reply is a
-   late reply under the ID rule (Rules): discarded if its owner was replaced or its
-   id already closed, otherwise used once for an owner-scoped `CloseNotification` —
-   also when it arrives after the call timeout. If its event is still relevant, a
+2. an outstanding named call — in flight, or past its timeout with its reply still
+   possible — is not cancelled (D-Bus has no cancel); entry marks it, so its reply
+   is handled by the reply table (Rules): discarded if its owner was replaced (row
+   1), nothing if its id is already closed (row 3), otherwise closed once (row 4).
+   If its event is still relevant, a
    redacted copy is sent with `replaces_id = 0`. Residual exposure, documented: if
    no reply ever arrives, the named notification cannot be withdrawn and stays
    visible until it expires (on GNOME 47 the lock screen shows it,
@@ -609,24 +620,11 @@ rendering; what a real look-and-feel draws is the desktop trials.
    a fixed device match goes to `Notify` even with the opt-in; the ordinary feedback
    for an unmuted 0 % on any target goes to `Notify`, never to a native volume slot
    (the mic-popup correction's `showText` is fake 4).
-2. replaces_id races and closed ids: a daemon that shows the notification before
-   returning its ID; the first `Notify(0)` activating an activatable daemon with
-   `NameOwnerChanged` (no owner → owner) arriving before the reply — the reply is
-   stored, the next `replaces_id` goes to that unique owner, and an LED-12 warning
-   sent first and still due is not closed; `NotificationClosed` for a stored id
-   forgets it — the next `Notify` sends `replaces_id` 0; a reply after its call timed
-   out with nothing newer sent is stored; a late reply (after the screen locked, or
-   after a timeout and a newer call) whose id is still open is used once for an owner-scoped
-   `CloseNotification`, then forgotten; a late reply whose id already got
-   `NotificationClosed` is discarded with no `CloseNotification`; a
-   `NotificationClosed` from a unique name that does not own the well-known name is
-   ignored; a reply racing an owner replacement (owner A → owner B) is discarded —
-   after it all stored ids are forgotten and the next `Notify` uses 0; an id is never
-   reused across daemon owners; the LED-12 cases of the LED-12 rule (its own
-   activation sends one notification, an `AudioSnapshot` before the first reply
-   closes it once the reply arrives, an error or timeout is re-sent every 30 s);
-   with the opt-in on the ≥ 6.7 fake, entering `locked` after any native call since
-   the last unlock calls `hide()` once, and after none calls nothing.
+2. replaces_id races, closed ids and the LED-12 lifecycle: every case listed under
+   *Test:* in the reply-table rule and in the LED-12 rule (Rules) — those two lists
+   are the test list; they are not repeated here. Plus, with the opt-in on the
+   ≥ 6.7 fake, entering `locked` after any native call since the last unlock calls
+   `hide()` once, and after none calls nothing.
 3. Session-bus reconnect with the same textual unique name handed out: all stored ids
    and pending replies invalidated; the first `Notify` after the reconnect sends
    `replaces_id` 0.
