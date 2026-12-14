@@ -226,3 +226,23 @@ func TestSOLO08_NewPressStartsOver(t *testing.T) {
 		t.Fatal("ending solo did not turn S off")
 	}
 }
+
+// The 2 s expiry checks the state again, so a later event that forgets to end
+// the wait cannot make S blink while the soloed app plays (SOLO-08, ADR 0051).
+func TestSOLO08_ExpiryWhilePlayingDoesNotBlink(t *testing.T) {
+	m := New(testSetup(), State{})
+	m.Handle(ControllerConnected{})
+	m.Handle(AudioSnapshot{Streams: []Stream{spotify}})
+	m.Handle(PlayerSnapshot{})
+	m.Handle(ButtonPressed{ButtonS, 1})
+	var a actions
+	m.soloElapsed(&a) // as if a stale wait had survived while the app plays
+	if m.soloFeedback.blink {
+		t.Fatal("S blinks for an app that plays")
+	}
+	m.solo = 0
+	m.soloElapsed(&a) // no solo: nothing to do
+	if m.soloFeedback.blink {
+		t.Fatal("S blinks with no solo")
+	}
+}

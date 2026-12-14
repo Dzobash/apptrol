@@ -36,7 +36,9 @@ Type: Manual
   `mpv --no-config --load-scripts=no --no-video --volume=40 --audio-client-name=apptrol-test-a av://lavfi:sine=frequency=440`
 
 **Steps**
-- [ ] Pause tone A → the paused stream stays listed in the desktop volume controls
+- [ ] Pause tone A → `pactl list sink-inputs` shows `Corked: yes` for
+  `apptrol-test-a`. If it does not, restart tone A with `--ao=pulse` added to the
+  command, because mpv's pulse output corks the stream on pause
 - [ ] Press S1 → S1 lights steadily and the silent-solo info record reports
   `apptrol.solo.app_state=paused`
 - [ ] Wait two seconds → S1 blinks

@@ -115,10 +115,18 @@ func (m *Mixer) updateSoloFeedback(a *actions) {
 }
 
 // soloElapsed runs only for the current solo's pending sequence. Playback,
-// unknown state and a new solo all invalidate the wait before it gets here.
+// unknown state and a new solo all invalidate the wait before it gets here;
+// it checks again anyway, so a later event that forgets to end the wait
+// cannot make S blink for an app that plays (SOLO-08, ADR 0051).
 func (m *Mixer) soloElapsed(a *actions) {
+	if m.solo == 0 {
+		return
+	}
 	c := Control{Slider, m.solo}
 	state := m.soloPlayback(m.setup.Assignments[c], m.audioState == audioKnown, m.playersKnown)
+	if state != soloPaused && state != soloNotRunning {
+		return
+	}
 	m.soloFeedback.blink = true
 	a.notice(slog.LevelDebug, "S blinks: the soloed app has not played for 2 s",
 		m.about(c, logattr.KeySoloAppState, string(state))...)
