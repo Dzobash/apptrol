@@ -512,6 +512,28 @@ func TestMEDIA09_SeparateConnectionsAndEmptyConnectionsStayIndependent(t *testin
 	}
 }
 
+// Two programs on different connections each run their own pause wait, keyed
+// by connection, so one program's timer never darkens or cancels the other's
+// (MEDIA-09, ADR 0033, ADR 0051, #278).
+func TestMEDIA09_TwoProgramsRunTheirOwnPauseWaits(t *testing.T) {
+	w := started(t)
+	a := withConn(player("firefox.a", "Firefox", ""), ":1.7")
+	b := withConn(player("firefox.b", "Firefox", ""), ":1.8")
+	w.do(PlayerSnapshot{Players: []Player{a, b}})
+	w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused})
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused})
+	if len(w.holds) != 2 || w.holds[0].Key != ":1.7" || w.holds[1].Key != ":1.8" {
+		t.Fatalf("pause waits = %v, want one for :1.7 and one for :1.8", w.holds)
+	}
+	w.wantLEDs(2, false, false, true) // both still held lit
+
+	w.pauseDelayOver(":1.7")
+	w.wantLEDs(2, false, false, true) // :1.8 is still held
+
+	w.pauseDelayOver(":1.8")
+	w.wantLEDs(2, false, false, false)
+}
+
 // A second name added on the same connection joins the program's running state
 // (pauseCommanded, pause hold); a handover to another connection starts fresh
 // (MEDIA-09, ADR 0033, #278).
