@@ -217,12 +217,18 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   device live withdraws it whatever its age. Withdrawal while "Muted" is visible
   corrects the screen on the route that showed it: a notification is replaced with
   its stored `replaces_id`. If the "Muted" `Notify` has not been answered yet, the
-  daemon may already show it but Apptrol has no id: the correction waits as that
-  target's newest queued entry (one call in flight per target) and goes out with
-  the id as soon as the reply stores it; if the "Muted" call passes its timeout
-  first, the correction goes out at once with `replaces_id = 0`, which marks the
-  "Muted" call, so its reply, if it comes, closes that copy (row 4). Either way,
-  after the reply only the corrected text is on screen. A native "Microphone Muted" popup (default mic only,
+  correction waits as that target's newest queued entry (one call in flight per
+  target) and goes out as soon as the reply arrives, with the id the reply
+  stored. If the "Muted" call passes its timeout first, the correction goes out at
+  once: with the target's stored id when it has one (the "Muted" call updated that
+  id, so its late reply returns the same id and row 2 keeps it, now showing the
+  correction), or with `replaces_id = 0` when it has none (the "Muted" call is then
+  marked, and row 4 closes its copy when its reply comes). Either way, after the
+  reply only the corrected text is on screen. This relies on the daemon applying
+  one connection's calls in the order it receives them, as every daemon named in
+  this record does (it handles calls one at a time); a daemon that reorders them
+  can briefly show the older text — a documented residual limit that never
+  concerns names, because OD-1 entry withdraws every id on lock. A native "Microphone Muted" popup (default mic only,
   fact 4) is always corrected with **one** `showText` carrying the live text (e.g.
   "Microphone: live, 40 %" or "Microphone: live, 0 %"), whatever the live level and
   on every Plasma version: a text slot cannot read 0 as muted and has no 100 % cap.
@@ -293,7 +299,7 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   named update re-using a stored redacted id, then a lock before its reply — the id
   is withdrawn on entry (OD-1 entry item 2), so the reply is not kept by row 2; a
   named launcher result, then a name-free update to the same id that fails, then a
-  lock — the id is still flagged and withdrawn (item 2); a still-relevant named
+  lock — the id is withdrawn (item 2 withdraws every stored id); a still-relevant named
   `Notify(0)` shown by the daemon but unanswered at lock — one redacted copy is sent
   (item 5) and the named one closed when its reply comes (row 4); LED-12 call A
   timed out, retry B stored, B dismissed, then A's reply — row 4 closes A and the
@@ -301,11 +307,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   stored, B dismissed while A has not replied — sent again at once (A no longer
   counts as in flight); A timed out, retry B errors, then A's reply after its own
   `NotificationClosed` during the error delay — nothing is sent until the 30 s
-  delay ends; a redacted update to a stored id times out, a named update to the
-  same id succeeds, then the redacted reply arrives — the id stays flagged and is
-  withdrawn at the next lock; a named update to stored id N times out, a newer
-  name-free update to N is answered, the screen locks, then the named reply comes —
-  row 2 keeps N and the name-free text stays; LED-12: timeout, error, 30 s delay,
+  delay ends; a named update to stored id N times out, a newer name-free update to
+  N is answered, the screen locks, then the named reply comes — N is withdrawn on
+  entry, one redacted copy is sent, the named reply is closed (row 3 or 4) and only
+  the redacted copy remains; a lock during an outage leaves the LED-12 warning and
+  its calls untouched; LED-12: timeout, error, 30 s delay,
   timeout — the check sends again (the error reset the count); a "Muted"
   notification shown before its reply, then a live read — after the reply only the
   corrected text is shown, both when the reply comes within the timeout and after
@@ -434,26 +440,22 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
 
 1. queued feedback is not dropped — it is sent redacted (the percentage and any
    supported bar kept, names stripped);
-2. every stored id that **may show a name** is withdrawn — `CloseNotification` to
-   its owner, then forgotten. A stored id may show a name from the moment any
-   update sent with it (the `Notify` that created it, or a later one through
-   `replaces_id`) carried a name, and keeps that flag until a name-free update for
-   it is **answered** successfully and no newer update for that id was sent
-   after it — a name-free update that failed, is still outstanding, or was
-   overtaken by a newer update does not clear it. This includes an id that a named update re-used
-   and that is not yet answered;
-3. every outstanding named call — in flight, or past its timeout with its reply
-   still possible — is not cancelled (D-Bus has no cancel); entry marks it. Its
-   reply goes through the reply table like any other: discarded if its owner was
-   replaced (row 1); **kept by row 2** if its id is still stored — which after
-   item 2 happens only when a newer name-free update to that id was answered, and
-   the daemon applies one connection's calls in the order they were sent (D-Bus
-   delivers them in order), so the screen shows that newer name-free text; nothing
-   if its id is already closed (row 3); otherwise closed once (row 4) — a harmless
-   second close when item 2 already closed the same id. Residual exposure, documented: if no reply ever arrives and
-   the call was a new notification (`replaces_id = 0`), Apptrol never learns its id
-   and cannot withdraw it; it stays visible until it expires (on GNOME 47 the lock
-   screen shows it, `unlockDialog.js` L131–158);
+2. **every** stored id — named or not, except the LED-12 warning's (which names
+   nothing, Rules) — is withdrawn: `CloseNotification` to its owner, then
+   forgotten. Apptrol does not try to work out which notification may show a name:
+   closing all of them is simpler and safe, and costs at most a brief flicker when
+   item 5 re-sends a name-free one;
+3. every outstanding call except LED-12's — in flight, or past its timeout with its
+   reply still possible — is not cancelled (D-Bus has no cancel); entry marks it.
+   Since item 2 forgot every stored id, row 2 of the reply table cannot keep its
+   id (item 5's copies are new notifications with new ids): its reply is
+   discarded if its owner was replaced (row 1), stores nothing if its id is
+   already closed (row 3), and is otherwise closed once (row 4) — a harmless
+   second close when item 2 already closed the same id. Residual exposure,
+   documented: if no reply ever arrives and the call was a new notification
+   (`replaces_id = 0`), Apptrol never learns its id and cannot withdraw it; it
+   stays visible until it expires (on GNOME 47 the lock screen shows it,
+   `unlockDialog.js` L131–158);
 4. KDE native OSD withdrawal follows its version limits: through Plasma 6.6 no slot
    can hide the OSD (`hideOsd` private, v6.6.0 `osd.h` L55–56) and it hides by itself
    after its timeout (v6.2.0 `osd.cpp` L304–322); from Plasma 6.7 `hide()` is public
@@ -475,8 +477,8 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
 
 5. then, for every target touched by item 2 or item 3 — a withdrawn id or a
    marked call — whose feedback is still relevant, **one** redacted copy is sent
-   with `replaces_id = 0`, whether or not the daemon had shown the named version;
-   its reply is stored by row 5 as usual.
+   with `replaces_id = 0`, whether or not the daemon had shown the named version
+   or the feedback already was name-free; its reply is stored by row 5 as usual.
 
 **On the way back to `unlocked`: nothing is re-sent retroactively** — a withdrawn
 notification stays withdrawn until a new event arrives. The LED-12 warning is not an
