@@ -77,8 +77,9 @@ is its first `org.freedesktop.Notifications` client.
    hints table has no `value` hint (vendor-prefix rule). In practice mako documents
    `value` 0–100, dunst and swaync draw a bar from an INT32 `value` hint (tags and
    lines under Sources); GNOME Shell's daemon ignores `value`, and stock Plasma's
-   notification popup does not render it as a bar either (unverified against a tagged
-   source — no line reference claimed; treated the same as GNOME Shell). Owning the
+   notification popup is expected to render no bar either (an unverified expectation
+   against a tagged source — no line reference claimed; treated the same as GNOME
+   Shell). Owning the
    name does not guarantee a *visible* banner: gnome-shell 50.0 suppresses banners
    unless policy allows or urgency is
    critical (`messageTray.js` L943; `bannerBlocked` L855–880). An **unowned** name
@@ -97,11 +98,21 @@ is its first `org.freedesktop.Notifications` client.
    | app volume | `mediaPlayerVolumeChanged` (name + bar, capped at 100; `== 0` reads as "<player> Muted" — never for an unmuted 0 %) | notification |
    | output volume | two-argument `volumeChanged` when introspected (actual percentage vs the configured maximum, no label; `<= 0` reads as "Audio Muted" — never for an unmuted 0 %) | notification |
    | mic volume | `microphoneVolumeChanged` (capped at 100; `<= 0` reads as "Microphone Muted" — never for an unmuted 0 %) | notification |
-   | text states (muted, solo, transport, launcher, menu, problem) | `showText` | notification |
+   | text states (muted, solo, transport, launcher, menu) | `showText` | notification |
+   | problem notifications (ADR 0021 point 4; ADR 0051 §4 and LED-12) | never a native slot | notification, always |
 
-   The notification's **summary carries the target name and the actual percentage**
+   **Problem notifications always use the desktop-notification route, never a native
+   slot.** They are the ones ADR 0021 point 4 assigns to the service's notification
+   sender with the on-screen display — an invalid configuration, an unplugged
+   controller — plus ADR 0051's rejected-reload and LED-12 audio-outage notifications;
+   this record's sender in `internal/desktop` sends them (ADR 0021 point 4, ADR 0051
+   §4: "the desktop notification and the logs"). A native `showText` would turn them
+   into a transient popup on the shared OSD, gone with the OSD timeout and able to
+   replace volume feedback. The notification's **summary carries the target name and
+   the actual percentage**
    (e.g. "<app>: 150 %"), with the `value` hint where the daemon draws a bar (mako,
-   dunst, swaync; the stock GNOME Shell and stock Plasma notifications draw none). An
+   dunst, swaync; stock GNOME Shell's daemon ignores it, and stock Plasma's popup is
+   expected to draw none — unverified, fact 3). An
    unmuted 0 % never uses any native volume slot — the output and mic slots read
    `<= 0` as muted and the app slot `== 0` — so an unmuted 0 % on any target (output,
    mic or app) goes to the notification as "<target>: 0 %" with `value` 0; the muted
@@ -134,7 +145,8 @@ Forwarding input events or mixer actions leaves the shown outcome undefined:
 attempt, `PlayerCommand` before the player's reply. So the service reports outcomes
 from the **adapter results** — and a press the mixer gates never reaches an adapter,
 so the gate decision is itself an outcome, reported from the mixer as **blocked** (a
-launcher while `locked`/`unknown` without `when_locked`, LAUNCH-13/14; a media button
+launcher while `locked` or `inactive` without `when_locked`, and every launcher
+while `unknown`, `when_locked = true` included, LAUNCH-13/14; a media button
 while `inactive` — MEDIA-11 gates the transport buttons and R **only in `play_pause`
 mode**, `isMediaButton` in `internal/mixer/mediakeys.go`); OD-1 B's redaction needs it:
 
@@ -145,11 +157,14 @@ mode**, `isMediaButton` in `internal/mixer/mediakeys.go`); OD-1 B's redaction ne
   decision 2026-12-14). Without `name`, an `app` launcher uses the app's name from its
   desktop file ("Starting Discord"). A `command` launcher uses only the program's file
   name, the last part of `command[0]` without folder or arguments ("Started:
-  lights-off"), and a generic "Command started" when that program is a wrapper that
-  says nothing about the command (`sh`, `bash`, `env`, `flatpak`, `nohup`, `pkexec` and
-  the like). The command line and its arguments are never shown: they can hold paths
-  or secrets. For a command, "Started" means only that the program was started, not
-  that the macro did what it should.
+  lights-off"), and a generic "Command started" when that program is one of the
+  wrappers docs/config.md lists (its launcher section names `flatpak`, `sh`, `env`,
+  `python`, …; its blocked-commands section `env`, `nohup`, `pkexec` and similar) —
+  this record references that list so the two never diverge. The unlocked default
+  shows this file name; the launcher's `name` is the safe override when even the file
+  name says too much (Privacy and safety). The command line and its arguments are
+  never shown: they can hold paths or secrets. For a command, "Started" means only
+  that the program was started, not that the macro did what it should.
 - **Transport and R:** the player's resulting state, "<player>: playing" / "paused";
   Stop / Next / Previous may not change playback, so they show as the command sent.
   The label is the **configured `name`** of the owning control — never the
@@ -159,10 +174,11 @@ mode**, `isMediaButton` in `internal/mixer/mediakeys.go`); OD-1 B's redaction ne
   outcomes (INPUT-07, INPUT-08) as text, e.g. "Microphone: live" / "muted (hold)".
 - **Outside mutes (MUTE-07):** an outside unmute taken over while another app is
   soloed is muted again by that solo; the OSD shows the resulting state.
-- **Menu and problem states** (ADR 0051 §7, §4): menu open / page / close and problem
-  patterns as text. Buttons without a function show nothing on screen (debug log
-  only); a Set press swallowed by a held Cycle (ADR 0051 D6 A) must never report a
-  launch.
+- **Menu and problem states** (ADR 0051 §7, §4): menu open / page / close as text;
+  problem notifications (ADR 0021 point 4; ADR 0051 §4's rejected reload and LED-12)
+  go through the notification route only, never a native slot (fact 4). Buttons
+  without a function show nothing on screen (debug log only); a Set press swallowed
+  by a held Cycle (ADR 0051 D6 A) must never report a launch.
 
 ```text
 mixer outcome (volume, confirmed mute, solo, transport, launcher, menu, problem,
@@ -182,9 +198,17 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   device live withdraws it whatever its age. Withdrawal while "Muted" is visible
   corrects the screen through a route that can replace or withdraw it: a notification
   with the stored `replaces_id`, or a mic-slot call with the live percent (which
-  replaces the shared OSD). *Test:* the fake audio server shows the owned device live
-  while a mute update is pending and while "Muted" is visible; what the fake backend
-  shows after the live read is not "Muted".
+  replaces the shared OSD). A live read at **0 %** cannot use the mic slot — `0` would
+  read as "Microphone Muted" again — and a notification cannot replace the native
+  popup, so the correction then is: on Plasma ≤ 6.6 a `showText` with the live text
+  (e.g. "Microphone: live, 0 %"), which replaces the popup's text while the popup
+  itself stays visible until its timeout (nothing can hide it before 6.7 — that
+  exposure is documented, not hidden); from Plasma 6.7 `hide()`, scoped as under OD-1.
+  *Test:* the fake audio server shows the owned device live while a mute update is
+  pending and while "Muted" is visible; what the fake backend shows after the live
+  read is not "Muted". With a live **0 %** read and a native "Microphone Muted" popup
+  up: on the ≤ 6.6 fake `showText` carries the live text and no
+  `microphoneVolumeChanged(0)` is sent; on the ≥ 6.7 fake `hide()` is called.
 - **An unmuted 0 % never uses a native KDE slot.** The output and mic slots read
   `percent <= 0` as muted and the app slot `percent == 0` as "<player> Muted"
   (fact 1), so an unmuted 0 % on any target — output, mic or app — is sent only to
@@ -192,27 +216,50 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   with `[osd] native = true` goes to `Notify`, never to `microphoneVolumeChanged`.
 - **Notification IDs are scoped per target and per daemon owner, and closed IDs are
   forgotten.** A stored `replaces_id` is valid only for the target it was stored for
-  and only while the unique bus name that issued it still owns
-  `org.freedesktop.Notifications`. The sender forgets a stored id when
-  `NotificationClosed(id, reason)` arrives for that id, and forgets **all** stored
-  ids when the owner of `org.freedesktop.Notifications` changes (`NameOwnerChanged`,
-  e.g. a daemon restart); the next send then goes out with `replaces_id = 0`. An id
-  is never reused across daemon owners. A reply arriving after `NotificationClosed`
-  for its id, or after the owner changed, is not stored; its ID is used only for an
-  owner-scoped `CloseNotification` — to withdraw a notification the daemon still
-  shows (OD-1 B) — and then forgotten. *Test:* a daemon that shows the notification
-  before returning its ID; `NotificationClosed` for a stored id (the next `Notify`
-  sends 0); a replacement racing `NameOwnerChanged`; a new owner that would reuse a
-  stored id's value (never sent to it).
+  and only for the unique bus name that issued it while that name still owns
+  `org.freedesktop.Notifications`; a non-zero `replaces_id` is sent only to that
+  unique name, never to the well-known name. The sender forgets a stored id when
+  `NotificationClosed(id, reason)` arrives for that id from the owning unique name,
+  and forgets **all** stored ids only on an owner *replacement* — `NameOwnerChanged`
+  with a non-empty old owner and a different new owner (e.g. a daemon restart); the
+  next send then goes out with `replaces_id = 0`. An *initial activation* —
+  `NameOwnerChanged` from no owner to a new owner, which is what the first `Notify`
+  on a D-Bus-activatable daemon produces (fact 3) — is not a replacement: the
+  in-flight call's reply belongs to the new owner and is stored normally, so the first
+  popup (an LED-12 warning included) is never closed as stale. Replies and
+  `NotificationClosed` signals are matched to the unique name that sent them; a
+  signal from a unique name that does not own the well-known name is ignored. A reply
+  arriving after `NotificationClosed` for its id, or after an owner replacement, is
+  not stored; its ID is used only for an owner-scoped `CloseNotification` — to
+  withdraw a notification the daemon still shows (OD-1 B) — and then forgotten. A
+  reply for an ID that is already closed is discarded. *Test:* a daemon that shows
+  the notification before returning its ID; the first `Notify(0)` activating an
+  activatable daemon with `NameOwnerChanged` (no owner → owner) arriving before the
+  reply — the reply is stored, the next `replaces_id` goes to that unique owner, and
+  an LED-12 warning sent first is not closed; `NotificationClosed` for a stored id
+  (the next `Notify` sends 0); a reply after `NotificationClosed` used only for an
+  owner-scoped `CloseNotification`, then forgotten; a reply for an already-closed id
+  discarded; a `NotificationClosed` from a non-owner unique name ignored; a
+  replacement racing `NameOwnerChanged` (owner A → owner B) discarded — after it all
+  stored ids are forgotten and the next `Notify` uses 0; a new owner that would reuse
+  a stored id's value (never sent to it).
 - **The LED-12 outage notification is never suppressed.** No rule in this record may
   drop, withhold or silence it: not a screen state (while `locked`/`inactive`/
   `unknown` it shows redacted under OD-1 B — withdrawn only together with a redacted
   re-send), not a missing bar or daemon route, and not `[osd] enabled = false`
   (owner decision 2026-12-14: it is a safety warning, not a volume popup). ADR 0051's LED-12 requires this notification; if any rule here were read to
   conflict with ADR 0051, ADR 0051 wins — this record says so explicitly and does not
-  amend ADR 0051. *Test:* while `locked`, an audio outage on an all-microphone layout
-  still opens the notification, redacted; with `[osd] enabled = false` it still
-  opens.
+  amend ADR 0051. The bounded queue never drops it: the warning has its own slot
+  outside the per-target cap and is delivered ahead of queued volume entries. If no
+  daemon owns or can be activated under `org.freedesktop.Notifications` when it is
+  due, the `no notification daemon` warning is logged once per outage and the pending
+  warning is retried when a daemon appears (`NameOwnerChanged`); it follows ADR
+  0051's outage lifecycle — sent when the outage opens (the first `AudioLost`, after
+  the 2 s wait) and withdrawn only when an `AudioSnapshot` closes the outage.
+  *Test:* while `locked`, an audio outage on an all-microphone layout still opens the
+  notification, redacted; with `[osd] enabled = false` and a daemon available it
+  still opens; under queue pressure (slow daemon, full queue) it is still delivered;
+  with no daemon at all it is logged once per outage and re-sent when one appears.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -260,22 +307,30 @@ while `unlocked`, while `locked`/`inactive` only with `when_locked = true`
 `play_pause` mode send nothing while `inactive` (MEDIA-11, ADR 0030). The OSD never
 makes a blocked launcher look started — it shows only the reported outcome.
 
-While the screen is `locked`, `inactive` or `unknown`, the **bar and the percentage
-still show**; actions show as generic text ("muted", "volume", "solo") with **no app
-or target names**.
+While the screen is `locked`, `inactive` or `unknown`, the **percentage still shows,
+and the bar where the route supports one** (the native slot's bar, the `value` hint
+where the daemon draws one); actions show as generic text ("muted", "volume",
+"solo") with **no app or target names**.
 
 **Entry behaviour into `locked`/`inactive`/`unknown` (exactly):**
 
-1. queued feedback is not dropped — it is sent redacted (bar and percentage kept,
-   names stripped);
+1. queued feedback is not dropped — it is sent redacted (the percentage and any
+   supported bar kept, names stripped);
 2. an in-flight call is not cancelled (D-Bus has no cancel); its late reply is used
-   only to close or replace that one notification, redacted;
+   only to close or replace that one notification, redacted — and a reply arriving
+   after the call timeout expired is still used once, owner-scoped, for a
+   `CloseNotification` of that one notification. Residual exposure, documented: if no
+   reply ever arrives, the named notification cannot be withdrawn and stays visible
+   until it expires (on GNOME 47 the lock screen shows it, `unlockDialog.js`
+   L131–158);
 3. a named notification already visible is withdrawn (`CloseNotification`) and, if
    still relevant, re-sent redacted;
 4. KDE native OSD withdrawal follows its version limits: through Plasma 6.6 no slot
    can hide the OSD (`hideOsd` private, v6.6.0 `osd.h` L55–56) and it hides by itself
    after its timeout (v6.2.0 `osd.cpp` L304–322); from Plasma 6.7 `hide()` is public
-   (v6.7.0 `osd.h` L50) and is called on entry.
+   (v6.7.0 `osd.h` L50) and is called on entry — but only if Apptrol itself showed
+   the last native OSD within that OSD's timeout: the shell OSD is shared, so
+   `hide()` may hide another program's OSD and is not called otherwise.
 
 **On the way back to `unlocked`: nothing is re-sent retroactively** — a withdrawn
 notification stays withdrawn until a new event arrives.
@@ -315,16 +370,19 @@ r8 = { command = ["handy", "--toggle-transcription"], name = "Voice typing" }
 record = { command = ["~/bin/lights-off"], when_locked = true }   # "Started: lights-off"
 ```
 
-While the screen is `locked`/`inactive`/`unknown` no name is shown (OD-1 B):
-"launcher started". The name is shown text only; it changes nothing about how the
-launcher runs or is matched.
+While the screen is `locked`/`inactive`/`unknown` no name is shown (OD-1 B); the
+launcher outcomes keep generic text: "launcher started" only for a successful start,
+"launcher blocked" for a gate-blocked press, "launcher skipped" when the running
+check found it running, "launcher not started" when inconclusive or failed. The
+`name` is shown text only; it changes nothing about how the launcher runs or is
+matched.
 
 **OD-2. Text-only volume feedback where no daemon draws the bar. Decided: A.** #31
 does not approve a "without a volume bar" exception, and the spec makes hints
 optional: stock GNOME Shell's daemon ignores `value` (fact 3), and stock Plasma's
-notification popup does not render it as a bar either (unverified — fact 3), so on
-stock GNOME and stock Plasma the volume feedback is text-only (mute, transport and
-launcher results still show as text). In the notification the target name and actual
+notification popup is expected to render no bar either (an unverified expectation —
+fact 3), so on stock GNOME and stock Plasma the volume feedback is text-only (mute,
+transport and launcher results still show as text). In the notification the target name and actual
 percentage go in the **summary** (required); daemons that draw a bar (mako, dunst,
 swaync) get the `value` hint.
 
@@ -372,9 +430,13 @@ of "Launchers" above apply. No other keys; per-event toggles would be noise.
 Notifications and OSD text carry only the configured app name (from `config.toml`,
 chosen by the user), the percentage and the action ("muted", "solo", …). Never
 media titles, the player-supplied MPRIS `Identity`, command lines, file paths,
-hostnames or any secret — media titles are personal data (AGENTS.md §1). While the
-screen is locked, inactive or unknown, OD-1 B decides what may be shown: the bar and
-percentage, never app or target names.
+hostnames or any secret — media titles are personal data (AGENTS.md §1). One defined
+exception: the unlocked default label of a `command` launcher is the program's file
+name (the last part of `command[0]`, never the folder or the arguments) — a script's
+file name can itself reveal something sensitive, so the launcher's `name` is the
+safe override. While the screen is locked, inactive or unknown, OD-1 B decides what
+may be shown: the percentage and any supported bar, never app, target or launcher
+names.
 
 ## Dependencies
 
@@ -391,9 +453,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
 **KDE hardware:**
 
 1. Slider on **two distinct targets**: default route — one notification with app
-   name and actual percentage in the summary and the `value` hint sent (stock
-   Plasma's popup draws no bar, so text-only there — OD-2); with
-   `[osd] native = true`, the native slot per fact 4.
+   name and actual percentage in the summary and the `value` hint sent; record the
+   Plasma version and whether the stock popup rendered a bar (the expectation is
+   text-only, unverified — OD-2); with `[osd] native = true`, the native slot per
+   fact 4.
 2. `max_volume = 150` at the top: with the opt-in and the two-argument slot
    introspected, 150 % on the output slot; else the summary "<app>: 150 %" (the app
    and mic slots cap at 100) — checks the chosen route.
@@ -410,10 +473,11 @@ rendering; what a real look-and-feel draws is the desktop trials.
    delivers the final value, no stacking.
 8. Vary ownership of the **bus name** `org.kde.plasmashell` (the interface name is
    `org.kde.osdService`): signature re-probed, fallback notification (text-only on
-   stock Plasma, which draws no bar), one debug line.
-9. `[osd] enabled = false`: nothing on screen from this record; LEDs and audio work;
-   whether the LED-12 problem notification still reports an audio outage is the open
-   point — the recommendation is that it does.
+   stock Plasma — expected, unverified), one debug line.
+9. `[osd] enabled = false`: nothing on screen from this record except the LED-12
+   outage notification, which still opens while a daemon is available (decided: never
+   silenced), following ADR 0051's outage lifecycle — out after the first `AudioLost`
+   and the 2 s wait, withdrawn by an `AudioSnapshot`; LEDs and audio work.
 10. OSD disabled in the Plasma shell settings: the default route is unaffected; with
     `[osd] native = true` the native calls render nothing — the opt-in's trade-off.
 11. No daemon owning `org.freedesktop.Notifications`: if activatable, one ID-0 call
@@ -423,10 +487,13 @@ rendering; what a real look-and-feel draws is the desktop trials.
     never the title or the player's `Identity`.
 13. Lock with a named notification visible and another call in flight: OD-1 B entry —
     the named notification is withdrawn and re-sent redacted if still relevant,
-    queued feedback goes out redacted, the in-flight reply only closes or replaces
-    redacted; on KDE ≥ 6.7 `hide()` is called, ≤ 6.6 the OSD times out by itself; a
-    LED-12 outage notification shows redacted, never suppressed; unlocking re-sends
-    nothing; gates unchanged (LAUNCH-13/14).
+    queued feedback goes out redacted, the in-flight reply (also one arriving after
+    the call timeout) only closes or replaces that one notification redacted; on KDE
+    ≥ 6.7 `hide()` is called only if Apptrol showed the last native OSD within its
+    timeout, ≤ 6.6 the OSD times out by itself; a redacted LED-12 outage
+    notification still shows while locked, and with `[osd] enabled = false` a warning
+    still opens while a daemon is available (ADR 0051's outage lifecycle); unlocking
+    re-sends nothing; gates unchanged (LAUNCH-13/14).
 
 **Private bus, fake daemons** (`dbus-run-session`, ADR 0017; QA-13's
 `APPTROL_DBUS_TEST=1`):
@@ -437,18 +504,25 @@ rendering; what a real look-and-feel draws is the desktop trials.
    owner, re-probe on owner change, fallback when a KDE call errors; an unmuted 0 %
    on any target goes to `Notify`, never to a native slot.
 2. replaces_id races and closed ids: a daemon that shows the notification before
-   returning its ID; `NotificationClosed` for a stored id forgets it — the next
-   `Notify` sends `replaces_id` 0; a reply after `NotificationClosed` is used only
-   for an owner-scoped `CloseNotification`, then forgotten; a replacement racing
-   `NameOwnerChanged` is discarded; after an owner change of
-   `org.freedesktop.Notifications` (daemon restart) all stored ids are forgotten and
-   the next `Notify` uses 0 — an id is never reused across daemon owners.
+   returning its ID; the first `Notify(0)` activating an activatable daemon with
+   `NameOwnerChanged` (no owner → owner) arriving before the reply — the reply is
+   stored, the next `replaces_id` goes to that unique owner, and an LED-12 warning
+   sent first is not closed; `NotificationClosed` for a stored id forgets it — the
+   next `Notify` sends `replaces_id` 0; a reply after `NotificationClosed`, or after
+   the call timeout, is used only for an owner-scoped `CloseNotification`, then
+   forgotten; a reply for an already-closed id is discarded; a `NotificationClosed`
+   from a unique name that does not own the well-known name is ignored; a
+   replacement racing `NameOwnerChanged` (owner A → owner B) is discarded — after it
+   all stored ids are forgotten and the next `Notify` uses 0; an id is never reused
+   across daemon owners.
 3. Session-bus reconnect with the same textual unique name handed out: all stored ids
    and pending replies invalidated; the first `Notify` after the reconnect sends
    `replaces_id` 0.
 4. Fake audio server: the owned mic's confirmation is withdrawn while a mute update
    is pending and while "Muted" is visible; what the fake backend shows after the
-   live read is not "Muted".
+   live read is not "Muted". A live 0 % read with a native "Microphone Muted" popup
+   up sends `showText` with the live text on the ≤ 6.6 fake and `hide()` on the
+   ≥ 6.7 fake — never `microphoneVolumeChanged(0)`.
 5. Slow fake daemon: two button results and two faders behind one slow call (queue
    rule holds); a fast drag ending in a mute press shows the mute last.
 6. A Set press swallowed by a held Cycle sends no "Starting <app>".
@@ -465,14 +539,18 @@ rendering; what a real look-and-feel draws is the desktop trials.
    GNOME Shell with Apptrol's bus name — on 47/49 expect `AccessDenied`, logged once
    at debug with a fixed `exception.message` (40.0 has no sender check); the runtime
    uses notifications.
-3. Mute: "muted" text; `[osd] enabled = false`: no volume popup (the LED-12 open
-   point aside).
+3. Mute: "muted" text; `[osd] enabled = false`: no volume popup, but the LED-12
+   outage notification still opens while a daemon is available (never silenced),
+   following ADR 0051's outage lifecycle.
 4. `dbus-monitor` during a fader move: coalescing as on KDE.
 5. With mako, dunst or swaync running instead of the stock daemon (on GNOME or KDE):
-   confirm the `value` bar; stock Plasma's popup draws none (unverified).
+   confirm the `value` bar; on stock Plasma the popup is expected to draw none
+   (unverified).
 6. Lock with a named notification visible and another call in flight: OD-1 B entry
    behaviour (withdraw, re-send redacted if still relevant; nothing re-sent on
-   unlock); gates unchanged (ADR 0024, ADR 0030).
+   unlock); a redacted LED-12 outage notification still shows while locked, and with
+   `[osd] enabled = false` a warning still opens while a daemon is available
+   (ADR 0051's outage lifecycle); gates unchanged (ADR 0024, ADR 0030).
 
 ## Order of work
 
@@ -483,7 +561,8 @@ rendering; what a real look-and-feel draws is the desktop trials.
    ADR 0015/0017) — bus-name detection plus per-owner introspection, routed outcomes,
    the rules above, notification route by default.
 2. Config: `[osd] enabled` (default `true`) and `[osd] native` (default `false`) in
-   `internal/config`, and the `docs/config.md` rows.
+   `internal/config`, the optional launcher `name` (string) on buttons in
+   `[layouts.<name>.buttons]`, and the `docs/config.md` rows.
 3. Service: forward interpreted outcomes, gate decisions and adapter results (not raw
    input or actions) to the sender, asynchronously, never blocking the loop.
 4. Tests: unit tests with a fake behind the interface (QA-06); integration on a
@@ -508,6 +587,9 @@ rendering; what a real look-and-feel draws is the desktop trials.
   notification; launcher buttons get an optional `name` for their feedback, with the
   app's name or the program's file name as the default.
 - **Left open:** the exact wording per event, settled in the implementation PR.
+- **On acceptance:** the native-first wording in #31 and `docs/roadmap.md` must be
+  updated to the decided route A (notification default, KDE native opt-in) — not
+  edited while this record is Proposed.
 
 ## Sources (checked 2026-12-14)
 
