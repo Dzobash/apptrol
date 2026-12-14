@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/audio/pulse"
@@ -532,6 +533,7 @@ func (s *service) statusText() string {
 		text = "controller not found"
 	}
 	if column, name, playing := s.m.SoloStatus(); column != 0 {
+		name = oneLineName(name)
 		if !playing {
 			name += " not playing"
 		}
@@ -541,6 +543,27 @@ func (s *service) statusText() string {
 		text += fmt.Sprintf(" · %d controls assigned", s.controls)
 	}
 	return text
+}
+
+// oneLineName keeps a configured display name on one line for systemd's
+// STATUS= message without altering the name stored in config or mixer (SVC-13,
+// ADR 0007). Any run of control characters or Unicode line/paragraph separators
+// becomes a single space, and surrounding spaces are trimmed.
+func oneLineName(s string) string {
+	var b strings.Builder
+	inControl := false
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			if !inControl && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			inControl = true
+			continue
+		}
+		inControl = false
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // updateStatus sends the Status line when its text changed. It always starts
