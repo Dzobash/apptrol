@@ -240,7 +240,7 @@ func TestDESK02_MEDIA09_DisconnectEndsPauseHoldAndStaleTimerCannotAffectReplacem
 
 	// Stale timer arriving during the outage is ignored and logs nothing.
 	w.notices = nil
-	w.do(PlayerPauseSettled(stale))
+	w.do(Elapsed(stale))
 	w.wantLEDs(2, false, false, false)
 	w.wantPlayLED(false)
 	if got := w.noticesNamed("pause shown on the LEDs"); len(got) != 0 {
@@ -253,7 +253,7 @@ func TestDESK02_MEDIA09_DisconnectEndsPauseHoldAndStaleTimerCannotAffectReplacem
 	w.wantLEDs(2, false, false, true)
 	w.wantPlayLED(true)
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused})
-	w.do(PlayerPauseSettled(stale))
+	w.do(Elapsed(stale))
 	w.wantLEDs(2, false, false, true)
 	w.wantPlayLED(true)
 

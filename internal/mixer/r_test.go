@@ -141,12 +141,12 @@ func TestMEDIA09_PhonePlayersDoNotLightR(t *testing.T) {
 // ---- a short pause does not blink R and ▶ (MEDIA-09, ADR 0033) ----------------
 
 // pauseDelayOver models the service's timer: the delay of the player's latest
-// HoldPauseLED is over.
+// The pause wait requested by After is over.
 func (w *world) pauseDelayOver(busName string) {
 	w.t.Helper()
 	for i := len(w.holds) - 1; i >= 0; i-- {
-		if w.holds[i].BusName == busName {
-			w.do(PlayerPauseSettled{BusName: busName, Seq: w.holds[i].Seq})
+		if w.holds[i].Reason == WaitPlayerPause && w.holds[i].Key == busName {
+			w.do(Elapsed(w.holds[i]))
 			return
 		}
 	}
@@ -199,7 +199,7 @@ func TestMEDIA09_AnOldDelayDoesNotEndANewerPause(t *testing.T) {
 	first := w.holds[0]
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPlaying})
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused}) // a second seek
-	w.do(PlayerPauseSettled{BusName: tab.BusName, Seq: first.Seq})        // the first timer fires
+	w.do(Elapsed(first))                                                  // the first timer fires
 	w.wantLEDs(2, false, false, true)                                     // the second pause has not lasted yet
 	w.pauseDelayOver(tab.BusName)
 	w.wantLEDs(2, false, false, false)
@@ -215,7 +215,7 @@ func TestMEDIA09_StoppedAndRemovedPlayersDarkenAtOnce(t *testing.T) {
 	w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused})
 	w.do(PlayerRemoved{BusName: tab.BusName})
 	w.wantLEDs(2, false, false, false)
-	w.do(PlayerPauseSettled{BusName: tab.BusName, Seq: w.holds[0].Seq}) // a timer for a gone player
+	w.do(Elapsed(w.holds[0])) // a timer for a gone player
 	w.wantLEDs(2, false, false, false)
 }
 
@@ -285,7 +285,7 @@ func TestMEDIA09_ATimerOfARemovedPlayerDoesNotEndTheHoldOfItsReplacement(t *test
 			old := w.holds[0]
 			replace(w, tab)
 			w.do(PlayerStatusChanged{BusName: tab.BusName, Status: StatusPaused}) // the new player's first pause
-			w.do(PlayerPauseSettled{BusName: tab.BusName, Seq: old.Seq})          // the old timer fires
+			w.do(Elapsed(old))                                                    // the old timer fires
 			w.wantLEDs(2, false, false, true)
 			w.pauseDelayOver(tab.BusName)
 			w.wantLEDs(2, false, false, false)
@@ -302,7 +302,7 @@ func TestMEDIA09_LOG15_AnIgnoredPlayersPauseLogsNoLEDMessage(t *testing.T) {
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPaused})
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPlaying}) // a short pause
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPaused})
-	w.do(PlayerPauseSettled{BusName: phonePlayer.BusName, Seq: 2}) // the live hold's timer: without the fix it would log "pause shown on the LEDs"
+	w.do(Elapsed{Reason: WaitPlayerPause, Key: phonePlayer.BusName, Seq: 2})
 	if len(w.holds) != 0 {
 		t.Errorf("pause delays asked for an ignored player = %v, want none", w.holds)
 	}

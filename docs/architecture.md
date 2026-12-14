@@ -53,8 +53,9 @@ How the service is put together. Decisions and their reasons are in
 | Package | Responsibility |
 |---|---|
 | `cmd/apptrol` | Command line: `run`, `list` (whole or one section, LAUNCH-16), `check`, `test`, `version`; wires everything together |
-| `internal/service` | Event loop; the `Controller`, `Audio`, `Desktop`, `Power`, `Launcher` and `Status` interfaces; turns mixer actions into adapter calls; keeps the Status line up to date; the Record LED's flash (the mixer has no clock); config reload and its warnings, each logged by its text or with its own message and attributes; shutdown |
+| `internal/service` | Event loop; the `Controller`, `Audio`, `Desktop`, `Power`, `Launcher` and `Status` interfaces; turns mixer actions into adapter calls; owns the LED driver and the mixer's wait timers; keeps the Status line up to date; config reload and its warnings, each logged by its text or with its own message and attributes; shutdown |
 | `internal/mixer` | Core logic (pure): matching streams, inputs, output devices and media players to controls, following default inputs and outputs, device ownership, device volume, positions, `max_volume`, user mutes, solo, held microphone buttons and talk-over, R, media keys, launcher presses, what is blocked in each screen state, LED computation |
+| `internal/leds` | LED shapes and frames, short answers such as the Record flash, and scheduling animation and retries in the service loop (LED-10, ADR 0051) |
 | `internal/controller` | MIDI decoding; the nanoKONTROL2 CC/LED map, including which buttons have LEDs |
 | `internal/controller/rawmidi` | Linux raw MIDI backend: discovery by sound card id, plug/unplug, read/write; lets go of the controller and takes it back (ADR 0029) |
 | `internal/audio/pulse` | PulseAudio-protocol backend for PipeWire (`pipewire-pulse`): playback streams, capture devices and output devices, their volume and mute; default inputs and outputs and their changes; output channel positions and ratios; input/output ownership guards; reconnects; `apptrol list` data |
@@ -700,19 +701,39 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   later (ADR 0018, notes). They go dark only after a player has stayed `Paused` for
   500 ms, so the 60–100 ms pauses a browser makes while you seek with the mouse do not
   blink them (MEDIA-09, ADR 0033). The mixer has no clock: a pause it did not ask for
-  becomes the action `HoldPauseLED{BusName, Seq}`; the service runs a timer
-  (`playerPauseDelay`) and sends `PlayerPauseSettled{BusName, Seq}` back through the
-  event channel, and the mixer ignores it unless `Seq` names the player's running
-  hold (a counter of the whole mixer, so a player that comes back under the same bus name
-  never matches its predecessor's timer). A pause started by R or ▶ darkens the LEDs at once, and buttons always
-  act on the player's real status; only the LEDs wait.
+  requests an `After{Reason, Key, Seq}` wait with reason `WaitPlayerPause` and
+  the bus name as its key. The service runs a timer and returns `Elapsed` with
+  the same fields. The mixer accepts only the pending sequence for that reason
+  and key. Sequences come from one counter for all waits, so a player that comes
+  back under the same bus name never matches its predecessor's timer (ADR 0051).
+  A pause started by R or ▶ darkens the LEDs at once. Buttons always act on
+  the player's actual status.
+
+## LED frames
+
+```text
+mixer ── pattern changes, answers, resend requests ──► LED driver (service loop)
+                                                                  │
+                              100 ms grid, answer ticks, retries ──┤
+                                                                  ▼
+                                                      changed LED levels via MIDI
+```
+
+The mixer decides one underlying pattern per LED. The driver shares one 100 ms
+grid across endless patterns and gives each short answer its own first tick. It
+times the 300 ms Record flash (LAUNCH-08) and shows the latest underlying pattern
+when the flash ends. Re-sends clear the driver's record of successful writes,
+including on delayed re-sends and when configuration is applied (LED-07,
+LED-09). Failed writes are retried even when the frame is steady. The driver
+stops waking when there is no animation or write to retry, and suspends while
+the controller is disconnected or released (LED-10, ADR 0051).
 
 ## Sleep and wake-up
 
 While the computer sleeps (suspend or hibernation), its USB ports lose power. The
 controller starts again on wake-up with every LED off, but the kernel keeps the device and
 Apptrol's open raw MIDI file: no disconnect is seen, so the re-send after a connect
-(LED-07) does not run, and the mixer, which sends only changed LEDs, would leave them dark.
+(LED-07) does not run. The LED driver needs a wake-up event to resend the frame.
 
 - **Hearing the wake-up:** `internal/session` connects to the system bus
   (`DBUS_SYSTEM_BUS_ADDRESS`, or `/run/dbus/system_bus_socket`) and subscribes to
@@ -721,7 +742,7 @@ Apptrol's open raw MIDI file: no disconnect is seen, so the re-send after a conn
   the same login session (ADR 0023).
 - **Sending the LEDs:** after a wake-up the adapter sends `mixer.SystemResumed` at once and
   after 0.5, 2 and 5 seconds, while the controller starts; going to sleep again stops the
-  repeats. The mixer sends every LED for each one (LED-09).
+  repeats. The mixer requests a fresh frame for each one (LED-09).
 - **Its own connection:** separate from the session bus connection, so either can be lost
   without the other. Without a system bus Apptrol logs a warning and reconnects;
   everything else works.

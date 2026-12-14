@@ -1,0 +1,191 @@
+package leds
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+type write struct {
+	led string
+	on  bool
+}
+
+func recordingDriver(writes *[]write) *Driver[string] {
+	return NewDriver(func(led string, on bool) error {
+		*writes = append(*writes, write{led, on})
+		return nil
+	})
+}
+
+func wantWrites(t *testing.T, writes *[]write, want ...write) {
+	t.Helper()
+	if !reflect.DeepEqual(*writes, want) {
+		t.Errorf("writes = %v, want %v", *writes, want)
+	}
+	*writes = nil
+}
+
+func drawAfter(t *testing.T, d *Driver[string], delay time.Duration) {
+	t.Helper()
+	start := time.Now()
+	select {
+	case tick := <-d.Wake():
+		if got := tick.Sub(start); got != delay {
+			t.Errorf("wake after %v, want %v", got, delay)
+		}
+		d.Draw()
+	case <-time.After(delay + time.Millisecond):
+		t.Fatal("driver did not wake")
+	}
+}
+
+// Blinkers use the same phase even when set at different times, and the last
+// steady update stops the ticker (LED-10, ADR 0051, ADR 0015).
+func TestLED10_BlinkSharesTheGridAndStopsWhenIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("S1", Blink)
+		d.Draw()
+		wantWrites(t, &writes, write{"S1", true})
+		for range 4 {
+			drawAfter(t, d, step)
+			wantWrites(t, &writes)
+		}
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"S1", false})
+
+		<-time.After(step / 2)
+		d.Set("S2", Blink)
+		d.Draw()
+		wantWrites(t, &writes, write{"S2", false}) // already in the dark half
+		drawAfter(t, d, step/2)
+		for range 4 {
+			drawAfter(t, d, step)
+		}
+		wantWrites(t, &writes, write{"S1", true}, write{"S2", true})
+
+		d.Set("S1", On)
+		d.Set("S2", On)
+		d.Draw()
+		wantWrites(t, &writes)
+		if d.Wake() != nil {
+			t.Error("unchanged steady LEDs left the ticker running")
+		}
+	})
+}
+
+// A new answer clears the old LED, starts at its own beginning, and uncovers
+// changes made underneath it (LED-10, ADR 0051, ADR 0015).
+func TestLED10_AnswerReplacementAndLatestPattern(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("R1", Off)
+		d.Set("R2", Off)
+		d.Draw()
+		wantWrites(t, &writes, write{"R1", false}, write{"R2", false})
+		d.StartAnswer("R1", Triple)
+		d.Draw()
+		wantWrites(t, &writes, write{"R1", true})
+		drawAfter(t, d, step)
+		wantWrites(t, &writes)
+
+		<-time.After(step / 2)
+		d.StartAnswer("R2", Triple)
+		d.Draw()
+		wantWrites(t, &writes, write{"R1", false}, write{"R2", true})
+		d.Set("R2", On)
+		d.Draw()
+		wantWrites(t, &writes)
+		for i := 1; i <= 12; i++ {
+			drawAfter(t, d, step)
+			switch i {
+			case 2, 6, 10:
+				wantWrites(t, &writes, write{"R2", false})
+			case 4, 8, 12:
+				wantWrites(t, &writes, write{"R2", true})
+			default:
+				wantWrites(t, &writes)
+			}
+		}
+		if d.Wake() != nil {
+			t.Error("ended answer left the ticker running")
+		}
+	})
+}
+
+// The mixer can end an answer without knowing whether it still exists
+// (LED-10, ADR 0051, ADR 0015).
+func TestLED10_EndAnswerIsUnconditional(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.StartAnswer("record", Flash)
+		d.Draw()
+		wantWrites(t, &writes, write{"record", true})
+		d.EndAnswer()
+		d.Draw()
+		wantWrites(t, &writes, write{"record", false})
+		d.EndAnswer()
+		d.Draw()
+		wantWrites(t, &writes)
+		if d.Wake() != nil {
+			t.Error("canceled answer left the ticker running")
+		}
+	})
+}
+
+// A full resend clears the write cache even during an answer and preserves its
+// phase (LED-07, LED-09, LED-10, ADR 0051, ADR 0015).
+func TestLED10_ResendDrawsTheCurrentFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("R1", On)
+		d.Set("M1", Off)
+		d.StartAnswer("R1", Triple)
+		d.Draw()
+		wantWrites(t, &writes, write{"R1", true}, write{"M1", false})
+		drawAfter(t, d, step)
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"R1", false})
+		for range 2 {
+			d.Resend()
+			d.Draw()
+			wantWrites(t, &writes, write{"R1", false}, write{"M1", false})
+		}
+		drawAfter(t, d, step)
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"R1", true})
+	})
+}
+
+// A failed write is retried in an otherwise steady frame. The retry omits
+// LEDs already sent successfully (LED-10, ADR 0051, ADR 0015).
+func TestLED10_FailedSendRetriesWhileSteady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		fail := true
+		d := NewDriver(func(led string, on bool) error {
+			writes = append(writes, write{led, on})
+			if led == "M1" && fail {
+				fail = false
+				return errors.New("temporary write failure")
+			}
+			return nil
+		})
+		d.Set("M1", On)
+		d.Set("M2", Off)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", true}, write{"M2", false})
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"M1", true})
+		if d.Wake() != nil {
+			t.Error("successful retry left the ticker running")
+		}
+	})
+}

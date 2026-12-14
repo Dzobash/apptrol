@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
 
@@ -37,6 +38,11 @@ func (m *Mixer) launch(a *actions, b LED) {
 		return
 	}
 	a.add(LaunchApp{Button: b, Launch: l})
+	if b.Transport == Record {
+		// Confirm the launch request, independently of the launcher's result
+		// (LAUNCH-08, LED-10, ADR 0051).
+		a.add(StartLEDAnswer{LED: b, Answer: leds.Flash})
+	}
 }
 
 // lockedLaunch returns the attributes of a launcher pressed while locked.

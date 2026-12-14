@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Dzobash/apptrol/examples"
@@ -379,6 +380,13 @@ func (e *env) write(cfg string) {
 func (e *env) statePath() string { return filepath.Join(e.dir, "state", "state.json") }
 
 func (e *env) start() *env {
+	e.run()
+	e.waitLog("Apptrol running")
+	<-e.session.ready
+	return e
+}
+
+func (e *env) run() *env {
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
 	o := Options{
@@ -408,8 +416,6 @@ func (e *env) start() *env {
 	}
 	go func() { e.done <- Run(ctx, o) }()
 	e.t.Cleanup(e.stop)
-	e.waitLog("Apptrol running")
-	<-e.session.ready
 	return e
 }
 
@@ -623,32 +629,85 @@ m8     = { mode = "hold_to_talk", talk_over = true }
 	e.waitApplied(mixer.SetDeviceMute{Device: goxlr.Name, Muted: false})
 }
 
+// Record still lights immediately for 300 ms, and a second press restarts
+// that interval without a dark pulse (LAUNCH-08, LED-10, ADR 0051, ADR 0015).
 func TestLAUNCH08_RecordStartsItsAppAndFlashes(t *testing.T) {
-	e := newEnv(t, testConfig+`
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig+`
 [layouts.default.buttons]
 record = { app = "discord" }
-`).start()
-	rec := mixer.LED{Transport: mixer.Record}
-	e.eventually("Record LED off at start", func() bool { return e.ctl.setCount(rec) > 0 && !e.ctl.led(rec) })
-	before := e.ctl.setCount(rec)
-	e.send(mixer.TransportPressed{Button: mixer.Record})
-	e.eventually("launch", func() bool { return e.launcher.count() == 1 })
-	e.eventually("flash on", func() bool { return e.ctl.setCount(rec) > before })
-	e.eventually("flash off", func() bool { return e.ctl.setCount(rec) >= before+2 && !e.ctl.led(rec) })
+`).run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond) // startup's delayed audio resend
+		synctest.Wait()
+		rec := mixer.LED{Transport: mixer.Record}
+		if e.ctl.setCount(rec) == 0 || e.ctl.led(rec) {
+			t.Fatal("Record LED must start off")
+		}
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		if e.launcher.count() != 1 || !e.ctl.led(rec) {
+			t.Fatal("Record press did not launch and immediately light its LED")
+		}
+		<-time.After(299 * time.Millisecond)
+		synctest.Wait()
+		if !e.ctl.led(rec) {
+			t.Fatal("Record flash ended before 300 ms")
+		}
+		<-time.After(time.Millisecond)
+		synctest.Wait()
+		if e.ctl.led(rec) {
+			t.Fatal("Record LED stayed lit past 300 ms")
+		}
+
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		<-time.After(150 * time.Millisecond)
+		synctest.Wait()
+		on, off := e.ctl.onCount(rec), e.ctl.offCount(rec)
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		synctest.Wait()
+		<-time.After(299 * time.Millisecond)
+		synctest.Wait()
+		if e.launcher.count() != 3 || !e.ctl.led(rec) || e.ctl.onCount(rec) != on || e.ctl.offCount(rec) != off {
+			t.Fatal("second press during the flash did not extend it without flickering")
+		}
+		<-time.After(time.Millisecond)
+		synctest.Wait()
+		if e.ctl.led(rec) {
+			t.Fatal("restarted Record flash did not end after 300 ms")
+		}
+	})
 }
 
+// On every wake-up resend, including repeats, the driver must forget
+// successful writes from before the event (LED-09, LED-10, ADR 0051, ADR 0015).
 func TestLED09_WakeUpSendsEveryLEDAgain(t *testing.T) {
-	e := newEnv(t, testConfig).start()
-	s8 := mixer.LED{Button: mixer.ButtonS, Column: 8}
-	// Sent on connect, on the audio snapshot and on the resync after it.
-	e.eventually("startup LEDs", func() bool { return e.ctl.setCount(s8) >= 3 })
-	e.ctl.mu.Lock()
-	e.ctl.leds = map[mixer.LED]bool{} // the controller lost power while the computer slept
-	e.ctl.mu.Unlock()
-	e.session.in <- mixer.SystemResumed{}
-	e.eventually("mic column lit again", func() bool {
-		return e.ctl.led(s8) && e.ctl.led(mixer.LED{Button: mixer.ButtonM, Column: 8}) &&
-			e.ctl.led(mixer.LED{Button: mixer.ButtonR, Column: 8})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond)
+		synctest.Wait()
+		for i := range 2 {
+			e.ctl.mu.Lock()
+			clear(e.ctl.leds) // the controller reset its LEDs
+			e.ctl.mu.Unlock()
+			e.session.in <- mixer.SystemResumed{}
+			synctest.Wait()
+			e.ctl.mu.Lock()
+			count := len(e.ctl.leds)
+			e.ctl.mu.Unlock()
+			if want := mixer.NumColumns*3 + len(mixer.AllTransport); count != want {
+				t.Errorf("wake-up resend %d wrote %d LEDs, want %d", i+1, count, want)
+			}
+			for _, b := range []mixer.ButtonKind{mixer.ButtonS, mixer.ButtonM, mixer.ButtonR} {
+				if l := (mixer.LED{Button: b, Column: 8}); !e.ctl.led(l) {
+					t.Errorf("%s dark after wake-up resend %d", l, i+1)
+				}
+			}
+		}
 	})
 }
 
@@ -885,17 +944,30 @@ func TestCTRL07_Coalesce(t *testing.T) {
 }
 
 func TestLED07_LEDsResentAfterAudioReconnect(t *testing.T) {
-	e := newEnv(t, testConfig).start()
-	s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
-	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
-	e.eventually("S1 lit", func() bool { return e.ctl.led(s1) })
-	before := e.ctl.setCount(s1)
-	// The audio server comes back: the LEDs are sent at once and once more later.
-	e.send(e.audio.snapshot)
-	e.eventually("S1 sent twice more", func() bool { return e.ctl.setCount(s1) >= before+2 })
-	if !e.ctl.led(s1) {
-		t.Error("S1 dark after the audio server came back")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond)
+		synctest.Wait()
+		s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})
+		synctest.Wait()
+		before := e.ctl.setCount(s1)
+		// The audio server comes back: the LEDs are sent at once and once more
+		// later even though the driver's last successful frame is identical
+		// (LED-07, LED-10, ADR 0051, ADR 0015).
+		e.send(e.audio.snapshot)
+		synctest.Wait()
+		if got := e.ctl.setCount(s1) - before; got != 1 || !e.ctl.led(s1) {
+			t.Errorf("immediate audio resend wrote S1 %d times, want one lit write", got)
+		}
+		<-time.After(20 * time.Millisecond)
+		synctest.Wait()
+		if got := e.ctl.setCount(s1) - before; got != 2 || !e.ctl.led(s1) {
+			t.Errorf("delayed audio resend wrote S1 %d times in total, want two lit writes", got)
+		}
+	})
 }
 
 // checkHandler fails the test for any record that breaks ADR 0016: every
