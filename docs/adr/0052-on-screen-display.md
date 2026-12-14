@@ -141,8 +141,15 @@ mode**, `isMediaButton` in `internal/mixer/mediakeys.go`); OD-1 B's redaction ne
 - **Launchers:** "Starting <app>" only after the launch was attempted; "already
   running; skipped" when the check found the app; "could not tell whether <app> runs;
   not started" when inconclusive (LAUNCH-07); "not started" on failure
-  (`app_start_failed`). A command-only launcher never shows its command line — only a
-  generic label.
+  (`app_start_failed`). The label is the launcher's own `name` when set (owner
+  decision 2026-12-14). Without `name`, an `app` launcher uses the app's name from its
+  desktop file ("Starting Discord"). A `command` launcher uses only the program's file
+  name, the last part of `command[0]` without folder or arguments ("Started:
+  lights-off"), and a generic "Command started" when that program is a wrapper that
+  says nothing about the command (`sh`, `bash`, `env`, `flatpak`, `nohup`, `pkexec` and
+  the like). The command line and its arguments are never shown: they can hold paths
+  or secrets. For a command, "Started" means only that the program was started, not
+  that the macro did what it should.
 - **Transport and R:** the player's resulting state, "<player>: playing" / "paused";
   Stop / Next / Previous may not change playback, so they show as the command sent.
   The label is the **configured `name`** of the owning control — never the
@@ -200,13 +207,12 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
 - **The LED-12 outage notification is never suppressed.** No rule in this record may
   drop, withhold or silence it: not a screen state (while `locked`/`inactive`/
   `unknown` it shows redacted under OD-1 B — withdrawn only together with a redacted
-  re-send), not a missing bar or daemon route, and not `[osd] enabled = false` (the
-  single open point; the recommendation is no — it is a safety warning, not a volume
-  popup). ADR 0051's LED-12 requires this notification; if any rule here were read to
+  re-send), not a missing bar or daemon route, and not `[osd] enabled = false`
+  (owner decision 2026-12-14: it is a safety warning, not a volume popup). ADR 0051's LED-12 requires this notification; if any rule here were read to
   conflict with ADR 0051, ADR 0051 wins — this record says so explicitly and does not
   amend ADR 0051. *Test:* while `locked`, an audio outage on an all-microphone layout
   still opens the notification, redacted; with `[osd] enabled = false` it still
-  opens (per the recommendation).
+  opens.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -288,15 +294,30 @@ already requires a desktop notification for an audio outage when all eight colum
 are microphones (no column left for the LED pattern, LED-12). This record sends it
 from the same sender in `internal/desktop` over the notification route. No rule in
 this record suppresses it — not a screen state (while `locked`/`inactive`/`unknown`
-it shows redacted under OD-1 B), not a missing bar or daemon route; whether
-`[osd] enabled = false` also silences it is the single open point below. If any rule
+it shows redacted under OD-1 B), not a missing bar or daemon route, and not
+`[osd] enabled = false` (decided below). If any rule
 here were read to conflict with ADR 0051, ADR 0051 wins; this record says so
 explicitly and does not amend ADR 0051.
 
-**Still open (the single open point):** does `[osd] enabled = false` also silence the
-LED-12 outage notification? The coordinator recommends **no** — it is a safety
-warning, not a volume popup. In any case, LED-12 is never suppressed while the screen
-is `locked`/`inactive`/`unknown`: under OD-1 B it shows redacted.
+**LED-12 and `enabled = false` (decided 2026-12-14): no.** `[osd] enabled = false`
+switches off the volume, mute, button and launcher feedback, but never the LED-12
+outage notification: it is a safety warning, the only way to learn of an outage when
+no LED is left for it. While the screen is `locked`/`inactive`/`unknown` it shows
+redacted under OD-1 B.
+
+**Launcher names (decided 2026-12-14).** Every launcher button gets an optional
+`name`, shown in its feedback instead of the default label (see "Launchers" above):
+
+```toml
+[layouts.default.buttons]
+r6 = { command = ["ydotool", "key", "29:1", "20:1", "20:0", "29:0"], name = "New tab" }
+r8 = { command = ["handy", "--toggle-transcription"], name = "Voice typing" }
+record = { command = ["~/bin/lights-off"], when_locked = true }   # "Started: lights-off"
+```
+
+While the screen is `locked`/`inactive`/`unknown` no name is shown (OD-1 B):
+"launcher started". The name is shown text only; it changes nothing about how the
+launcher runs or is matched.
 
 **OD-2. Text-only volume feedback where no daemon draws the bar. Decided: A.** #31
 does not approve a "without a volume bar" exception, and the spec makes hints
@@ -340,10 +361,11 @@ to fixed text, everything else to one fixed `other D-Bus error`.
 
 `docs/config.md` reserves `[osd]` for Phase 1.7. Two keys — `enabled` (bool, default
 `true`; #31 asks for a switch to turn the feedback *off*) and `native` (bool, default
-`false`; the decided opt-in of route A for the KDE native slots of fact 4). Whether
-`enabled = false` also silences the LED-12 problem notification is the single open
-point (recommendation: no — see Owner decisions). No other keys; per-event toggles
-would be noise.
+`false`; the decided opt-in of route A for the KDE native slots of fact 4).
+`enabled = false` never silences the LED-12 problem notification (Owner decisions).
+One key outside `[osd]`: an optional `name` (string) on launcher buttons in
+`[layouts.<name>.buttons]`, the label their feedback shows; without it, the defaults
+of "Launchers" above apply. No other keys; per-event toggles would be noise.
 
 ## Privacy and safety
 
@@ -482,8 +504,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
   opt-in via `[osd] native = true`), OD-1 (B, redact, with the entry behaviour
   above) and OD-2 (A — text-only where no daemon draws a bar, percentage always in
   the summary).
-- **Left open:** whether `enabled = false` also silences the LED-12 notification
-  (recommendation: no); the exact wording per event.
+- **Also decided on 2026-12-14:** `enabled = false` never silences the LED-12
+  notification; launcher buttons get an optional `name` for their feedback, with the
+  app's name or the program's file name as the default.
+- **Left open:** the exact wording per event, settled in the implementation PR.
 
 ## Sources (checked 2026-12-14)
 
