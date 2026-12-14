@@ -710,6 +710,22 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   such a copy is ignored (debug `media player name change not sent by the bus;
   ignored`). No bus call is made for any of this (MEDIA-01, MEDIA-07, ADR 0018, #277,
   #278).
+  The fence covers what happened before an answer. A change the adapter has not
+  handled yet, still queued behind the turn that reads a player, is caught by one more
+  `GetNameOwner` after each successful read, before the player is published: the
+  startup scan's, a new owner's and a retry's. It is asked after the read, so a
+  handover during the read is caught too, and it has the usual 2-second timeout. The
+  bus handles one request at a time and sends its messages in that order, so a change
+  it handled before this answer is already queued, with a lower number:
+  - the same owner: the player is published, and the answer becomes the name's fence,
+    so a handover and back during the read is skipped;
+  - another owner, or `NameHasNoOwner`: the player is not published (debug `media
+    player not published; its name has another owner now`); the known owner and the
+    fence stay, so the queued change from that owner still applies next and reads the
+    new owner, or ends the name;
+  - no answer or any other error: the player is published, as without the check (debug
+    `media player owner check failed; publishing it`). A failed check never drops a
+    player.
 
   ```text
   bus:      "" → A,  A → B  (both queued)    scan: GetNameOwner(x) = B → x on B, fence after them
@@ -718,16 +734,25 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   live:     B → C    old B  = B → applied          x removed from B, C read, x on C
   forged:   B → D    sender :1.66, not the bus → ignored
   ```
+  ```text
+  queued:  x "" → A,  x A → B     (A still answers through its unique name)
+  "" → A   applied: A read, GetNameOwner(x) = B → A not published
+  A → B    old A = known A → applied: x removed (no event, A was never published),
+           B read, GetNameOwner(x) = B → B published
+  ```
   The session loop handles one signal or one due retry per turn and sends its events
-  before the next turn, so a release reaches the mixer as soon as it is handled. A
-  retry reads only while its owner is still the known one, so a handover already
-  handled ends the wait.
-  One limit remains, as for every D-Bus client: a change the bus has sent but the
-  adapter has not handled yet cannot be known. Until it is handled the name stays with
-  the known owner, and R's command goes to that owner's connection. When a due retry
-  and a queued handover of its name are both ready, the loop can take the retry first,
-  and a former owner that still answers is then published until the handover is
-  handled on a later turn. Both correct themselves when the queued change is handled.
+  before the next turn, so a release reaches the mixer as soon as it is handled. Within
+  a handover's turn, the old owner's `PlayerRemoved` goes out before the new owner is
+  read, so while that read takes up to 2 seconds, R cannot reach the old owner through
+  the name it lost; the new owner's `PlayerAdded` follows after its read. A retry reads
+  only while its owner is still the known one, so a handover already handled ends the
+  wait; one still queued, also when the loop takes the retry first, is caught by the
+  owner check.
+  One limit remains, as for every D-Bus client: a change the bus handles after its
+  answer to the owner check cannot be known yet. A player confirmed by that answer is
+  published, and until the change's signal is handled R's command goes to that owner's
+  connection; the change applies when its signal arrives. Nothing on the client side
+  can know a change the bus has not made yet.
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it

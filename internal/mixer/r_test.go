@@ -835,6 +835,48 @@ func TestMEDIA09_AKnownNameOfSeveralReadAgainWaitsForThePauseDelay(t *testing.T)
 	})
 }
 
+// The desktop adapter sends a handover's PlayerRemoved at once, and the new
+// owner's PlayerAdded only after the new owner's read, up to 2 s later. In
+// between, R must not reach the former owner through the name it lost; a
+// former owner that keeps another name keeps its program's state, pause hold
+// included, and the new owner starts fresh (MEDIA-07, MEDIA-09, ADR 0018,
+// ADR 0033, #278).
+func TestMEDIA07_AHandoverRemovedBeforeTheNewOwnerIsAddedKeepsTheState(t *testing.T) {
+	const program, other = ":1.7", ":1.9"
+	a := withConn(player("firefox.a", "Multi", ""), program)
+	b := withConn(player("firefox.b", "Multi", ""), program)
+
+	t.Run("the program's only name", func(t *testing.T) {
+		w := started(t)
+		w.do(PlayerSnapshot{Players: []Player{a}})
+		w.do(PlayerRemoved{BusName: a.BusName})
+		w.wantLEDs(2, false, false, false)
+		w.press(ButtonR, 2)
+		w.wantCommands() // nothing for the former owner
+		w.do(PlayerAdded{Player: withConn(a, other)})
+		w.wantLEDs(2, false, false, true)
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: other, Command: CommandPause})
+	})
+
+	t.Run("the program keeps another name", func(t *testing.T) {
+		w := started(t)
+		w.do(PlayerSnapshot{Players: []Player{a, b}})
+		w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPaused}) // from outside: a pause delay for :1.7
+		w.do(PlayerRemoved{BusName: a.BusName})
+		w.wantLEDs(2, false, false, true) // b still holds the program's pause
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: b.BusName, Connection: program, Command: CommandPlay})
+
+		w.do(PlayerAdded{Player: withConn(a, other)})
+		// The program's pause delay settles b only; a plays on :1.9.
+		w.pauseDelayOver(program)
+		w.wantLEDs(2, false, false, true)
+		w.press(ButtonR, 2)
+		w.wantCommands(PlayerCommand{BusName: a.BusName, Connection: other, Command: CommandPause})
+	})
+}
+
 // A command carries the connection of the program the mixer chose it for, so
 // the adapter reaches that program even when the selected name has moved to
 // another program that the mixer has not heard of yet. R sends one command per

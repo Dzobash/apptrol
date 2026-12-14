@@ -205,7 +205,7 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   sent by the bus; ignored`). A retry reads only when its owner is still the known
   one; otherwise its wait ends (debug `media player wait ended; its name has another
   owner now`). The session loop handles one signal or one retry per turn and sends its
-  events at once, so a release is never held behind later reads. No bus call is added.
+  events at once, so a release is never held behind later reads. The fence adds no bus call.
   The scan's own queued acquisition no longer reads a player again, so the extra
   series of retries of the 2026-11-22 note is gone too.
 
@@ -215,7 +215,27 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   A → B    before the fence → skipped
   B → C    old B = B → applied           B removed, C read
   ```
-  Known limit: a change the bus has sent but Apptrol has not handled yet cannot be
-  known, as for any D-Bus client. Until it is handled, the name stays with the known
-  owner; and a due retry the loop takes before a queued handover of its name can
-  publish the former owner, if it still answers, until that handover is handled.
+  Later the same day, after review: before a player is published (the scan's, a new
+  owner's or a retry's), the adapter asks the bus once more for its name's owner
+  (`GetNameOwner`, after the property read, with the usual timeout), as the fence
+  covers only what happened before an answer. A handover already made but still queued,
+  or made during the read, then has a lower number than this answer. The same owner is
+  published, and the answer becomes the name's fence; another owner, or
+  `NameHasNoOwner`, is not published (debug `media player not published; its name has
+  another owner now`), and the queued change from the known owner then applies and
+  reads the new owner; no answer or any other error publishes the player, as before
+  (debug `media player owner check failed; publishing it`), so a failed check never
+  drops a player. It costs one short bus call per published player. A handover's
+  `PlayerRemoved` now reaches the mixer before the new owner's read starts, not after
+  it, so R cannot reach the old owner through a lost name for up to 2 seconds. Only
+  the bus's `NameOwnerChanged` counts, and only a `PropertiesChanged` from
+  `/org/mpris/MediaPlayer2`.
+
+  ```text
+  queued:  x "" → A,  x A → B     (A still answers)
+  "" → A   A read, GetNameOwner(x) = B → not published
+  A → B    applied: B read, GetNameOwner(x) = B → B published
+  ```
+  Known limit: a change the bus makes after its answer to the owner check cannot be
+  known yet, as for any D-Bus client. The player that answer confirmed is published,
+  and R's command goes to its connection, until the change's signal is handled.

@@ -802,8 +802,9 @@ func TestIntegration_MEDIA01_AHandoverWhileWaitingAddsTheNewOwner(t *testing.T) 
 
 // A name can move to another connection between its NameOwnerChanged and the
 // read of its properties. The read goes to the owner the event named, so the
-// new owner's status never lands in the old connection's player (MEDIA-01,
-// ADR 0018, #278).
+// new owner's status never lands in the old connection's player, and the bus's
+// answer after the read names the new owner, so the old one is not published
+// at all (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func TestIntegration_MEDIA01_PropertiesAreReadFromTheOwnerNamedInTheEvent(t *testing.T) {
 	requireBus(t)
 	name := mprisPrefix + "apptroltest_moved"
@@ -815,12 +816,14 @@ func TestIntegration_MEDIA01_PropertiesAreReadFromTheOwnerNamedInTheEvent(t *tes
 	requestName(t, second, name, dbus.NameFlagReplaceExisting)
 
 	// The tracker handles first's queued acquisition only now, after the move.
-	b := New(slog.New(slog.NewTextHandler(&syncBuffer{}, nil)), "")
+	log := &syncBuffer{}
+	b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "")
 	tr := newTracker(context.Background(), b, connect(t))
-	p, ok := tr.add(name, first.Names()[0], 0)
-	want := mixer.Player{BusName: name, Connection: first.Names()[0], Identity: "First", Status: "Playing"}
-	if !ok || p != want {
-		t.Errorf("add(%s, first owner) = %+v, %v; want %+v", name, p, ok, want)
+	if p, ok := tr.add(name, first.Names()[0], 0); ok {
+		t.Errorf("add(%s, first owner) = %+v, published; want not published, the name is the second's", name, p)
+	}
+	if !strings.Contains(log.String(), "media player not published; its name has another owner now") {
+		t.Errorf("no debug log for the former owner:\n%s", log.String())
 	}
 }
 
