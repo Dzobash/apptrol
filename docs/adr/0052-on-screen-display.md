@@ -272,7 +272,7 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   |---|---|---|
   | 1 | O no longer owns the name, or the bus reconnected | discard |
   | 2 | N is an id currently stored by O for any target | nothing — N already names a live, wanted notification; a stale reply never closes it |
-  | 3 | O reported N closed while this call was outstanding | nothing is stored or closed; if T is the LED-12 warning, it is still due, and it has no stored id and no other outstanding call, it is re-sent with `replaces_id = 0` |
+  | 3 | O reported N closed while this call was outstanding | nothing is stored or closed (for the LED-12 warning, the LED-12 check then decides whether to send it again) |
   | 4 | the call is marked | `CloseNotification(N)` once, sent to O; then forgotten |
   | 5 | otherwise | store N for T |
 
@@ -291,7 +291,13 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   `Notify(0)` shown by the daemon but unanswered at lock — one redacted copy is sent
   (item 5) and the named one closed when its reply comes (row 4); LED-12 call A
   timed out, retry B stored, B dismissed, then A's reply — row 4 closes A and the
-  warning is sent again (the LED-12 check); an
+  warning is sent again (the LED-12 check); LED-12 call A timed out, retry B
+  stored, B dismissed while A has not replied — sent again at once (A no longer
+  counts as in flight); A timed out, retry B errors, then A's reply after its own
+  `NotificationClosed` during the error delay — nothing is sent until the 30 s
+  delay ends; a redacted update to a stored id times out, a named update to the
+  same id succeeds, then the redacted reply arrives — the id stays flagged and is
+  withdrawn at the next lock; an
   LED-12 retry stored, then the earlier call's reply after its own
   `NotificationClosed` — no re-send (row 3, a copy is stored); two timeouts, then an
   owner replacement in the same outage — the warning is sent to the new owner; a
@@ -315,25 +321,29 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   one of its calls is handled by the reply table above:
   - it becomes **due** after the first `AudioLost` and 2 s without an `AudioSnapshot`,
     and is sent then with `replaces_id = 0`;
-  - while due, it must be on screen. One check enforces this: **after every event
-    that touches the warning** — a reply (any row), a `NotificationClosed` for it, a
-    call error, an owner change or a daemon appearing — if it is still due and has
-    no stored id and no outstanding call, it is sent with `replaces_id = 0`. This
-    covers a close reported before its reply (row 3), a dismissed copy, a copy
-    closed by row 4 because a newer call was sent, an owner replacement, and a
-    daemon that appears when none was reachable. Its own initial activation is not
-    a reason to send: its call is still outstanding. After a call **error** the
-    check waits 30 s before sending (next item);
-  - when its `Notify` returns an **error**, the daemon showed nothing: it is re-sent
-    every 30 s while due. When its `Notify` **times out**, Apptrol cannot know
-    whether the daemon showed it: it is re-sent **once** (the timed-out call is
-    then marked, so if its reply comes, row 4 closes that copy), and after a second
-    timeout to the same owner the timeout re-sends stop — the `notification not
-    sent` line is logged. This limit covers only re-sends after a timeout: a close
-    reported by the daemon and an owner replacement still trigger a send, and a new
-    owner starts with a fresh timeout count. Residual limit, documented: a daemon that shows the warning but
-    never replies leaves at most two copies, which Apptrol cannot close (they expire
-    or the user dismisses them); a daemon that accepts the call but shows nothing
+  - while due, it must be on screen. **One check** enforces this, and it is the
+    only place that re-sends the warning. It runs after every event that touches
+    the warning — a reply (any row of the table), a `NotificationClosed` for it, a
+    call error, a call timeout, an owner change, a daemon appearing, or the error
+    delay ending — and sends it with `replaces_id = 0` when **all** of these hold:
+    1. it is due;
+    2. it has no stored id;
+    3. no call for it is **in flight** — a call past its timeout no longer counts
+       here (its reply is still handled by the table when it comes, and row 4 closes
+       that copy if a newer one was sent);
+    4. no **error delay** is running — after a call error the daemon showed
+       nothing, and the next send waits 30 s;
+    5. fewer than two calls to the current owner have **timed out in a row** — the
+       count is reset by any successful reply or `NotificationClosed` from that
+       owner and by a new owner; when the limit is reached the `notification not
+       sent` line is logged.
+    This covers a close reported before its reply (row 3), a dismissed copy (also
+    while an older call is past its timeout), a copy closed by row 4, an owner
+    replacement and a daemon that appears when none was reachable. Its own initial
+    activation is not a reason to send: its call is still in flight. Residual
+    limit, documented: a daemon that shows the warning but never replies leaves at
+    most two copies on screen, which Apptrol cannot close (they expire or the user
+    dismisses them); a daemon that accepts the call but shows nothing
     (fact 3) cannot be detected;
   - it stops being **due** only when an `AudioSnapshot` ends the outage; then it is
     withdrawn: `CloseNotification` with its stored id, owner-scoped, and its
@@ -415,8 +425,9 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
    its owner, then forgotten. A stored id may show a name from the moment any
    update sent with it (the `Notify` that created it, or a later one through
    `replaces_id`) carried a name, and keeps that flag until a name-free update for
-   it is **answered** successfully — a name-free update that failed or is still
-   outstanding does not clear it. This includes an id that a named update re-used
+   it is **answered** successfully and no newer update for that id was sent
+   after it — a name-free update that failed, is still outstanding, or was
+   overtaken by a newer update does not clear it. This includes an id that a named update re-used
    and that is not yet answered;
 3. every outstanding named call — in flight, or past its timeout with its reply
    still possible — is not cancelled (D-Bus has no cancel); entry marks it. Because
