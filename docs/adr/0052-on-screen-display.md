@@ -216,7 +216,13 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   current mute request, re-checked right before the call is sent; a read showing that
   device live withdraws it whatever its age. Withdrawal while "Muted" is visible
   corrects the screen on the route that showed it: a notification is replaced with
-  its stored `replaces_id`. A native "Microphone Muted" popup (default mic only,
+  its stored `replaces_id`. If the "Muted" `Notify` has not been answered yet, the
+  daemon may already show it but Apptrol has no id: the correction waits as that
+  target's newest queued entry (one call in flight per target) and goes out with
+  the id as soon as the reply stores it; if the "Muted" call passes its timeout
+  first, the correction goes out at once with `replaces_id = 0`, which marks the
+  "Muted" call, so its reply, if it comes, closes that copy (row 4). Either way,
+  after the reply only the corrected text is on screen. A native "Microphone Muted" popup (default mic only,
   fact 4) is always corrected with **one** `showText` carrying the live text (e.g.
   "Microphone: live, 40 %" or "Microphone: live, 0 %"), whatever the live level and
   on every Plasma version: a text slot cannot read 0 as muted and has no 100 % cap.
@@ -297,7 +303,13 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   `NotificationClosed` during the error delay — nothing is sent until the 30 s
   delay ends; a redacted update to a stored id times out, a named update to the
   same id succeeds, then the redacted reply arrives — the id stays flagged and is
-  withdrawn at the next lock; an
+  withdrawn at the next lock; a named update to stored id N times out, a newer
+  name-free update to N is answered, the screen locks, then the named reply comes —
+  row 2 keeps N and the name-free text stays; LED-12: timeout, error, 30 s delay,
+  timeout — the check sends again (the error reset the count); a "Muted"
+  notification shown before its reply, then a live read — after the reply only the
+  corrected text is shown, both when the reply comes within the timeout and after
+  it; an
   LED-12 retry stored, then the earlier call's reply after its own
   `NotificationClosed` — no re-send (row 3, a copy is stored); two timeouts, then an
   owner replacement in the same outage — the warning is sent to the new owner; a
@@ -334,8 +346,9 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     4. no **error delay** is running — after a call error the daemon showed
        nothing, and the next send waits 30 s;
     5. fewer than two calls to the current owner have **timed out in a row** — the
-       count is reset by any successful reply or `NotificationClosed` from that
-       owner and by a new owner; when the limit is reached the `notification not
+       count is reset by any reply from that owner — success **or error**, since
+       both prove it answers — by a `NotificationClosed` from it, and by a new
+       owner; when the limit is reached the `notification not
        sent` line is logged.
     This covers a close reported before its reply (row 3), a dismissed copy (also
     while an older call is past its timeout), a copy closed by row 4, an owner
@@ -430,12 +443,14 @@ where the daemon draws one); actions show as generic text ("muted", "volume",
    overtaken by a newer update does not clear it. This includes an id that a named update re-used
    and that is not yet answered;
 3. every outstanding named call — in flight, or past its timeout with its reply
-   still possible — is not cancelled (D-Bus has no cancel); entry marks it. Because
-   item 2 has already forgotten every id a named update may have used, row 2 of the
-   reply table never keeps such an id: its reply is discarded if its owner was
-   replaced (row 1), stores nothing if its id is already closed (row 3), and is
-   otherwise closed once (row 4) — a harmless second close when item 2 already
-   closed the same id. Residual exposure, documented: if no reply ever arrives and
+   still possible — is not cancelled (D-Bus has no cancel); entry marks it. Its
+   reply goes through the reply table like any other: discarded if its owner was
+   replaced (row 1); **kept by row 2** if its id is still stored — which after
+   item 2 happens only when a newer name-free update to that id was answered, and
+   the daemon applies one connection's calls in the order they were sent (D-Bus
+   delivers them in order), so the screen shows that newer name-free text; nothing
+   if its id is already closed (row 3); otherwise closed once (row 4) — a harmless
+   second close when item 2 already closed the same id. Residual exposure, documented: if no reply ever arrives and
    the call was a new notification (`replaces_id = 0`), Apptrol never learns its id
    and cannot withdraw it; it stays visible until it expires (on GNOME 47 the lock
    screen shows it, `unlockDialog.js` L131–158);
