@@ -215,6 +215,8 @@ func parseButtons(layout string, raw map[string]rawButton, l Layout, apps map[st
 					errs.add("%s: %q needs an app, or an output with player, on %s; %s holds the %s %q", at(name), b.Mode, slider, slider, app.Type, app.ID)
 				case b.Mode == ModePlayPause && !assigned:
 					errs.add("%s: %q needs an app, or an output with player, on %s; nothing is assigned there", at(name), b.Mode, slider)
+				case b.Mode == ModeShowPlayer:
+					errs.add("%s.mode: %q works only on marker_set (use %s, or app or command to start an app)", at(name), b.Mode, orList(valid))
 				default:
 					errs.add("%s.mode: %q is not valid here (use %s, or app or command to start an app)", at(name), b.Mode, orList(valid))
 				}

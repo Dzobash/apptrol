@@ -137,7 +137,7 @@ func TestCFG25_RejectsInvalidMarkerSetModes(t *testing.T) {
 		{`marker_set = { mode = "show_player", app = "a" }`, "buttons.marker_set: set either a launcher (app or command) or a mode"},
 		{`marker_set = { mode = "off", when_locked = true }`, "buttons.marker_set.when_locked: only a launcher"},
 		{`record = { mode = "show_player" }`, "buttons.record: this button only starts apps"},
-		{`r1 = { mode = "show_player" }`, `buttons.r1.mode: "show_player" is not valid`},
+		{`r1 = { mode = "show_player" }`, `buttons.r1.mode: "show_player" works only on marker_set`},
 		{`m8 = { mode = "show_player" }`, `buttons.m8.mode: "show_player" is not valid`},
 	} {
 		t.Run(tc.buttons, func(t *testing.T) {

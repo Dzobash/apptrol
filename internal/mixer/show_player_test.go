@@ -78,6 +78,15 @@ func TestMEDIA13_ShowsTheMediaKeyPlayer(t *testing.T) {
 					t.Errorf("%s = %v, want %q", key, got, want)
 				}
 			}
+			if tc.wantControl == "" {
+				// A player on no control names no layout, control or target (LOG-15).
+				got := w.noticeAttrs(shownPlayerMsg)
+				for _, key := range []string{logattr.KeyLayout, logattr.KeyControl, logattr.KeyAppID, logattr.KeyApp, logattr.KeyAppType} {
+					if v, ok := got[key]; ok {
+						t.Errorf("%s = %v on a player with no control, want no such attribute", key, v)
+					}
+				}
+			}
 		})
 	}
 }

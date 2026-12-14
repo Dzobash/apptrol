@@ -133,6 +133,9 @@ Type: Manual
 
 **Setup**
 
+- [ ] Close every other media player (music apps, video players, other browsers), so
+  the browser is the only one: otherwise a player that played more recently answers
+  instead of R1.
 - [ ] One browser player is open and paused. Wait for R1 and ▶ to go dark.
 - [ ] Marker Set is unset. Note the time for reading the journal.
 

@@ -743,6 +743,7 @@ Rules checked on load (each problem is reported on its own line):
 - Unknown button names and modes are rejected.
 - `m` and `s` settings need an input on that column's slider; they cannot start apps.
 - `play_pause` needs an app on the column's slider, or an output with `player`.
+- `show_player` is only for `marker_set`.
 - `talk_over = true` is only for M buttons; `if_running` only for launchers.
 - `cough` together with `hold_to_talk` is rejected: release M to mute.
 - A `command` from the list of blocked commands below is rejected.
