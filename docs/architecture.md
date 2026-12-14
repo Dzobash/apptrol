@@ -706,7 +706,17 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   command; the adapter sends it to the connection, and to the bus name only for a
   player without one. R sends one command per program, so a name that moved to another
   program before the mixer handled the handover must not take the command with it
-  (MEDIA-04, MEDIA-07, ADR 0018, #278).
+  (MEDIA-04, MEDIA-07, ADR 0018, #278). Unique names are unique only on one bus: Run
+  numbers each connection, every player and its commands carry that number, and
+  `Apply` drops a command from an earlier connection with a debug log. After a bus
+  restart a button press can still be queued before `DesktopDisconnected`, and the
+  new bus may have given the old unique name to another program (DESK-02, MEDIA-04,
+  ADR 0018, #278).
+
+  ```text
+  bus 1: player P is :1.5  →  restart  →  bus 2: another program is :1.5
+  R chosen for P (session 1), applied while session 2 runs  →  dropped
+  ```
 - **LEDs from players:** R and ▶ follow the players' `PlaybackStatus`, which arrives
   milliseconds after a command, not the audio stream, which apps pause only seconds
   later (ADR 0018, notes). They go dark only after a player has stayed `Paused` for
@@ -721,9 +731,13 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   program: they share one status and one wait, which still ends the hold if the
   name it started under is removed meanwhile (#278). A pause started by R or ▶
   darkens the LEDs at once. A name that is read again while the mixer already knows it
-  (the startup scan found it, then its queued first acquisition reads it) is not a
-  change the player made: its status is the program's status at once, with no wait
-  (MEDIA-09, ADR 0033, #278). Buttons always act on the player's actual status.
+  (the startup scan found it, then its queued first acquisition reads it) is a reread,
+  and a reread can observe a real short pause, such as a seek at that moment. For a
+  program with only that name the status shows at once, with no wait, as before names
+  were grouped. For a program with more names it goes through the pause wait like any
+  change, because the queued `Paused` of the other names finds the status already
+  `Paused` and could no longer start it (MEDIA-09, ADR 0033, #278). Buttons always
+  act on the player's actual status.
 
 ## LED frames
 

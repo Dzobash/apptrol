@@ -226,9 +226,15 @@ type SetStreamVolume struct {
 // command there, so it still reaches the chosen program when BusName has moved
 // to another one that the mixer has not heard of yet (MEDIA-04, MEDIA-07,
 // ADR 0018, #278).
+//
+// BusSession is the player's Player.BusSession. The adapter drops a command
+// whose bus session is not its current one: after a bus restart, the old
+// Connection can belong to another program (DESK-02, MEDIA-04, ADR 0018,
+// #278).
 type PlayerCommand struct {
 	BusName    string
 	Connection string
+	BusSession uint64
 	Command    string // one of the Command constants
 }
 

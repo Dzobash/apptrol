@@ -141,6 +141,13 @@ func runBus(t *testing.T, address string) *harness {
 	return h
 }
 
+// session is the Bus's current session number, which the players it finds
+// carry (DESK-02, #278).
+func (h *harness) session() uint64 {
+	_, session := h.bus.current()
+	return session
+}
+
 func (h *harness) next() mixer.Event {
 	h.t.Helper()
 	select {
@@ -179,7 +186,7 @@ func TestIntegration_MEDIA01_PlayersAreFoundAndFollowed(t *testing.T) {
 	// Found at connect, with their properties.
 	snap := h.snapshot()
 	got, ok := find(snap.Players, spotify.name)
-	want := mixer.Player{BusName: spotify.name, Connection: spotify.conn.Names()[0], Identity: "Spotify", DesktopEntry: "spotify", Status: "Playing"}
+	want := mixer.Player{BusName: spotify.name, Connection: spotify.conn.Names()[0], BusSession: h.session(), Identity: "Spotify", DesktopEntry: "spotify", Status: "Playing"}
 	if !ok || got != want {
 		t.Fatalf("snapshot %v, want it to contain %+v", snap.Players, want)
 	}
@@ -192,7 +199,7 @@ func TestIntegration_MEDIA01_PlayersAreFoundAndFollowed(t *testing.T) {
 
 	// A player that appears later, without DesktopEntry (like Chrome).
 	chrome := newPlayer(t, "apptroltest_chromium.instance42", "Chrome", "", "Stopped")
-	want = mixer.Player{BusName: chrome.name, Connection: chrome.conn.Names()[0], Identity: "Chrome", Status: "Stopped"}
+	want = mixer.Player{BusName: chrome.name, Connection: chrome.conn.Names()[0], BusSession: h.session(), Identity: "Chrome", Status: "Stopped"}
 	if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 		t.Fatalf("new player: %v, want PlayerAdded %+v", ev, want)
 	}
@@ -226,7 +233,7 @@ func TestIntegration_MEDIA01_OneConnectionWithTwoPlayerNames(t *testing.T) {
 	if reply, err := first.conn.RequestName(second, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("RequestName(%s) = %v, %v", second, reply, err)
 	}
-	want := mixer.Player{BusName: second, Connection: owner, Identity: "Multi", Status: "Paused"}
+	want := mixer.Player{BusName: second, Connection: owner, BusSession: h.session(), Identity: "Multi", Status: "Paused"}
 	if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 		t.Fatalf("second name: %v, want PlayerAdded %+v", ev, want)
 	}
@@ -297,7 +304,7 @@ func TestIntegration_MEDIA01_ASilentPlayerDoesNotHideOthers(t *testing.T) {
 	if _, ok := find(snap.Players, silent); ok {
 		t.Errorf("snapshot %v contains the silent player", snap.Players)
 	}
-	want := mixer.Player{BusName: healthy.name, Connection: healthy.conn.Names()[0], Identity: "Healthy", Status: "Paused"}
+	want := mixer.Player{BusName: healthy.name, Connection: healthy.conn.Names()[0], BusSession: h.session(), Identity: "Healthy", Status: "Paused"}
 	if got, ok := find(snap.Players, healthy.name); !ok || got != want {
 		t.Fatalf("snapshot %v, want it to contain %+v; log:\n%s", snap.Players, want, h.log.String())
 	}
@@ -363,12 +370,41 @@ func startDaemon(t *testing.T, address string) *exec.Cmd {
 	}
 }
 
+// connectAt opens a connection of the test's own to the bus at address
+// (DESK-02, #278).
+func connectAt(t *testing.T, address string) *dbus.Conn {
+	t.Helper()
+	conn, err := dbus.Connect(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// The bus restarts, and the new bus gives the unique name of a player of the
+// old bus to another program. A command the mixer chose for the old player
+// before it handled DesktopDisconnected is dropped, so that program, which
+// never owned the chosen name, is not paused; a command chosen on the new bus
+// still goes out (DESK-02, MEDIA-04, MEDIA-07, ADR 0018, #278).
 func TestIntegration_DESK02_ReconnectsAfterTheBusRestarts(t *testing.T) {
 	requireBus(t)
 	address := "unix:path=" + filepath.Join(t.TempDir(), "bus")
 	daemon := startDaemon(t, address)
+	// Some connections first, so the player's unique name comes after the
+	// names Apptrol and startDaemon take on the new bus.
+	for range 4 {
+		connectAt(t, address)
+	}
+	chosen := mprisPrefix + "apptroltest_restart_chosen"
+	chosenConn := connectAt(t, address)
+	exportPlayer(t, chosenConn, chosen, "Chosen", "", "Playing")
+	requestName(t, chosenConn, chosen, 0)
 	h := runBus(t, address)
-	h.snapshot()
+	old, ok := find(h.snapshot().Players, chosen)
+	if !ok {
+		t.Fatalf("the snapshot lacks %s; log:\n%s", chosen, h.log.String())
+	}
 
 	_ = daemon.Process.Kill()
 	_ = daemon.Wait()
@@ -377,6 +413,47 @@ func TestIntegration_DESK02_ReconnectsAfterTheBusRestarts(t *testing.T) {
 	}
 	startDaemon(t, address)
 	h.snapshot() // reconnected: the players are listed again
+	if h.session() == old.BusSession {
+		t.Fatalf("the new connection kept session %d", old.BusSession)
+	}
+
+	// Another program gets the old player's unique name on the new bus.
+	var reuse *dbus.Conn
+	for range 32 {
+		if c := connectAt(t, address); c.Names()[0] == old.Connection {
+			reuse = c
+			break
+		}
+	}
+	if reuse == nil {
+		t.Fatalf("the new bus never gave out %s", old.Connection)
+	}
+	other := mprisPrefix + "apptroltest_restart_other"
+	otherPlayer := exportPlayer(t, reuse, other, "Other", "", "Playing")
+	requestName(t, reuse, other, 0)
+	ev := h.next()
+	if added, ok := ev.(mixer.PlayerAdded); !ok || added.Player.BusName != other {
+		t.Fatalf("after the other program took its name: %v, want PlayerAdded %s", ev, other)
+	}
+
+	// R was pressed for the old player before the mixer handled the restart.
+	stale := mixer.PlayerCommand{BusName: chosen, Connection: old.Connection, BusSession: old.BusSession, Command: mixer.CommandPause}
+	if err := h.bus.Apply(stale); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForLog("media player command dropped", chosen)
+	// A command chosen on the new bus reaches the other program; the stale
+	// Pause, sent before it, would have shown up as Paused.
+	fresh := mixer.PlayerCommand{BusName: other, Connection: old.Connection, BusSession: h.session(), Command: mixer.CommandStop}
+	if err := h.bus.Apply(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if ev = h.next(); ev != (mixer.PlayerStatusChanged{BusName: other, Status: "Stopped"}) {
+		t.Fatalf("after the commands: %v, want only the new bus's Stop; log:\n%s", ev, h.log.String())
+	}
+	if got := otherPlayer.props.GetMust(ifacePlayer, "PlaybackStatus"); got != "Stopped" {
+		t.Errorf("the other program = %q, want Stopped", got)
+	}
 	for _, msg := range []string{"lost the connection to the session bus", "desktop_bus_lost"} {
 		if !strings.Contains(h.log.String(), msg) {
 			t.Errorf("log lacks %q:\n%s", msg, h.log.String())
@@ -393,20 +470,20 @@ func TestIntegration_MEDIA04_PlayAndPauseReachThePlayer(t *testing.T) {
 	h := runBus(t, "")
 	h.snapshot()
 
-	if err := h.bus.Apply(mixer.PlayerCommand{BusName: spotify.name, Command: mixer.CommandPlay}); err != nil {
+	if err := h.bus.Apply(mixer.PlayerCommand{BusName: spotify.name, BusSession: h.session(), Command: mixer.CommandPlay}); err != nil {
 		t.Fatal(err)
 	}
 	if ev := h.next(); ev != (mixer.PlayerStatusChanged{BusName: spotify.name, Status: "Playing"}) {
 		t.Fatalf("after Play: %v", ev)
 	}
-	if err := h.bus.Apply(mixer.PlayerCommand{BusName: spotify.name, Command: mixer.CommandPause}); err != nil {
+	if err := h.bus.Apply(mixer.PlayerCommand{BusName: spotify.name, BusSession: h.session(), Command: mixer.CommandPause}); err != nil {
 		t.Fatal(err)
 	}
 	if ev := h.next(); ev != (mixer.PlayerStatusChanged{BusName: spotify.name, Status: "Paused"}) {
 		t.Fatalf("after Pause: %v", ev)
 	}
 	// The media keys' commands go the same way (MEDIA-05).
-	if err := h.bus.Apply(mixer.PlayerCommand{BusName: spotify.name, Command: mixer.CommandStop}); err != nil {
+	if err := h.bus.Apply(mixer.PlayerCommand{BusName: spotify.name, BusSession: h.session(), Command: mixer.CommandStop}); err != nil {
 		t.Fatal(err)
 	}
 	if ev := h.next(); ev != (mixer.PlayerStatusChanged{BusName: spotify.name, Status: "Stopped"}) {
@@ -419,7 +496,7 @@ func TestIntegration_MEDIA04_ARefusedCommandIsLogged(t *testing.T) {
 	h := runBus(t, "")
 	h.snapshot()
 	gone := mprisPrefix + "apptroltest_gone"
-	if err := h.bus.Apply(mixer.PlayerCommand{BusName: gone, Command: mixer.CommandPlay}); err != nil {
+	if err := h.bus.Apply(mixer.PlayerCommand{BusName: gone, BusSession: h.session(), Command: mixer.CommandPlay}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -535,7 +612,7 @@ func TestIntegration_MEDIA01_APlayerExportingItsObjectLateIsFound(t *testing.T) 
 			h.waitForLog("media player not ready; retrying", name)
 
 			p := exportPlayer(t, conn, name, "Late", "", "Paused")
-			want := mixer.Player{BusName: name, Connection: conn.Names()[0], Identity: "Late", Status: "Paused"}
+			want := mixer.Player{BusName: name, Connection: conn.Names()[0], BusSession: h.session(), Identity: "Late", Status: "Paused"}
 			if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 				t.Fatalf("late player: %v, want PlayerAdded %+v; log:\n%s", ev, want, h.log.String())
 			}
@@ -708,7 +785,7 @@ func TestIntegration_MEDIA01_AHandoverWhileWaitingAddsTheNewOwner(t *testing.T) 
 	exportPlayer(t, second, name, "Ready", "", "Playing")
 	requestName(t, second, name, dbus.NameFlagReplaceExisting)
 	letGo()
-	want := mixer.Player{BusName: name, Connection: second.Names()[0], Identity: "Ready", Status: "Playing"}
+	want := mixer.Player{BusName: name, Connection: second.Names()[0], BusSession: h.session(), Identity: "Ready", Status: "Playing"}
 	if ev := h.next(); ev != (mixer.PlayerAdded{Player: want}) {
 		t.Fatalf("after the handover: %v, want PlayerAdded %+v; log:\n%s", ev, want, h.log.String())
 	}
@@ -764,7 +841,7 @@ func TestIntegration_MEDIA04_ACommandReachesTheConnectionItWasChosenFor(t *testi
 
 	h := runBus(t, "")
 	h.snapshot()
-	cmd := mixer.PlayerCommand{BusName: moved, Connection: first.Names()[0], Command: mixer.CommandPause}
+	cmd := mixer.PlayerCommand{BusName: moved, Connection: first.Names()[0], BusSession: h.session(), Command: mixer.CommandPause}
 	if err := h.bus.Apply(cmd); err != nil {
 		t.Fatal(err)
 	}

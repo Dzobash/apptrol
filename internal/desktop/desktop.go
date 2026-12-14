@@ -99,15 +99,37 @@ type Bus struct {
 
 	mu   sync.Mutex
 	conn *dbus.Conn // the current connection, nil while there is none
+	// sessionNum numbers the connections, from 1: Run starts the next number
+	// with each new connection, and players found on it carry it (DESK-02,
+	// MEDIA-04, ADR 0018, #278).
+	sessionNum uint64
 }
 
 // ErrNotConnected is returned by Apply while there is no session bus.
 var ErrNotConnected = errors.New("not connected to the session bus")
 
-func (b *Bus) setConn(c *dbus.Conn) {
+// startSession makes c the current connection, with the next session number.
+func (b *Bus) startSession(c *dbus.Conn) {
 	b.mu.Lock()
 	b.conn = c
+	b.sessionNum++
 	b.mu.Unlock()
+}
+
+// endSession forgets the current connection; Apply refuses every command
+// until the next one.
+func (b *Bus) endSession() {
+	b.mu.Lock()
+	b.conn = nil
+	b.mu.Unlock()
+}
+
+// current returns the current connection, nil while there is none, and its
+// session number.
+func (b *Bus) current() (*dbus.Conn, uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.conn, b.sessionNum
 }
 
 // commandDest is where a command goes: the unique name of the connection the
@@ -125,16 +147,28 @@ func commandDest(cmd mixer.PlayerCommand) string {
 // Apply carries out a mixer action: a PlayerCommand is sent to its player
 // without waiting for the answer, so a slow or hanging player cannot hold up
 // the controller. A player that refuses is logged when its answer arrives.
+//
+// A command for a player found on an earlier connection is dropped, with a
+// debug log. After a bus restart, Run installs the new connection while the
+// service may still handle a button press from before its DesktopDisconnected,
+// and the new bus can have given the command's unique name to another program
+// (DESK-02, MEDIA-04, MEDIA-07, ADR 0018, #278).
+//
+//	bus 1: player P is :1.5  ── restart ──  bus 2: another program is :1.5
+//	R pressed, chosen for P on bus 1 → dropped, not sent to bus 2's :1.5
 func (b *Bus) Apply(a mixer.Action) error {
 	cmd, ok := a.(mixer.PlayerCommand)
 	if !ok {
 		return fmt.Errorf("desktop: unsupported action %T", a)
 	}
-	b.mu.Lock()
-	conn := b.conn
-	b.mu.Unlock()
+	conn, session := b.current()
 	if conn == nil {
 		return ErrNotConnected
+	}
+	if cmd.BusSession != session {
+		b.log.Debug("media player command dropped; the player was found before the session bus reconnected",
+			logattr.KeyPlayerBusName, cmd.BusName, logattr.KeyPlayerCommand, cmd.Command)
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(conn.Context(), callTimeout)
 	done := make(chan *dbus.Call, 1)
@@ -224,9 +258,9 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 		} else {
 			wait = b.retryMin
 			b.log.Info("connected to the session bus", logattr.KeyBusAddress, addr)
-			b.setConn(conn)
+			b.startSession(conn)
 			err = runSession(ctx, conn, out)
-			b.setConn(nil)
+			b.endSession()
 			if conn != nil {
 				_ = conn.Close()
 			}
@@ -333,6 +367,7 @@ func send(ctx context.Context, out chan<- mixer.Event, ev mixer.Event) bool {
 type tracker struct {
 	b       *Bus
 	conn    *dbus.Conn
+	session uint64 // the Bus's session number of conn; every player carries it (DESK-02, #278)
 	ctx     context.Context
 	owners  map[string]map[string]struct{} // unique connection name -> its player bus names
 	players map[string]mixer.Player        // by bus name
@@ -348,10 +383,12 @@ type waiting struct {
 	due   time.Time
 }
 
-// newTracker returns an empty tracker for one connection (MEDIA-01,
-// ADR 0018).
+// newTracker returns an empty tracker for one connection, the Bus's current
+// one, whose session number its players carry (MEDIA-01, DESK-02, ADR 0018,
+// #278).
 func newTracker(ctx context.Context, b *Bus, conn *dbus.Conn) *tracker {
-	return &tracker{b: b, conn: conn, ctx: ctx, owners: map[string]map[string]struct{}{},
+	_, session := b.current()
+	return &tracker{b: b, conn: conn, session: session, ctx: ctx, owners: map[string]map[string]struct{}{},
 		players: map[string]mixer.Player{}, pending: map[string]waiting{}}
 }
 
@@ -434,7 +471,7 @@ func (t *tracker) owner(name string) (string, error) {
 // #254).
 func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	delete(t.pending, name)
-	p := mixer.Player{BusName: name, Connection: owner}
+	p := mixer.Player{BusName: name, Connection: owner, BusSession: t.session}
 	// Read through the owner's unique name: the well-known name can move to
 	// another program before this read, whose status would then land in this
 	// connection's player (MEDIA-01, ADR 0018, #278).

@@ -1,14 +1,17 @@
 package desktop
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -331,5 +334,97 @@ func TestMEDIA04_ACommandGoesToTheChosenConnection(t *testing.T) {
 	}
 	if got := commandDest(mixer.PlayerCommand{BusName: name, Command: mixer.CommandPause}); got != name {
 		t.Errorf("destination without a connection = %q, want the bus name", got)
+	}
+}
+
+// The bus restarts, and the service handles a button press from before
+// DesktopDisconnected after Run has installed the new connection. The new bus
+// can have given the chosen player's unique name to another program, so the
+// command is dropped, with a debug log, while a command chosen on the new
+// connection still goes out. Each connection is a pipe here, whose far end the
+// test reads as the bus (DESK-02, MEDIA-04, MEDIA-07, ADR 0018, #278).
+func TestDESK02_ACommandChosenBeforeABusRestartIsNotSent(t *testing.T) {
+	log := &syncBuffer{}
+	b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+	b.retryMin, b.retryMax = time.Millisecond, time.Millisecond
+
+	buses := make(chan net.Conn, 2) // the bus's end of each connection
+	b.connect = func(context.Context, string) (*dbus.Conn, error) {
+		apptrol, bus := net.Pipe()
+		t.Cleanup(func() { _ = bus.Close() })
+		buses <- bus
+		return dbus.NewConn(apptrol)
+	}
+	sessions := make(chan uint64, 2)
+	drop := make(chan struct{})
+	var started atomic.Int32
+	b.runSession = func(ctx context.Context, conn *dbus.Conn, _ chan<- mixer.Event) error {
+		sessions <- newTracker(ctx, b, conn).session // the number its players carry
+		if started.Add(1) == 1 {
+			select {
+			case <-drop:
+				return errors.New("the session bus closed the connection")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	// next waits for the next session and returns its number and its bus end.
+	next := func() (uint64, net.Conn) {
+		t.Helper()
+		select {
+		case s := <-sessions:
+			return s, <-buses
+		case <-time.After(2 * time.Second):
+			t.Fatal("no session started")
+			return 0, nil
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = b.Run(ctx, make(chan mixer.Event, 4)); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	first, _ := next()
+	const unique = ":1.5" // the chosen player's connection on the first bus; another program's on the second
+	stale := mixer.PlayerCommand{BusName: mprisPrefix + "example.chosen", Connection: unique, BusSession: first, Command: mixer.CommandPause}
+	close(drop)
+	second, bus := next()
+	if second == first || first == 0 {
+		t.Fatalf("session numbers %d then %d, want two different numbers from 1", first, second)
+	}
+	calls := make(chan *dbus.Message, 4)
+	go func() {
+		r := bufio.NewReader(bus)
+		for {
+			msg, err := dbus.DecodeMessage(r)
+			if err != nil {
+				return
+			}
+			calls <- msg
+		}
+	}()
+
+	if err := b.Apply(stale); err != nil {
+		t.Fatalf("stale command: %v, want nil (dropped)", err)
+	}
+	fresh := mixer.PlayerCommand{BusName: mprisPrefix + "example.other", Connection: unique, BusSession: second, Command: mixer.CommandPlay}
+	if err := b.Apply(fresh); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-calls:
+		member, dest := msg.Headers[dbus.FieldMember].Value(), msg.Headers[dbus.FieldDestination].Value()
+		if member != mixer.CommandPlay || dest != unique {
+			t.Errorf("first call on the new bus = %v to %v, want only the new bus's %s to %s", member, dest, mixer.CommandPlay, unique)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the new bus's command was not sent")
+	}
+	if !strings.Contains(log.String(), "media player command dropped") {
+		t.Errorf("no debug log for the dropped command:\n%s", log.String())
 	}
 }

@@ -151,9 +151,22 @@ func (m *Mixer) setPlayerStatus(st *playerState, status string) {
 	}
 }
 
-// refreshStatus sets st's status from a fresh read of a name the mixer already
-// knew: the LEDs show it at once, a pending pause delay ends, and a pause that
-// Apptrol asked for is no longer waited for (MEDIA-09, ADR 0033, #278).
+// onlyName reports whether busName is the only name, ignored or not, that
+// shares st (MEDIA-09, ADR 0033, #278).
+func (m *Mixer) onlyName(st *playerState, busName string) bool {
+	for _, p := range m.players {
+		if p.state == st && p.BusName != busName {
+			return false
+		}
+	}
+	return true
+}
+
+// refreshStatus sets st's status from a fresh read of the only name of a
+// program the mixer already knew: the LEDs show it at once, a pending pause
+// delay ends, and a pause that Apptrol asked for is no longer waited for. The
+// read can catch a real short pause, e.g. while a browser seeks; the LEDs then
+// show it, as before names were grouped (MEDIA-09, ADR 0033, #278).
 func (m *Mixer) refreshStatus(st *playerState, status string) {
 	m.setPlayerStatus(st, status)
 	m.endHold(st)
@@ -275,12 +288,15 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 			if p.Status == StatusPlaying && st.lastPlaying == 0 {
 				st.lastPlaying = m.nextPlaySeq()
 			}
-		case mode == placeAdded && known && before.Connection == p.Connection:
-			// A read of a name that is already known is not a status change the
-			// player made: the startup scan can publish Playing, and the name's
-			// queued first acquisition then reads Paused. The new status is
-			// what the program is, so the LEDs follow it at once, without a
-			// pause delay (MEDIA-09, ADR 0033, #278).
+		case mode == placeAdded && known && before.Connection == p.Connection && m.onlyName(st, p.BusName):
+			// A read of a name that is already known: the startup scan can
+			// publish Playing, and the name's queued first acquisition then reads
+			// Paused. A program with this one name takes the new status at once,
+			// without a pause delay, as before names were grouped, even when the
+			// read caught a real short pause (MEDIA-09, ADR 0033, #278). A program
+			// with more names goes through statusChanged below: its other names
+			// still wait for the queued signal of that pause, which finds the
+			// status already Paused and could not start the hold any more.
 			m.refreshStatus(st, p.Status)
 		default:
 			m.statusChanged(a, info, p.Status)
@@ -462,7 +478,7 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 		seen[p.state] = true
 		switch p.state.status {
 		case StatusPlaying:
-			a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, Command: CommandPause})
+			a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, BusSession: p.BusSession, Command: CommandPause})
 			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 			a.notice(slog.LevelInfo, "paused", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, p.BusName)...)
 			paused = true
@@ -477,7 +493,7 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 	case resume == nil:
 		a.notice(slog.LevelDebug, "button has no function: no paused media player for this app", m.about(c, logattr.KeyButton, button)...)
 	default:
-		a.add(PlayerCommand{BusName: resume.BusName, Connection: resume.Connection, Command: CommandPlay})
+		a.add(PlayerCommand{BusName: resume.BusName, Connection: resume.Connection, BusSession: resume.BusSession, Command: CommandPlay})
 		a.notice(slog.LevelInfo, "playing", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, resume.BusName)...)
 	}
 }
