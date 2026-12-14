@@ -598,7 +598,9 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	f := &fake{cfg: cfg}
 	apptrol, bus := net.Pipe()
 	done := make(chan struct{})
-	t.Cleanup(func() { close(done); _ = apptrol.Close(); _ = bus.Close() })
+	var wg sync.WaitGroup
+	var sendMu sync.Mutex
+	t.Cleanup(func() { _ = apptrol.Close(); _ = bus.Close() })
 	conn, err := dbus.NewConn(apptrol)
 	if err != nil {
 		t.Fatal(err)
@@ -611,8 +613,66 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = replies.Close() })
+	t.Cleanup(func() { close(done); _ = apptrol.Close(); _ = bus.Close(); wg.Wait() })
 	calls := make(chan string, 64)
+	answer := func(call *dbus.Message, key, member, dest string) {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		select {
+		case <-done:
+			return
+		default:
+		}
+		f.mu.Lock()
+		before := f.cfg.before[key]
+		delete(f.cfg.before, key)
+		f.mu.Unlock()
+		for _, sig := range before {
+			f.changed(sig)
+			replies.Send(signalMessage(sig), nil)
+		}
+		headers := map[dbus.HeaderField]dbus.Variant{dbus.FieldReplySerial: dbus.MakeVariant(call.Serial())}
+		reply := &dbus.Message{Type: dbus.TypeMethodReply, Headers: headers}
+		fail := func(name string) {
+			reply.Type = dbus.TypeError
+			headers[dbus.FieldErrorName] = dbus.MakeVariant(name)
+			reply.Body = []any{"example error"}
+		}
+		f.mu.Lock()
+		switch member {
+		case "ListNames":
+			reply.Body = []any{slices.Sorted(maps.Keys(f.cfg.owners))}
+		case "GetNameOwner":
+			arg, _ := call.Body[0].(string)
+			switch owner, owned := f.cfg.owners[arg]; {
+			case !owned:
+				fail(noOwner)
+			case strings.HasPrefix(owner, "org.freedesktop.DBus.Error."):
+				fail(owner)
+			default:
+				reply.Body = []any{owner}
+			}
+		case "Get":
+			if name, failing := f.cfg.errs[dest]; failing {
+				fail(name)
+				break
+			}
+			var iface, prop string
+			_ = dbus.Store(call.Body, &iface, &prop)
+			reply.Body = []any{dbus.MakeVariant(map[string]string{
+				"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
+			}[prop])}
+		default:
+			f.mu.Unlock()
+			return
+		}
+		f.mu.Unlock()
+		headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(reply.Body...))
+		replies.Send(reply, nil)
+	}
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		// The handshake: "\x00AUTH", "AUTH EXTERNAL …", then "BEGIN".
 		r := bufio.NewReader(bus)
 		for _, answer := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
@@ -648,66 +708,43 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 			}
 			f.mu.Unlock()
 			if gated {
-				select {
-				case <-gate:
-				case <-done:
-					return
-				}
-			}
-			f.mu.Lock()
-			before := f.cfg.before[key]
-			delete(f.cfg.before, key)
-			f.mu.Unlock()
-			for _, sig := range before {
-				f.changed(sig)
-				replies.Send(signalMessage(sig), nil)
-			}
-			headers := map[dbus.HeaderField]dbus.Variant{dbus.FieldReplySerial: dbus.MakeVariant(call.Serial())}
-			reply := &dbus.Message{Type: dbus.TypeMethodReply, Headers: headers}
-			fail := func(name string) {
-				reply.Type = dbus.TypeError
-				headers[dbus.FieldErrorName] = dbus.MakeVariant(name)
-				reply.Body = []any{"example error"}
-			}
-			f.mu.Lock()
-			switch member {
-			case "ListNames":
-				reply.Body = []any{slices.Sorted(maps.Keys(f.cfg.owners))}
-			case "GetNameOwner":
-				arg, _ := call.Body[0].(string)
-				switch owner, owned := f.cfg.owners[arg]; {
-				case !owned:
-					fail(noOwner)
-				case strings.HasPrefix(owner, "org.freedesktop.DBus.Error."):
-					fail(owner)
-				default:
-					reply.Body = []any{owner}
-				}
-			case "Get":
-				if name, failing := f.cfg.errs[dest]; failing {
-					fail(name)
-					break
-				}
-				var iface, prop string
-				_ = dbus.Store(call.Body, &iface, &prop)
-				reply.Body = []any{dbus.MakeVariant(map[string]string{
-					"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
-				}[prop])}
-			default:
-				f.mu.Unlock()
+				// Answer gated calls asynchronously so a hanging player does
+				// not block the fake bus daemon from answering GetNameOwner,
+				// matching a real session bus (#277, #278).
+				wg.Add(1)
+				go func(call *dbus.Message, key, member, dest string, gate <-chan struct{}) {
+					defer wg.Done()
+					select {
+					case <-gate:
+					case <-done:
+						return
+					}
+					answer(call, key, member, dest)
+				}(call, key, member, dest, gate)
 				continue
 			}
-			f.mu.Unlock()
-			headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(reply.Body...))
-			replies.Send(reply, nil)
+			answer(call, key, member, dest)
 		}
 	}()
 	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal("0")}); err != nil {
 		t.Fatal(err)
 	}
 	f.conn, f.calls, f.signals = conn, calls, signals
-	f.emit = func(sig *dbus.Signal) { f.changed(sig); replies.Send(signalMessage(sig), nil) }
+	f.emit = func(sig *dbus.Signal) {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		f.changed(sig)
+		replies.Send(signalMessage(sig), nil)
+	}
 	return f
+}
+
+// noTimeout disables wall-clock call deadlines on a tracker in tests whose
+// ordering is driven by gates, so scheduling delays cannot make a gated read
+// or owner check time out before the test opens its gate (MEDIA-01, MEDIA-07,
+// ADR 0018, #277, #278).
+func noTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithCancel(parent)
 }
 
 // received returns the next signal conn received, with its arrival number.
@@ -1074,6 +1111,7 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 				errs:   map[string]string{c: "org.freedesktop.DBus.Error.NoSuchObject"},
 				gate:   map[string]chan struct{}{"Get " + d: gate},
 			})
+			tr.withTimeout = noTimeout
 			f.setOwner(x, "")
 			f.setOwner(z, d)
 			w, waits := tr.pending[y]
@@ -1339,6 +1377,7 @@ func TestMEDIA01_AFailedOwnerCheckStillPublishesThePlayer(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		tr := newTracker(ctx, New(slog.New(slog.DiscardHandler), ""), f.conn)
+		tr.withTimeout = noTimeout
 		f.emit(ownerSignal(x, "", a))
 		sig := received(t, f)
 		result := make(chan []mixer.Event, 1)
@@ -1374,6 +1413,7 @@ func TestMEDIA07_AHandoverRemovesTheFormerOwnerBeforeTheNewOwnerIsRead(t *testin
 		owners: map[string]string{x: a},
 		gate:   map[string]chan struct{}{"Get " + b: gate},
 	})
+	tr.withTimeout = noTimeout
 	f.setOwner(x, b)
 	signals := make(chan *dbus.Signal, 1)
 	signals <- ownerSignal(x, a, b)
@@ -1510,11 +1550,11 @@ func TestMEDIA07_AnAcceptedReleaseDropsItsNameFence(t *testing.T) {
 }
 
 // A player's property read and its post-read GetNameOwner confirmation share
-// one callTimeout deadline: with a slow property read and a stalled
-// GetNameOwner, an unrelated release queued behind it is processed as soon as
-// the single budget expires (not after two), both when the read finishes just
-// before expiry and when the read consumes the entire budget (MEDIA-01,
-// MEDIA-07, ADR 0018, #277, #278).
+// one callTimeout deadline, with confirmReserve kept inside it for confirm:
+// with a slow property read (or a read that exhausts its share) and a stalled
+// GetNameOwner, confirm still runs inside the single callTimeout and an
+// unrelated release queued behind it is processed as soon as that single
+// budget expires, not after two (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 	const a, d = ":1.7", ":1.10"
 	x, z := mprisPrefix+"example.x", mprisPrefix+"example.z"
@@ -1525,7 +1565,7 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 		wantStatus    string
 	}{
 		{"slow read then stalled confirm", false, mixer.StatusPlaying},
-		{"read uses whole budget", true, ""},
+		{"read exhausts its share then stalled confirm", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := &syncBuffer{}
@@ -1543,24 +1583,37 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 			})
 			f.setOwner(z, d)
 
-			var budgets atomic.Int32
+			var outerBudgets, readBudgets atomic.Int32
+			readExpired := make(chan struct{})
 			budgetExpired := make(chan struct{})
 			tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-				if limit != callTimeout {
-					t.Errorf("timeout limit = %v, want %v", limit, callTimeout)
-				}
 				ctx, cancel := context.WithCancel(parent)
-				// Only the first budget expires on budgetExpired; a second
-				// budget (if confirm created its own instead of sharing add's)
-				// stays live so confirm remains stalled.
-				if budgets.Add(1) == 1 {
-					go func() {
-						select {
-						case <-budgetExpired:
-							cancel()
-						case <-ctx.Done():
-						}
-					}()
+				switch limit {
+				case callTimeout:
+					// Only the first outer budget expires on budgetExpired; a
+					// second outer budget (if confirm created its own instead
+					// of sharing add's) stays live so confirm remains stalled.
+					if outerBudgets.Add(1) == 1 {
+						go func() {
+							select {
+							case <-budgetExpired:
+								cancel()
+							case <-ctx.Done():
+							}
+						}()
+					}
+				case callTimeout - confirmReserve:
+					if readBudgets.Add(1) == 1 && tc.exhaustOnRead {
+						go func() {
+							select {
+							case <-readExpired:
+								cancel()
+							case <-ctx.Done():
+							}
+						}()
+					}
+				default:
+					t.Errorf("timeout limit = %v, want %v or %v", limit, callTimeout, callTimeout-confirmReserve)
 				}
 				return ctx, cancel
 			}
@@ -1599,6 +1652,9 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 				waitCall("Get " + d)
 				waitCall("Get " + d)
 				waitCall("Get " + d)
+				// Expire only the read share; confirm must still run and reach the bus.
+				close(readExpired)
+				waitCall("GetNameOwner " + busName)
 			} else {
 				// Identity starts and blocks on readGate; releasing it lets
 				// all three Gets finish, leaving confirm stalled on confirmGate.
@@ -1631,11 +1687,115 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("x's queued release was not processed within one call budget")
 			}
-			if got := budgets.Load(); got != 1 {
-				t.Errorf("callTimeout budgets created = %d, want 1", got)
+			if got := outerBudgets.Load(); got != 1 {
+				t.Errorf("outer callTimeout budgets created = %d, want 1", got)
+			}
+			if got := readBudgets.Load(); got != 1 {
+				t.Errorf("read budgets created = %d, want 1", got)
 			}
 			if !strings.Contains(log.String(), "media player owner check failed; publishing it") {
 				t.Errorf("no debug log for the failed owner check:\n%s", log.String())
+			}
+		})
+	}
+}
+
+// A slow player whose optional property read hangs until its read deadline
+// must not starve the post-read GetNameOwner check on a healthy bus: with a
+// handover A → B already queued, confirm still runs inside the reserved
+// confirmReserve slice, sees B, and refuses to publish A (closing the #277
+// fail-open window on a healthy bus). The queued handover then publishes B
+// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
+	const a, b = ":1.7", ":1.8"
+	x := mprisPrefix + "example.x"
+
+	for _, tc := range []struct {
+		name     string
+		hangProp string
+		gets     int // number of Get calls up to and including the hanging one
+	}{
+		{"DesktopEntry hangs", "DesktopEntry", 2},
+		{"PlaybackStatus hangs", "PlaybackStatus", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &syncBuffer{}
+			readGate := make(chan struct{})
+			tr, f, _ := scannedWith(t, log, fakeConfig{
+				gate: map[string]chan struct{}{"Get " + a + " " + tc.hangProp: readGate},
+			})
+			defer close(readGate)
+
+			var mu sync.Mutex
+			var activeCancel context.CancelFunc
+			var limits []time.Duration
+			tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(parent)
+				mu.Lock()
+				limits = append(limits, limit)
+				activeCancel = cancel
+				mu.Unlock()
+				return ctx, cancel
+			}
+
+			// Queue A's acquisition and A → B on the healthy fake bus before
+			// handling either signal.
+			f.emit(ownerSignal(x, "", a))
+			f.emit(ownerSignal(x, a, b))
+			sigA := received(t, f)
+			sigB := received(t, f)
+
+			result := make(chan []mixer.Event, 1)
+			go func() { result <- events(tr, sigA) }()
+
+			for range tc.gets {
+				select {
+				case got := <-f.calls:
+					if got != "Get "+a {
+						t.Fatalf("bus call = %q, want Get %s", got, a)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("timed out waiting for %s Get on %s", tc.hangProp, a)
+				}
+			}
+
+			// Expire only the context governing the hanging property read while
+			// readGate stays held.
+			mu.Lock()
+			cancelRead := activeCancel
+			aLimits := slices.Clone(limits)
+			mu.Unlock()
+			cancelRead()
+
+			select {
+			case evs := <-result:
+				if len(evs) != 0 {
+					t.Errorf("A's acquisition = %v, want no event: confirm must still run and see B", evs)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("A's acquisition did not finish after its read deadline expired")
+			}
+			if _, added := tr.players[x]; added || tr.nameOwner[x] != a {
+				t.Errorf("after A's acquisition: player %+v, known owner %q; want no player, known owner %s",
+					tr.players[x], tr.nameOwner[x], a)
+			}
+			if got, want := drain(f.calls), []string{"GetNameOwner " + busName}; !slices.Equal(got, want) {
+				t.Errorf("bus calls after read timeout = %v, want %v", got, want)
+			}
+			if want := []time.Duration{callTimeout, callTimeout - confirmReserve}; !slices.Equal(aLimits, want) {
+				t.Errorf("timeout limits during A's read = %v, want %v", aLimits, want)
+			}
+			if !strings.Contains(log.String(), "media player not published; its name has another owner now") {
+				t.Errorf("no debug log for confirm rejecting A:\n%s", log.String())
+			}
+
+			// The queued handover then publishes B.
+			want := []mixer.Event{mixer.PlayerAdded{Player: found(x, b)}}
+			if evs := events(tr, sigB); !slices.Equal(evs, want) {
+				t.Errorf("handover A → B = %v, want %v", evs, want)
+			}
+			if got := tr.players[x].Connection; got != b {
+				t.Errorf("x is on %q after handover, want %s", got, b)
 			}
 		})
 	}
