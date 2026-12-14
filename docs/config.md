@@ -605,6 +605,29 @@ microphone; the M LED is lit while the microphone is live.
 because Apptrol does not know its volume. Moving a control during talk-over takes effect
 when talk-over ends.
 
+### Marker Set
+
+Marker Set shows which player the media keys control. The R LED of that player's
+slider blinks three times if R is in `play_pause`. Otherwise the ▶ LED blinks, for
+example if the player matches a knob, has no control, or its R is off or a launcher.
+The answer lasts up to 1.2 seconds. Pressing again restarts it, and afterward the LED
+returns to its current playback state.
+
+Marker Set also answers while the screen is locked, inactive or unknown. It never
+sends a playback command. If the media keys have no player, the mixer records that
+at debug level. With a player, the info record names the player, how it was selected
+(`most_recent` or `pinned`), and the LED that answers.
+
+```toml
+[layouts.default.buttons]
+# marker_set = { mode = "show_player" }   # default when unset
+# marker_set = { mode = "off" }           # disable Marker Set
+# marker_set = { app = "discord" }        # use Marker Set as a launcher
+```
+
+`show_player` is available only on `marker_set`. `apptrol check` lists the mode when
+you set it explicitly. A Marker Set launcher follows the screen rules below.
+
 ### Launchers
 
 `record`, `marker_set`, `marker_prev`, `marker_next` and any `r` button can start an app:
@@ -720,6 +743,7 @@ Rules checked on load (each problem is reported on its own line):
 - Unknown button names and modes are rejected.
 - `m` and `s` settings need an input on that column's slider; they cannot start apps.
 - `play_pause` needs an app on the column's slider, or an output with `player`.
+- `show_player` is only for `marker_set`.
 - `talk_over = true` is only for M buttons; `if_running` only for launchers.
 - `cough` together with `hold_to_talk` is rejected: release M to mute.
 - A `command` from the list of blocked commands below is rejected.

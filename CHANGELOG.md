@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Marker Set blinks R three times to show the player the media keys control, or
+  blinks ▶ when there is no R for that player. This is the new default for every
+  configuration that does not set `marker_set`, where Marker Set did nothing before;
+  `marker_set = { mode = "off" }` turns it off again. A configured Marker Set launcher
+  still starts its app (MEDIA-13, ADR 0051, #103).
 - S blinks when the soloed app has gone two seconds without playing and lights
   steadily again as soon as the app plays. If you solo an app that is paused or
   closed, the log says that the other apps are silent. This also applies when

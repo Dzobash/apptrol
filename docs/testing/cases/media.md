@@ -124,3 +124,49 @@ Covers: MEDIA-01 · Phase 1.7
 Config: none (private session bus)
 Type: Automated
 Test: `TestIntegration_MEDIA01_APlayerExportingItsObjectLateIsFound`, `TestIntegration_MEDIA01_AChangeWhileWaitingIsNotLost`, `TestIntegration_MEDIA01_APlayerThatNeverExportsIsGivenUp`, `TestIntegration_MEDIA01_APlayerGoneBeforeItIsReadyIsForgotten`, `TestIntegration_MEDIA01_AHandoverWhileWaitingAddsTheNewOwner` (`make test-desktop`)
+
+### TC-MEDIA-006 — Marker Set identifies the media-key player with three blinks
+
+Covers: MEDIA-13, CFG-25, LED-06, LED-11, MEDIA-11, LAUNCH-01, LAUNCH-15, LOG-15 · Phase 1.7
+Config: browser-player
+Type: Manual
+
+**Setup**
+
+- [ ] Close every other media player (music apps, video players, other browsers), so
+  the browser is the only one: otherwise a player that played more recently answers
+  instead of R1.
+- [ ] One browser player is open and paused. Wait for R1 and ▶ to go dark.
+- [ ] Marker Set is unset. Note the time for reading the journal.
+
+**Steps**
+
+- [ ] Press Marker Set → only R1 blinks three times in about 1.2 s, then goes
+  dark. Playback stays paused. The info record `media keys control this player`
+  names the player, `apptrol.control=slider1`, `apptrol.led=R1` and
+  `apptrol.player.selection=most_recent`.
+- [ ] Press Marker Set twice in quick succession → R1 starts its three blinks
+  again on the second press.
+- [ ] Lock the screen → the paused player remains open.
+- [ ] Press Marker Set → R1 gives the same answer and playback stays paused.
+  The journal records one lock warning with `apptrol.button="marker set"`.
+- [ ] Unlock the screen.
+- [ ] Set `r1 = { mode = "off" }` under `[layouts.default.buttons]` and save →
+  Apptrol reloads the configuration.
+- [ ] Press Marker Set → ▶ blinks three times, R1 stays off, and the info
+  record names `apptrol.led=▶`.
+- [ ] Close the browser player → no media player remains.
+- [ ] Press Marker Set → nothing blinks. The debug record is
+  `no media player for the media keys; nothing shown`.
+- [ ] Reopen the browser player and pause playback → ▶ is dark after 500 ms.
+- [ ] Set `marker_set = { mode = "off" }` in the same buttons table and save →
+  Apptrol reloads the configuration.
+- [ ] Press Marker Set → nothing blinks or starts.
+- [ ] Replace that setting with `marker_set = { command = ["true"] }` and save →
+  Apptrol reloads the configuration.
+- [ ] Press Marker Set → the journal has `starting app` for the command and
+  neither R1 nor ▶ blinks.
+- [ ] Restore the `browser-player` fixture before the next case.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

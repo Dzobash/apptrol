@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,6 +81,68 @@ func TestCFG13_ButtonsWithoutTableAreFine(t *testing.T) {
 	cfg, _ := mustParse(t, buttonBase)
 	if len(cfg.Layout().Buttons) != 0 {
 		t.Errorf("buttons = %v", cfg.Layout().Buttons)
+	}
+}
+
+func TestCFG25_MarkerSetModes(t *testing.T) {
+	marker := mixer.LED{Transport: mixer.MarkerSet}
+	for _, tc := range []struct {
+		name, setting string
+		wantAnswer    bool
+		wantLaunch    bool
+	}{
+		{"unset", "", true, false},
+		{"show_player", `marker_set = { mode = "show_player" }`, true, false},
+		{"off", `marker_set = { mode = "off" }`, false, false},
+		{"blocked launcher", `marker_set = { command = ["true"] }`, false, false},
+		{"allowed launcher", `marker_set = { command = ["true"], when_locked = true }`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := mustParse(t, withButtons(tc.setting))
+			m := mixer.New(cfg.Setup(), mixer.State{})
+			m.Handle(mixer.PlayerAdded{Player: mixer.Player{BusName: "org.mpris.MediaPlayer2.spotify"}})
+			m.Handle(mixer.ScreenChanged{State: mixer.ScreenLocked})
+			answers, launches := 0, 0
+			offLogged := false
+			for _, a := range m.Handle(mixer.TransportPressed{Button: mixer.MarkerSet}) {
+				switch a := a.(type) {
+				case mixer.StartLEDAnswer:
+					answers++
+				case mixer.LaunchApp:
+					launches++
+					if a.Button != marker || !reflect.DeepEqual(a.Launch.Command, []string{"true"}) || !a.Launch.WhenLocked {
+						t.Errorf("Marker Set launcher = %+v", a)
+					}
+				case mixer.Notice:
+					if a.Level == slog.LevelDebug && a.Msg == "button has no function: its mode is off" {
+						offLogged = true
+					}
+				default:
+					t.Errorf("unexpected Marker Set action %v", a)
+				}
+			}
+			if answers > 1 || (answers == 1) != tc.wantAnswer || launches > 1 || (launches == 1) != tc.wantLaunch {
+				t.Errorf("Marker Set emitted %d answers and %d launches, want answer=%v launch=%v", answers, launches, tc.wantAnswer, tc.wantLaunch)
+			}
+			if offLogged != (tc.name == "off") {
+				t.Errorf("logged that Marker Set is off: %v", offLogged)
+			}
+		})
+	}
+}
+
+func TestCFG25_RejectsInvalidMarkerSetModes(t *testing.T) {
+	for _, tc := range []struct{ buttons, want string }{
+		{`marker_set = { mode = "play_pause" }`, `buttons.marker_set.mode: "play_pause" is not valid`},
+		{`marker_set = { mode = "show_player", app = "a" }`, "buttons.marker_set: set either a launcher (app or command) or a mode"},
+		{`marker_set = { mode = "off", when_locked = true }`, "buttons.marker_set.when_locked: only a launcher"},
+		{`record = { mode = "show_player" }`, "buttons.record: this button only starts apps"},
+		{`r1 = { mode = "show_player" }`, `buttons.r1.mode: "show_player" works only on marker_set`},
+		{`m8 = { mode = "show_player" }`, `buttons.m8.mode: "show_player" is not valid`},
+	} {
+		t.Run(tc.buttons, func(t *testing.T) {
+			requireProblem(t, problemsOf(t, withButtons(tc.buttons)), tc.want)
+		})
 	}
 }
 
