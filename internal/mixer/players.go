@@ -177,6 +177,9 @@ func (m *Mixer) forgetPlayers() {
 
 func (m *Mixer) playerPauseElapsed(a *actions, busName string) {
 	p := m.players[busName]
+	if p == nil {
+		return
+	}
 	p.ledPlaying = false
 	a.notice(slog.LevelDebug, "pause shown on the LEDs", playerAttrs(p.Player)...)
 	m.syncLEDs(a, false)

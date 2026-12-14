@@ -19,7 +19,6 @@ import (
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/audio/pulse"
 	"github.com/Dzobash/apptrol/internal/config"
-	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -203,7 +202,7 @@ func Run(ctx context.Context, o Options) error {
 	})
 	s.saver.Loaded(saved)
 	s.ctl = o.NewController(s.port)
-	s.leds = leds.NewDriver(s.sendLED)
+	s.leds = leds.NewDriver(s.ctl.SetLED)
 
 	// The adapters get their own context: on shutdown they must keep running
 	// until solo has been ended and the LEDs are off.
@@ -252,8 +251,9 @@ func Run(ctx context.Context, o Options) error {
 		case <-ledResync:
 			ledResync = nil
 			s.handle(mixer.ControllerConnected{Resync: true})
+			s.drawLEDs()
 		case <-s.leds.Wake():
-			s.leds.Draw()
+			s.drawLEDs()
 		case ev := <-events:
 			batch := []mixer.Event{ev}
 		more:
@@ -265,11 +265,17 @@ func Run(ctx context.Context, o Options) error {
 					break more
 				}
 			}
+			draw := false
 			for _, e := range Coalesce(batch) {
 				if _, ok := e.(mixer.AudioSnapshot); ok {
 					ledResync = time.After(o.LEDResync)
 				}
-				s.handle(e)
+				if s.handle(e) {
+					draw = true
+				}
+			}
+			if draw {
+				s.drawLEDs()
 			}
 			s.updateStatus()
 		}
@@ -481,6 +487,7 @@ func (s *service) configChanged(ch config.Change) {
 	waiting := s.m.Waiting()
 	s.controls = len(cfg.Layout().Assignments)
 	s.handle(mixer.ConfigChanged{Setup: cfg.Setup()})
+	s.drawLEDs()
 	s.updateStatus()
 	if waiting {
 		st := s.m.Snapshot()
@@ -551,8 +558,9 @@ func (s *service) updateStatus() {
 	s.o.Status.SetStatus(text)
 }
 
-// handle passes one event to the mixer and carries out its actions.
-func (s *service) handle(ev mixer.Event) {
+// handle passes one event to the mixer and carries out its actions. It reports
+// whether the LED frame needs drawing once the batch is handled (LED-10, ADR 0051).
+func (s *service) handle(ev mixer.Event) bool {
 	s.trackController(ev)
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
 		s.leds.Suspend()
@@ -576,19 +584,15 @@ func (s *service) handle(ev mixer.Event) {
 		}
 		draw = true
 	}
-	// Present the whole event's frame once, including any overlay or re-send.
-	if draw && s.connected {
-		s.leds.Draw()
-	}
+	return draw
 }
 
-func (s *service) sendLED(led mixer.LED, on bool) error {
-	err := s.ctl.SetLED(led, on)
-	if err != nil && !errors.Is(err, rawmidi.ErrNotConnected) {
-		s.logFor(logattr.Controller).Debug("could not set an LED",
-			logattr.KeyLED, led.String(), logattr.Error(logattr.ErrLEDFailed, err))
+func (s *service) drawLEDs() {
+	if s.connected {
+		s.leds.Draw()
+	} else {
+		s.leds.Suspend()
 	}
-	return err
 }
 
 func (s *service) after(a mixer.After) {
@@ -698,6 +702,8 @@ func (s *service) shutdown() {
 	s.log.Info("Apptrol stopping")
 	// Save before ending solo: the next start restores it (STATE-04).
 	s.saver.Request(s.m.Snapshot())
+	// Execute the shutdown actions that restore audio. Any mixer LED updates
+	// give way to the all-off frame in ledsOff (LED-10, ADR 0051).
 	for _, a := range s.m.Shutdown() {
 		if _, ok := a.(mixer.StateChanged); !ok {
 			s.do(a)
@@ -714,6 +720,9 @@ func (s *service) shutdown() {
 // when Apptrol stops (LED-08), and before it lets go of the controller (SVC-09).
 func (s *service) ledsOff() {
 	s.leds.Suspend()
+	if !s.connected {
+		return
+	}
 	for col := 1; col <= mixer.NumColumns; col++ {
 		for _, b := range []mixer.ButtonKind{mixer.ButtonS, mixer.ButtonM, mixer.ButtonR} {
 			_ = s.ctl.SetLED(mixer.LED{Button: b, Column: col}, false)

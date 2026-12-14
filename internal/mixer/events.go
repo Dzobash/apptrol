@@ -235,8 +235,12 @@ type LaunchApp struct {
 // WaitReason identifies a waiting decision and its delay in the service.
 type WaitReason uint8
 
-// WaitPlayerPause holds the playback LEDs through short pauses (MEDIA-09, ADR 0033).
-const WaitPlayerPause WaitReason = 1
+const (
+	// WaitPlayerPause holds the playback LEDs through short pauses (MEDIA-09, ADR 0033).
+	WaitPlayerPause WaitReason = iota + 1
+	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
+	WaitReasonCount
+)
 
 // After asks the service to return Elapsed after the delay for Reason
 // (ADR 0051, ADR 0015). Key identifies the subject within that reason.

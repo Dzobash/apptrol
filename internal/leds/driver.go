@@ -4,6 +4,11 @@ import "time"
 
 const step = 100 * time.Millisecond
 
+// Start at one tick and cap retries at 3.2 s to give the event loop time to
+// work during a long write outage while still probing for recovery (SVC-05,
+// ADR 0051).
+const maxRetryDelay = 32 * step
+
 // Driver draws patterns and one short answer. The service event loop owns
 // the driver and its wake-ups (LED-10, ADR 0051, ADR 0015).
 type Driver[LED comparable] struct {
@@ -12,9 +17,11 @@ type Driver[LED comparable] struct {
 	order    []LED
 	sent     map[LED]bool
 
-	gridStart time.Time // origin of the shared grid, including between wake-ups
-	wake      *time.Timer
-	answer    shortAnswer[LED]
+	gridStart  time.Time // origin of the shared grid, including between wake-ups
+	wake       *time.Timer
+	answer     shortAnswer[LED]
+	retryAt    time.Time
+	retryDelay time.Duration
 }
 
 type shortAnswer[LED comparable] struct {
@@ -60,6 +67,8 @@ func (d *Driver[LED]) Resend() {
 func (d *Driver[LED]) Suspend() {
 	d.EndAnswer()
 	d.Resend()
+	d.retryAt = time.Time{}
+	d.retryDelay = 0
 	d.schedule(time.Time{})
 }
 
@@ -76,6 +85,9 @@ func (d *Driver[LED]) Wake() <-chan time.Time {
 // also wake at a short answer's own tick boundary or to retry a failed write.
 func (d *Driver[LED]) Draw() {
 	now := time.Now()
+	if now.Before(d.retryAt) {
+		return // the wake is already scheduled, even if an event asks for a draw
+	}
 	if d.gridStart.IsZero() {
 		d.gridStart = now
 	}
@@ -91,7 +103,7 @@ func (d *Driver[LED]) Draw() {
 		}
 	}
 
-	blinking, failed := false, false
+	blinking := false
 	for _, led := range d.order {
 		p := d.patterns[led]
 		blinking = blinking || p == Blink
@@ -104,17 +116,18 @@ func (d *Driver[LED]) Draw() {
 		}
 		if err := d.send(led, on); err != nil {
 			delete(d.sent, led)
-			failed = true
-			continue
+			d.retryDelay = min(max(d.retryDelay*2, step), maxRetryDelay)
+			d.retryAt = time.Now().Add(d.retryDelay)
+			d.schedule(d.retryAt)
+			return // the whole frame shares one device and one retry deadline
 		}
 		d.sent[led] = on
+		d.retryDelay = 0
 	}
+	d.retryAt = time.Time{}
 
 	if blinking {
 		next = earlier(next, d.gridStart.Add(time.Duration(gridTick+1)*step))
-	}
-	if failed {
-		next = earlier(next, time.Now().Add(step))
 	}
 	d.schedule(next)
 }

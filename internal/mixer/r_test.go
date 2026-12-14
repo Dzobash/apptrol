@@ -302,6 +302,8 @@ func TestMEDIA09_LOG15_AnIgnoredPlayersPauseLogsNoLEDMessage(t *testing.T) {
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPaused})
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPlaying}) // a short pause
 	w.do(PlayerStatusChanged{BusName: phonePlayer.BusName, Status: StatusPaused})
+	// Without the fix the two pauses would log both LED messages, even
+	// though neither pause can change an LED (MEDIA-09, LOG-15, ADR 0033).
 	w.do(Elapsed{Reason: WaitPlayerPause, Key: phonePlayer.BusName, Seq: 2})
 	if len(w.holds) != 0 {
 		t.Errorf("pause delays asked for an ignored player = %v, want none", w.holds)

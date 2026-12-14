@@ -681,6 +681,111 @@ record = { app = "discord" }
 	})
 }
 
+// Losing the controller or stopping during a Record flash stops LED writes
+// while away. Reacquiring sends a full frame with Record off (LED-10, ADR 0051).
+func TestLED10_RecordFlashStopsWhenControllerGoesAwayOrServiceStops(t *testing.T) {
+	for _, action := range []string{"disconnect", "release", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t, testConfig+`
+[layouts.default.buttons]
+record = { app = "discord" }
+`).run()
+				defer e.stop()
+				synctest.Wait()
+				time.Sleep(20 * time.Millisecond) // startup's delayed audio resend
+				synctest.Wait()
+
+				rec := mixer.LED{Transport: mixer.Record}
+				e.send(mixer.TransportPressed{Button: mixer.Record})
+				synctest.Wait()
+				if !e.ctl.led(rec) {
+					t.Fatal("Record flash did not start")
+				}
+				time.Sleep(50 * time.Millisecond)
+				switch action {
+				case "disconnect":
+					e.send(mixer.ControllerDisconnected{})
+				case "release":
+					e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser})
+				case "stop":
+					e.stop()
+					if e.ctl.anyLit() {
+						t.Error("shutdown left LEDs lit during a Record flash")
+					}
+				}
+				synctest.Wait()
+				if action == "release" && e.ctl.callList() != "release" {
+					t.Fatalf("release calls = %q, want release with LEDs off", e.ctl.callList())
+				}
+				e.ctl.mu.Lock()
+				clear(e.ctl.sets)
+				e.ctl.mu.Unlock()
+
+				if action != "stop" {
+					e.send(mixer.ControllerConnected{Resync: true}) // a late adapter resend
+				}
+				time.Sleep(300 * time.Millisecond)
+				synctest.Wait()
+				if action == "release" {
+					e.send(mixer.SeatChanged{Front: mixer.FrontThisUser})
+					synctest.Wait()
+					if e.ctl.callList() != "release, take" {
+						t.Fatalf("take calls = %q, want release, take", e.ctl.callList())
+					}
+				}
+				e.ctl.mu.Lock()
+				writesWhileAway := len(e.ctl.sets)
+				e.ctl.mu.Unlock()
+				if writesWhileAway != 0 {
+					t.Fatalf("%d LEDs were written while the controller was away", writesWhileAway)
+				}
+				if action == "stop" {
+					return
+				}
+
+				e.send(mixer.ControllerConnected{})
+				synctest.Wait()
+				e.ctl.mu.Lock()
+				defer e.ctl.mu.Unlock()
+				want := mixer.NumColumns*3 + len(mixer.AllTransport)
+				if len(e.ctl.sets) != want || e.ctl.leds[rec] {
+					t.Errorf("reconnect sent %d LEDs with Record lit=%v, want %d with Record off",
+						len(e.ctl.sets), e.ctl.leds[rec], want)
+				}
+				for led, count := range e.ctl.sets {
+					if count != 1 {
+						t.Errorf("%s was sent %d times after reconnect, want once", led, count)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Every mixer wait reason must return its Elapsed event after a positive
+// delay (LED-10, ADR 0051).
+func TestLED10_EveryWaitReasonHasADelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan mixer.Event, 1)
+		s := service{events: events, actx: context.Background(), o: Options{PauseDelay: playerPauseDelay}}
+		for reason := mixer.WaitReason(1); reason < mixer.WaitReasonCount; reason++ {
+			a := mixer.After{Reason: reason, Key: "example.player", Seq: 1}
+			start := time.Now()
+			s.after(a)
+			select {
+			case got := <-events:
+				if got != mixer.Elapsed(a) || time.Since(start) <= 0 {
+					t.Errorf("wait reason %d returned %+v after %v, want %+v after a positive delay",
+						reason, got, time.Since(start), mixer.Elapsed(a))
+				}
+			case <-time.After(time.Minute):
+				t.Errorf("wait reason %d did not return an Elapsed event", reason)
+			}
+		}
+	})
+}
+
 // On every wake-up resend, including repeats, the driver must forget
 // successful writes from before the event (LED-09, LED-10, ADR 0051, ADR 0015).
 func TestLED09_WakeUpSendsEveryLEDAgain(t *testing.T) {

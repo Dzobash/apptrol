@@ -719,12 +719,18 @@ mixer ── pattern changes, answers, resend requests ──► LED driver (ser
                                                       changed LED levels via MIDI
 ```
 
-The mixer decides one underlying pattern per LED. The driver shares one 100 ms
+The mixer decides one underlying pattern per LED. The pattern code in
+`internal/leds` is pure, so the frame depends only on the patterns and tick,
+and `Driver` owns the timer and device writes, keeping the mixer clockless
+(LED-10, ADR 0051, ADR 0015). The driver shares one 100 ms
 grid across endless patterns and gives each short answer its own first tick. It
 times the 300 ms Record flash (LAUNCH-08) and shows the latest underlying pattern
 when the flash ends. Re-sends clear the driver's record of successful writes,
 including on delayed re-sends and when configuration is applied (LED-07,
-LED-09). Failed writes are retried even when the frame is steady. The driver
+LED-09). A failed write ends the draw and schedules a retry even when the frame
+is steady. Retries start at 100 ms and double up to 3.2 s to keep repeated
+failures from holding up the service loop. A successful write resets the
+delay (SVC-05, ADR 0051). The driver
 stops waking when there is no animation or write to retry, and suspends while
 the controller is disconnected or released (LED-10, ADR 0051).
 

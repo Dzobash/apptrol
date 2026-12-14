@@ -139,6 +139,34 @@ func TestLED10_EndAnswerIsUnconditional(t *testing.T) {
 	})
 }
 
+// Suspend ends a running answer and stops its wake. Returning to the
+// controller sends the whole base frame (LED-10, ADR 0051).
+func TestLED10_SuspendEndsAnswerAndClearsWake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("M1", On)
+		d.StartAnswer("record", Flash)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", true}, write{"record", true})
+		if d.Wake() == nil {
+			t.Fatal("Record flash did not schedule a wake")
+		}
+
+		d.Suspend()
+		if d.Wake() != nil {
+			t.Fatal("suspend left the wake running")
+		}
+		wantWrites(t, &writes)
+		d.Resend()
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", true}, write{"record", false})
+		if d.Wake() != nil {
+			t.Error("resend resumed the canceled answer")
+		}
+	})
+}
+
 // A full resend clears the write cache even during an answer and preserves its
 // phase (LED-07, LED-09, LED-10, ADR 0051, ADR 0015).
 func TestLED10_ResendDrawsTheCurrentFrame(t *testing.T) {
@@ -178,14 +206,58 @@ func TestLED10_FailedSendRetriesWhileSteady(t *testing.T) {
 			}
 			return nil
 		})
-		d.Set("M1", On)
 		d.Set("M2", Off)
+		d.Set("M1", On)
+		d.Set("M3", Off)
 		d.Draw()
-		wantWrites(t, &writes, write{"M1", true}, write{"M2", false})
+		wantWrites(t, &writes, write{"M2", false}, write{"M1", true})
 		drawAfter(t, d, step)
-		wantWrites(t, &writes, write{"M1", true})
+		wantWrites(t, &writes, write{"M1", true}, write{"M3", false})
 		if d.Wake() != nil {
 			t.Error("successful retry left the ticker running")
+		}
+	})
+}
+
+// Failed draws make one attempt and back off even with animation or event
+// draws. A single successful write resets the delay (SVC-05, ADR 0051).
+func TestSVC05_FailedLEDWritesBackOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		fail := "M1"
+		d := NewDriver(func(led string, on bool) error {
+			writes = append(writes, write{led, on})
+			if led == fail {
+				time.Sleep(100 * time.Millisecond) // the stalled write reaches its deadline
+				return errors.New("write timed out")
+			}
+			return nil
+		})
+		d.Set("M1", On)
+		d.Set("M2", Blink)
+		d.StartAnswer("record", Flash)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", true})
+
+		d.Resend()
+		d.Draw() // an event during the backoff keeps the original retry deadline
+		wantWrites(t, &writes)
+		for _, delay := range []time.Duration{100, 200, 400, 800, 1600, 3200, 3200} {
+			drawAfter(t, d, delay*time.Millisecond)
+			wantWrites(t, &writes, write{"M1", true})
+		}
+
+		fail = "M2"
+		d.Set("M2", Off)
+		drawAfter(t, d, 3200*time.Millisecond)
+		wantWrites(t, &writes, write{"M1", true}, write{"M2", false})
+		drawAfter(t, d, 100*time.Millisecond)
+		wantWrites(t, &writes, write{"M2", false})
+		fail = ""
+		drawAfter(t, d, 200*time.Millisecond)
+		wantWrites(t, &writes, write{"M2", false}, write{"record", false})
+		if d.Wake() != nil {
+			t.Error("steady frame kept waking after writes recovered")
 		}
 	})
 }

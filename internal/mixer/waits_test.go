@@ -36,3 +36,13 @@ func TestLED10_PauseWaitsKeepIndependentSequences(t *testing.T) {
 	w.do(Elapsed(second))
 	w.wantLEDs(1, false, false, false)
 }
+
+// A pause expiry has nothing to apply if the player is gone (LED-10, ADR 0051).
+func TestLED10_PauseExpiryWithoutAPlayer(t *testing.T) {
+	m := New(testSetup(), State{})
+	var a actions
+	m.after(&a, waitKey{WaitPlayerPause, "example.player"})
+	if got := m.Handle(Elapsed(a[0].(After))); len(got) != 0 {
+		t.Errorf("pause expiry for a missing player produced %v", got)
+	}
+}
