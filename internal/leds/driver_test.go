@@ -220,7 +220,8 @@ func TestLED10_FailedSendRetriesWhileSteady(t *testing.T) {
 }
 
 // Failed draws make one attempt and back off even with animation or event
-// draws. A single successful write resets the delay (SVC-05, ADR 0051).
+// draws. Only a whole frame resets the delay, not one successful write
+// followed by a failure (SVC-05, ADR 0051).
 func TestSVC05_FailedLEDWritesBackOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var writes []write

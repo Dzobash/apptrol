@@ -729,10 +729,11 @@ when the flash ends. Re-sends clear the driver's record of successful writes,
 including on delayed re-sends and when configuration is applied (LED-07,
 LED-09). A failed write ends the draw and schedules a retry even when the frame
 is steady. Retries start at 100 ms and double up to 3.2 s to keep repeated
-failures from holding up the service loop. A successful write resets the
-delay (SVC-05, ADR 0051). The driver
-stops waking when there is no animation or write to retry, and suspends while
-the controller is disconnected or released (LED-10, ADR 0051).
+failures from holding up the service loop. Only a draw that sends its whole
+frame resets the delay, so a controller that takes one write and stalls on the
+next keeps backing off (SVC-05, ADR 0051). The driver stops waking when there
+is no animation or write to retry, and suspends while the controller is
+disconnected or released (LED-10, ADR 0051).
 
 ## Sleep and wake-up
 
