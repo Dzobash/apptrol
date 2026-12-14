@@ -198,8 +198,12 @@ func Run(ctx context.Context, o Options) error {
 		s.logFor(logattr.State).Info("saved state kept until a valid configuration is loaded",
 			logattr.KeyFilePath, o.StatePath, logattr.KeyPositions, len(saved.Positions), logattr.KeyMutes, len(saved.Muted))
 	}
+	// Resolve the state logger before creating the saver: its error callback
+	// runs from a timer goroutine and must not touch s.logs while the event
+	// loop populates other component loggers (STATE-02, LOG-10, ADR 0015).
+	stateLog := s.logFor(logattr.State)
 	s.saver = state.NewSaver(o.StatePath, o.SaveDelay, func(err error) {
-		s.logFor(logattr.State).Warn("could not save the state",
+		stateLog.Warn("could not save the state",
 			logattr.KeyFilePath, o.StatePath, logattr.Error(logattr.ErrStateNotSaved, err))
 	})
 	s.saver.Loaded(saved)
@@ -332,7 +336,8 @@ func (s *service) parseConfig(data []byte) (*config.Config, []config.Warning, er
 }
 
 // logFor returns the logger for a component: every record says which part of
-// Apptrol it comes from (LOG-10).
+// Apptrol it comes from (LOG-10). Call only from the event loop goroutine;
+// background callbacks capture their logger up front (ADR 0015).
 func (s *service) logFor(component string) *slog.Logger {
 	l, ok := s.logs[component]
 	if !ok {

@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An app name with a line break or other control character no longer splits the
   systemd Status line while that app is soloed: the break shows as one space there,
   and the configured name stays unchanged everywhere else (SVC-13, #299).
+- A failed background save of the state no longer races with the first log record
+  of another part of Apptrol, which could stop the service (STATE-02, SVC-05,
+  ADR 0015, #293).
 - A launcher press for an app whose `.desktop` file cannot be read (a read error or more
   than the 4 MiB cap, #260) now logs the same `desktop file could not be read` warning
   as startup and a reload, so the `app could not be started` record that follows is

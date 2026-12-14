@@ -497,6 +497,138 @@ func TestSliderMuteAndState(t *testing.T) {
 	})
 }
 
+// A failed background state save runs on the saver's timer goroutine and must
+// not race with the event loop inserting another component's logger. It logs
+// its warning with the state component and error attributes, retries the saved
+// state on a later change and on shutdown, and lets the service stop cleanly
+// (STATE-02, SVC-05, LOG-10, LOG-12, ADR 0015).
+func TestSTATE02_BackgroundSaveErrorDoesNotRaceWithComponentLogger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, testConfig).run()
+		defer e.stop()
+		synctest.Wait()
+		time.Sleep(20 * time.Millisecond) // startup's delayed audio LED resync
+		synctest.Wait()
+
+		// Make state writes fail deterministically regardless of user permissions
+		// by placing a non-empty directory at the state file path.
+		blocker := filepath.Join(e.statePath(), "blocker")
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Trigger a state change; the saver schedules its write for SaveDelay (10 ms).
+		e.send(slider(1, 64))
+		synctest.Wait()
+
+		// Arm a first controller error to run at the exact virtual instant the
+		// saver timer fires, with no synchronization between the timer callback
+		// and the event loop creating the controller component logger.
+		e.ctl.mu.Lock()
+		e.ctl.fail = errors.New("controller write failed")
+		e.ctl.mu.Unlock()
+		time.AfterFunc(10*time.Millisecond, func() {
+			e.send(mixer.ControllerConnected{Resync: true})
+		})
+
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		e.ctl.mu.Lock()
+		e.ctl.fail = nil
+		e.ctl.mu.Unlock()
+
+		// Check the warning's component and error attributes (LOG-10, LOG-12),
+		// and that the controller logger, first used by the failed LED write in
+		// the same step, was created.
+		logText := e.out.String()
+		var warnLine string
+		for _, line := range strings.Split(logText, "\n") {
+			if strings.Contains(line, `msg="could not save the state"`) {
+				warnLine = line
+				break
+			}
+		}
+		if warnLine == "" {
+			t.Fatalf("missing state save warning\nlog:\n%s", logText)
+		}
+		for _, want := range []string{
+			"level=WARN",
+			"apptrol.component=state",
+			"file.path=" + e.statePath(),
+			"error.type=state_not_saved",
+			"exception.message=",
+			"saving state:",
+		} {
+			if !strings.Contains(warnLine, want) {
+				t.Errorf("warning record missing %q:\n%s", want, warnLine)
+			}
+		}
+		if !strings.Contains(logText, "apptrol.component=controller") {
+			t.Fatalf("expected first controller log record\nlog:\n%s", logText)
+		}
+
+		// A later change writes the current state once the path is writable
+		// again, including the move whose save failed (STATE-02). The saver
+		// always writes the whole snapshot, so this does not tell a retry of
+		// the failed data apart from a new write.
+		if err := os.RemoveAll(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		e.send(slider(2, 90))
+		synctest.Wait()
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+
+		st, warnings, err := state.Load(e.statePath())
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("state after retry: err=%v warnings=%q", err, warnings)
+		}
+		s1 := mixer.Control{Kind: mixer.Slider, Column: 1}
+		s2 := mixer.Control{Kind: mixer.Slider, Column: 2}
+		if st.Positions[s1] != 64 || st.Positions[s2] != 90 {
+			t.Errorf("state positions after the later write = %v, want slider1=64 and slider2=90", st.Positions)
+		}
+
+		// After a second background write failure, shutdown saves the current
+		// state once the path is writable and stops cleanly (STATE-02, SVC-05).
+		if err := os.Remove(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.send(slider(2, 100))
+		synctest.Wait()
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+		if n := strings.Count(e.out.String(), `msg="could not save the state"`); n != 2 {
+			t.Fatalf("state save warnings = %d, want 2\nlog:\n%s", n, e.out.String())
+		}
+
+		if err := os.RemoveAll(e.statePath()); err != nil {
+			t.Fatal(err)
+		}
+		e.stop()
+
+		st, warnings, err = state.Load(e.statePath())
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("state after shutdown retry: err=%v warnings=%q", err, warnings)
+		}
+		if st.Positions[s1] != 64 || st.Positions[s2] != 100 {
+			t.Errorf("shutdown state positions = %v, want slider1=64 and slider2=100", st.Positions)
+		}
+		if e.ctl.anyLit() {
+			t.Error("LEDs still lit after shutdown")
+		}
+		for _, want := range []string{"Apptrol stopping", "Apptrol stopped"} {
+			if !strings.Contains(e.out.String(), want) {
+				t.Errorf("log lacks %q", want)
+			}
+		}
+	})
+}
+
 func TestSTATE03_StateRestoredOnStart(t *testing.T) {
 	e := newEnv(t, testConfig)
 	st := mixer.State{
