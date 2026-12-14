@@ -271,8 +271,8 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   because a reply can still come. While a call is outstanding the sender remembers
   the ids its owner reports closed. Three events **mark** outstanding calls, and
   nothing else does:
-  - entering `locked`/`inactive`/`unknown` marks every outstanding call that carries
-    a name (OD-1 B);
+  - entering `locked`/`inactive`/`unknown` marks every outstanding call except the
+    LED-12 warning's, named or not (OD-1 B, entry item 3);
   - the LED-12 warning stopping being due marks every outstanding LED-12 call;
   - sending a newer call for the same target marks that target's older outstanding
     calls.
@@ -296,6 +296,8 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   timing out and replying after the second — the late first reply closes nothing
   (row 2); a reply after its call timed out with nothing newer sent — stored (row 5);
   a named call that timed out, then a lock, then its reply — closed (row 4); a
+  name-free `Notify(0)` unanswered at lock — marked too, its late reply closed (row
+  4) and one fresh redacted copy sent if still relevant (item 5); a
   named update re-using a stored redacted id, then a lock before its reply — the id
   is withdrawn on entry (OD-1 entry item 2), so the reply is not kept by row 2; a
   named launcher result, then a name-free update to the same id that fails, then a
@@ -314,8 +316,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   its calls untouched; LED-12: timeout, error, 30 s delay,
   timeout — the check sends again (the error reset the count); a "Muted"
   notification shown before its reply, then a live read — after the reply only the
-  corrected text is shown, both when the reply comes within the timeout and after
-  it; an
+  corrected text is shown, in three cases: the reply comes within the timeout; it
+  comes after the timeout and the target had **no** stored id ("Muted" was a
+  `Notify(0)`: the correction is a new notification and row 4 closes the old copy);
+  it comes after the timeout and the target **had** stored id N ("Muted" updated
+  N: the correction re-uses N and row 2 keeps N); an
   LED-12 retry stored, then the earlier call's reply after its own
   `NotificationClosed` — no re-send (row 3, a copy is stored); two timeouts, then an
   owner replacement in the same outage — the warning is sent to the new owner; a
