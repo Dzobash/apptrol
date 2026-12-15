@@ -182,6 +182,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names, and R or ▶ pressed between the names' updates sends `Play`. Before, a second
   name's `Paused` ran the 500 ms delay, and such a press sent `Pause` (MEDIA-09,
   [ADR 0033](docs/adr/0033-r-and-play-ignore-short-pauses.md), #278).
+- A program with several media player names counts as one player: R sends it one
+  command, to the program it chose, and the media keys still pick the player that
+  started last. Before, each name counted separately (MEDIA-06, MEDIA-07, #278).
+- A media player name that moves to another program stays with the new program, also
+  while Apptrol reads it and right after Apptrol connects, so R no longer pauses the
+  program that gave the name away. A name change Apptrol has already
+  seen is skipped (`media player name change already seen; skipped` at debug), and a
+  player whose name moved during its read is not published (MEDIA-01, MEDIA-07, #277).
 
 ## [0.3.0] - 2026-11-02
 

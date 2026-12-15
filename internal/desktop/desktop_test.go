@@ -947,6 +947,41 @@ func TestMEDIA07_AHandoverFromTheKnownOwnerReplacesIt(t *testing.T) {
 	}
 }
 
+// A program that gains a name is read after its own status changes that are
+// still queued: the read already says Playing while the queued Playing waits,
+// e.g. behind another player's start. The new name takes the status its
+// program's other names hold, and the queued change reaches all of them in
+// order, so the mixer sees this program start after the other one. Published
+// with the read's Playing, the new name would make the queued change reach
+// only the old name, whose program the mixer already counts as playing, and
+// the other player would count as the last one started (MEDIA-06, MEDIA-07,
+// ADR 0018, #278).
+func TestMEDIA06_ANewNameTakesItsProgramsStatusUntilItsQueuedChanges(t *testing.T) {
+	const a = ":1.7"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{x: a}, nil)
+	if evs := events(tr, statusSignal(a, mixer.StatusPaused)); len(evs) != 1 {
+		t.Fatalf("pause before the new name = %v, want one change", evs)
+	}
+
+	// The fake bus reads every player as Playing, as after the queued start.
+	added := found(y, a)
+	added.Status = mixer.StatusPaused
+	want := []mixer.Event{mixer.PlayerAdded{Player: added}}
+	if evs := live(t, tr, f, ownerSignal(y, "", a)); !slices.Equal(evs, want) {
+		t.Errorf("new name = %v, want %v", evs, want)
+	}
+
+	// The queued start then reaches both names.
+	want = []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPlaying},
+	}
+	if evs := events(tr, statusSignal(a, mixer.StatusPlaying)); !slices.Equal(evs, want) {
+		t.Errorf("queued start = %v, want %v", evs, want)
+	}
+}
+
 // The scan listed a name but could not get its owner (GetNameOwner failed).
 // The first change after the scan then applies from any old owner, so its new
 // owner is not lost; from then on the owner check applies again (MEDIA-01,
@@ -1566,11 +1601,29 @@ func TestDESK02_AClosedConnectionPublishesNoPlayer(t *testing.T) {
 		}
 	})
 
+	t.Run("a close seen before the send always wins", func(t *testing.T) {
+		// The channel has room, so both the send and the close are ready.
+		// A single select would pick either at random; sendLive checks the
+		// close first, so nothing is ever sent (DESK-02).
+		for range 200 {
+			out := make(chan mixer.Event, 1)
+			closed := make(chan struct{})
+			close(closed)
+			if sendLive(t.Context(), closed, out, mixer.PlayerAdded{Player: found(x, a)}) {
+				t.Fatal("sent after the connection closed, want dropped")
+			}
+			if len(out) != 0 {
+				t.Fatalf("event channel holds %v after the close, want nothing", <-out)
+			}
+		}
+	})
+
 	t.Run("a waiting event is dropped when the connection closes", func(t *testing.T) {
 		// Nobody reads out, as when the event channel is full. Whether the
-		// close comes before the send starts or while it waits, nothing is
-		// sent and the send reports failure; a send that waited only on the
-		// session's context would block here for good (DESK-02).
+		// close comes before the send starts or while it waits (the test
+		// cannot force which), nothing is sent and the send reports failure;
+		// a send that waited only on the session's context would block here
+		// for good (DESK-02).
 		for _, early := range []bool{true, false} {
 			out := make(chan mixer.Event)
 			closed := make(chan struct{})

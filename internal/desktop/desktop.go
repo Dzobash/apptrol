@@ -473,9 +473,14 @@ func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals *s
 	}
 }
 
-// sendLive sends ev unless ctx ends or the connection closes first, so no
-// player event from a closed connection reaches the mixer while the event
-// channel is full; DesktopDisconnected follows instead (DESK-02, MEDIA-01).
+// sendLive sends ev unless ctx ends or the connection closes first, so a full
+// event channel does not hold a closed connection's player event back for
+// later: it is dropped, and DesktopDisconnected follows (DESK-02, MEDIA-01).
+// A close seen before the send starts always wins. A close that happens while
+// the channel takes ev races the send, as Go's select picks among ready cases
+// at random; ev may then go out, exactly as one sent an instant before the
+// close would. It is the session's last event either way: session returns,
+// and Run sends DesktopDisconnected after it, which resets the players.
 func sendLive(ctx context.Context, closed <-chan struct{}, out chan<- mixer.Event, ev mixer.Event) bool {
 	select {
 	case <-closed:
@@ -855,6 +860,9 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	if owner != "" && !t.confirm(name, owner) {
 		return p, false
 	}
+	if s := t.peerStatus(name, owner); s != "" {
+		p.Status = s
+	}
 	t.track(p)
 	attrs := []any{logattr.KeyPlayerBusName, name, logattr.KeyPlayerIdentity, p.Identity}
 	if p.DesktopEntry != "" {
@@ -942,6 +950,26 @@ func (t *tracker) confirm(name, owner string) bool {
 			logattr.KeyPlayerOwnerKnown, owner, logattr.Error(logattr.ErrPlayerUnreadable, err))
 		return true
 	}
+}
+
+// peerStatus returns the status that owner's other tracked names hold, or ""
+// when it has none with a known status. One program's names share one
+// status, and every PropertiesChanged from the program updates all of them. A
+// new name's read is newer than the program's changes still queued: its status
+// would apply a change before the changes queued ahead of it, e.g. another
+// player's start, and reverse which player started last. The new name takes
+// its program's status instead, and the queued changes bring it along with
+// the other names, in order (MEDIA-06, MEDIA-07, MEDIA-09, ADR 0018, #278).
+//
+//	A (x) and B paused.  queued: B Playing, A Playing.  y "" → A read: Playing
+//	y published Paused, as x;  B Playing;  A Playing → x and y   A started last
+func (t *tracker) peerStatus(name, owner string) string {
+	for _, peer := range slices.Sorted(maps.Keys(t.owners[owner])) {
+		if p := t.players[peer]; peer != name && p.Connection == owner && p.Status != "" {
+			return p.Status
+		}
+	}
+	return ""
 }
 
 // track remembers p under its name and its connection. A name that is already

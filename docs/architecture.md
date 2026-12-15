@@ -684,6 +684,16 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   b released (NameOwnerChanged b, :1.7 → "")  →  b removed; a still followed
   PropertiesChanged from :1.7 (Paused)   →  a: Paused
   ```
+  A name that joins a followed connection is published with the status the
+  connection's other names hold, not the status its read returned: the read is newer
+  than the connection's changes still queued, and those then reach every name in order,
+  so the media keys and R still see which player started last (MEDIA-06, MEDIA-07,
+  #278).
+
+  ```
+  a paused;  queued: other player Playing, :1.7 Playing;  b taken by :1.7, read: Playing
+  b published Paused (as a)  →  other player Playing  →  a: Playing, b: Playing
+  ```
   At connect, the players already running are listed (`ListNames`, then `GetNameOwner`
   and their properties for each). Each startup `GetNameOwner` and each player's
   property-read batch (`Identity`, `DesktopEntry` and `PlaybackStatus`) has its own full
@@ -759,8 +769,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
     unknown`) and the session ends, so Apptrol reconnects and its new scan finds the
     player again (DESK-02). A failed owner question during the startup scan ends the
     session the same way. Player events still waiting for room in the event channel are
-    dropped when the connection closes, so none from a closed connection reaches the
-    mixer before `DesktopDisconnected`;
+    dropped when the connection closes, so a full channel does not hold a closed
+    connection's event back for later. A close already seen always wins; one that
+    happens at the very moment the channel takes the event may let it go out, as one
+    sent an instant earlier would, and `DesktopDisconnected` follows it and resets the
+    players;
   - an error the bus answered, or no answer within `confirmTimeout` (250 ms), while the
     session is alive: the player is published (fail-open; debug `media player owner check
     failed; publishing it`). Because confirmation creates its own fresh 250 ms context

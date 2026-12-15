@@ -243,7 +243,9 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   context before it fails the waiting calls) — confirmation skips publishing rather
   than failing open, so no unconfirmed player is emitted during shutdown or from a
   closed connection before `DesktopDisconnected` (DESK-02), and an event still waiting
-  for room in the event channel is dropped when the connection closes; a call that
+  for room in the event channel is dropped when the connection closes (one whose send
+  happens at the very moment of the close may still go out, as one sent an instant
+  earlier would, and `DesktopDisconnected` follows it); a call that
   failed on the connection itself (neither the bus's answer nor a timeout, e.g. a
   failed write) is not published either, and it ends the session so the reconnect's
   scan finds the player again; an error the bus answered, or no answer within `confirmTimeout`
@@ -269,6 +271,12 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   "" → A   A read, GetNameOwner(x) = B → not published
   A → B    applied: B read, GetNameOwner(x) = B → B published
   ```
+  A name that joins a connection the adapter already follows is published with the
+  status that connection's other names hold, not the status its read returned: the read
+  is newer than the connection's `PropertiesChanged` still queued, and those then reach
+  every name in order. With the read's status, a queued start would reach only the old
+  name, already counted as playing, and another player started before it would count
+  as the last one started for the media keys and R (MEDIA-06, MEDIA-07).
   Known limits:
   - A change the bus makes after its answer to the owner check cannot be known yet, as
     for any D-Bus client. The player that answer confirmed is published, and R's
