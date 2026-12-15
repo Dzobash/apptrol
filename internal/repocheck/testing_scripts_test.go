@@ -987,6 +987,15 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 			check: "lintian",
 		},
 		{
+			name: "lintian exit 1 with only W: tag still fails closed",
+			tweak: func(t *testing.T, e *scriptEnv) {
+				e.write(t, e.lintianFile, "W: apptrol: no-manual-page [usr/bin/apptrol]\n", 0o644)
+				e.set("APPTROL_TEST_LINTIAN_EXIT", "1")
+			},
+			args:  []string{"--deb", "apptrol.deb"},
+			check: "lintian",
+		},
+		{
 			name: "unknown list word refused with the wrong words",
 			tweak: func(_ *testing.T, e *scriptEnv) {
 				e.set("APPTROL_TEST_LIST_MSG", "apptrol: no such thing")
@@ -1025,8 +1034,12 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 				t.Errorf("multiline lintian hits were not collapsed cleanly with '; ':\n%s", out)
 			}
 			if tc.name == "lintian fatal error exit 2 fails instead of false-passing" &&
-				!strings.Contains(out, "FAIL lintian: lintian failed (exit 2): Can't open corrupt.deb") {
+				!strings.Contains(out, "FAIL lintian: lintian failed (exit 2): Can't open corrupt.deb: not a debian format archive\n") {
 				t.Errorf("lintian exit-2 failure did not report the expected message:\n%s", out)
+			}
+			if tc.name == "lintian exit 1 with only W: tag still fails closed" &&
+				!strings.Contains(out, "FAIL lintian: lintian exited 1: W: apptrol: no-manual-page [usr/bin/apptrol]\n") {
+				t.Errorf("lintian exit-1 failure did not fail closed with the expected message:\n%s", out)
 			}
 			if !strings.Contains(out, "SUMMARY: ") {
 				t.Errorf("no summary line:\n%s", out)

@@ -185,7 +185,8 @@ preflight() {
 	# info tag worth reading; a missing or malformed copyright file would be
 	# a licensing hole (NFR-09), so its tags fail the pre-flight too. Suppress
 	# the two tags CI suppresses (ci.yml) and inspect output regardless of
-	# lintian's exit code (lintian exits 0 on I:/W: and in newer versions E:).
+	# lintian's exit code (modern lintian exits 0 on I:/W: and E:, while any
+	# non-zero exit fails closed so an error exit is never reported as PASS).
 	if [[ -n $deb ]]; then
 		if [[ ! -e $deb ]]; then
 			fail lintian "$deb does not exist"
