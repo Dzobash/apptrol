@@ -978,6 +978,15 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 			check: "lintian",
 		},
 		{
+			name: "lintian fatal error exit 2 fails instead of false-passing",
+			tweak: func(t *testing.T, e *scriptEnv) {
+				e.write(t, e.lintianFile, "Can't open corrupt.deb: not a debian format archive\n", 0o644)
+				e.set("APPTROL_TEST_LINTIAN_EXIT", "2")
+			},
+			args:  []string{"--deb", "apptrol.deb"},
+			check: "lintian",
+		},
+		{
 			name: "unknown list word refused with the wrong words",
 			tweak: func(_ *testing.T, e *scriptEnv) {
 				e.set("APPTROL_TEST_LIST_MSG", "apptrol: no such thing")
@@ -1010,6 +1019,10 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 			}
 			if !strings.Contains(out, "FAIL "+tc.check+":") {
 				t.Errorf("the failing check %q is not named:\n%s", tc.check, out)
+			}
+			if tc.name == "lintian copyright tag on exit 0 and multiline collapsed" &&
+				!strings.Contains(out, "FAIL lintian: E: apptrol: no-copyright-file; W: apptrol: copyright-without-copyright-notice\n") {
+				t.Errorf("multiline lintian hits were not collapsed cleanly with '; ':\n%s", out)
 			}
 			if !strings.Contains(out, "SUMMARY: ") {
 				t.Errorf("no summary line:\n%s", out)
@@ -1101,8 +1114,8 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 			code:    1,
 		},
 		{
-			name:    "an INFO line quoting ': ERROR ' is not counted as an Apptrol error",
-			journal: "2026-12-15T10:00:02Z host apptrol[4242]: INFO command output detail=\"tool: ERROR ignored\"\n",
+			name:    "an INFO line quoting ': ERROR ' or 'level=error' is not counted as an Apptrol error",
+			journal: "2026-12-15T10:00:02Z host apptrol[4242]: INFO command output detail=\"tool: ERROR ignored\" note=\"level=error\"\n",
 			args:    []string{"--since", "cursor-1"},
 			want:    []string{"PASS errors: no ERROR lines"},
 		},

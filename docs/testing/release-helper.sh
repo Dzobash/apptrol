@@ -190,15 +190,27 @@ preflight() {
 		if [[ ! -e $deb ]]; then
 			fail lintian "$deb does not exist"
 		elif command -v lintian >/dev/null; then
-			local lintian_out hits
-			lintian_out=$(lintian --info --display-info --suppress-tags no-changelog,statically-linked-binary "$deb" 2>&1) || true
-			hits=$(grep -E '^(E:|I:)|^[EWIPOX]: [^:]+: (no-copyright-file|[^ ]*-dep5-copyright|copyright-)' <<<"$lintian_out" | tr '\n' '; ' | sed 's/; $//' || true)
-			if [[ -n $hits ]]; then
+			local lintian_out lintian_rc=0 hits
+			lintian_out=$(lintian --info --display-info --suppress-tags no-changelog,statically-linked-binary "$deb" 2>&1) || lintian_rc=$?
+			hits=$(grep -E '^(E:|I:)|^[EWIPOX]: [^:]+: (no-copyright-file|[^ ]*-dep5-copyright|copyright-)' <<<"$lintian_out" | awk 'NR>1{printf "; "} {printf "%s", $0}' || true)
+			if ((lintian_rc > 1)); then
+				local err_line
+				err_line=$(awk 'NR>1{printf "; "} {printf "%s", $0}' <<<"$lintian_out")
+				fail lintian "lintian failed (exit $lintian_rc): ${err_line:-no output}"
+			elif [[ -n $hits ]]; then
 				fail lintian "$hits"
+			elif ((lintian_rc != 0)) && ! grep -Eq '^[EWIPOX]: ' <<<"$lintian_out"; then
+				local err_line
+				err_line=$(awk 'NR>1{printf "; "} {printf "%s", $0}' <<<"$lintian_out")
+				fail lintian "lintian exited $lintian_rc without tags: ${err_line:-no output}"
 			elif [[ -z $lintian_out ]]; then
 				pass lintian "no tags for $deb"
-			else
+			elif grep -Eq '^[EWIPOX]: ' <<<"$lintian_out"; then
 				pass lintian "only non-gating tags for $deb"
+			else
+				local err_line
+				err_line=$(awk 'NR>1{printf "; "} {printf "%s", $0}' <<<"$lintian_out")
+				fail lintian "unexpected lintian output without tags: $err_line"
 			fi
 		else
 			skip lintian "lintian is not installed"
@@ -295,7 +307,7 @@ check() {
 	# journald prefix in both default text ("ERROR ") and logfmt ("level=error").
 	if ((journal_ok)); then
 		local errors
-		errors=$(grep -Ec 'apptrol(\[[0-9]+\])?: (ERROR |.*level=error( |$))' "$journal" || true)
+		errors=$(grep -Ec 'apptrol(\[[0-9]+\])?: (ERROR |(time=[^ ]+ )?level=error( |$))' "$journal" || true)
 		if ((allow_errors)); then
 			skip errors "ERROR lines allowed for this step"
 		elif [[ $errors -eq 0 ]]; then
