@@ -87,8 +87,9 @@ LED new: ●●●●●●●●●●●●●○○○○○○○○○○�
   one, not by one bus name (point 4), so it still settles after the name it started
   under left. Both debug lines name a name of the program that is not ignored and
   never an ignored one: a short pause is logged under the name whose `Playing` ended
-  it, and a hold that settles under the first such name by bus name, also after the
-  name it started under left or changed owner. The 2026-11-03 rule above applies when
+  it, or under the program's first name that is not ignored, by bus name, when that
+  `Playing` came through an ignored name; a hold that settles is logged under that
+  first name too, also after the name it started under left or changed owner. The 2026-11-03 rule above applies when
   **every** name of the program is ignored. A name whose status could not be read
   (empty) never replaces the program's known status, and the adapter reads a new
   name's properties through its owner's unique name, so a name that moved on before
