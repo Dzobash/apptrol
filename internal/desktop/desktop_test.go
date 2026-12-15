@@ -477,6 +477,9 @@ type fakeConfig struct {
 	// while the connection stays open, as a failed write does in godbus
 	// (DESK-02).
 	failGetNameOwner *atomic.Bool
+	// playback: each PlaybackStatus Get answers the next of these, then
+	// Playing once they are used up, as a player that changes between reads.
+	playback []string
 }
 
 // writeFailer fails the writes of GetNameOwner calls once fail is set, and
@@ -683,9 +686,13 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 			}
 			var iface, prop string
 			_ = dbus.Store(call.Body, &iface, &prop)
-			reply.Body = []any{dbus.MakeVariant(map[string]string{
+			value := map[string]string{
 				"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
-			}[prop])}
+			}[prop]
+			if prop == "PlaybackStatus" && len(f.cfg.playback) > 0 {
+				value, f.cfg.playback = f.cfg.playback[0], f.cfg.playback[1:]
+			}
+			reply.Body = []any{dbus.MakeVariant(value)}
 		default:
 			f.mu.Unlock()
 			return
@@ -979,6 +986,27 @@ func TestMEDIA06_ANewNameTakesItsProgramsStatusUntilItsQueuedChanges(t *testing.
 	}
 	if evs := events(tr, statusSignal(a, mixer.StatusPlaying)); !slices.Equal(evs, want) {
 		t.Errorf("queued start = %v, want %v", evs, want)
+	}
+}
+
+// At startup the program's other names were read too, before its queued
+// changes as well, so they are not newer than this read: each scanned name
+// keeps its own read. With the other name's Paused, a program read Paused and
+// then Playing while another player was read Playing would be counted as
+// starting after that player once the queued changes are handled, whatever
+// the order the two started in (MEDIA-06, MEDIA-07, ADR 0018, #278).
+func TestMEDIA06_AScannedNameKeepsItsOwnRead(t *testing.T) {
+	const a = ":1.7"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	tr, _, snapshot := scannedWith(t, &syncBuffer{}, fakeConfig{
+		owners: map[string]string{x: a, y: a}, playback: []string{mixer.StatusPaused}})
+	paused := found(x, a)
+	paused.Status = mixer.StatusPaused
+	if want := []mixer.Player{paused, found(y, a)}; !slices.Equal(snapshot, want) {
+		t.Errorf("snapshot = %v, want %v", snapshot, want)
+	}
+	if tr.scanning {
+		t.Error("the tracker still counts as scanning after the scan")
 	}
 }
 

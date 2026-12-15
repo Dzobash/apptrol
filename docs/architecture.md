@@ -684,11 +684,13 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   b released (NameOwnerChanged b, :1.7 → "")  →  b removed; a still followed
   PropertiesChanged from :1.7 (Paused)   →  a: Paused
   ```
-  A name that joins a followed connection is published with the status the
-  connection's other names hold, not the status its read returned: the read is newer
-  than the connection's changes still queued, and those then reach every name in order,
-  so the media keys and R still see which player started last (MEDIA-06, MEDIA-07,
-  #278).
+  After the startup scan, a name that joins a followed connection is published with the
+  status the connection's other names hold, not the status its read returned: the read
+  is newer than the connection's changes still queued, and those then reach every name
+  in order, so the media keys and R still see which player started last (MEDIA-06,
+  MEDIA-07, #278). During the scan each name keeps its own read, as the other names were
+  read before the queued changes too; of two players started while the scan runs, the
+  order can be off until one of them changes again (ADR 0018, known limits).
 
   ```
   a paused;  queued: other player Playing, :1.7 Playing;  b taken by :1.7, read: Playing

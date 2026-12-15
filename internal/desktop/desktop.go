@@ -558,6 +558,7 @@ type tracker struct {
 	pending   map[string]waiting             // by bus name; players not ready yet
 	nameOwner map[string]string              // bus name -> its owner's unique name; none = no owner
 	scanSeq   dbus.Sequence                  // the ListNames answer's arrival number
+	scanning  bool                           // list is reading the players already running
 	nameSeq   map[string]dbus.Sequence       // bus name -> its GetNameOwner answer's arrival number
 	unknown   map[string]bool                // listed names whose owner the scan could not get
 
@@ -690,6 +691,8 @@ func (t *tracker) list(signals *signalQueue) ([]mixer.Player, error) {
 		return nil, fmt.Errorf("list bus names: %w", err)
 	}
 	t.scanSeq = call.ResponseSequence
+	t.scanning = true
+	defer func() { t.scanning = false }()
 	sort.Strings(names)
 	for _, name := range names {
 		if !strings.HasPrefix(name, mprisPrefix) {
@@ -860,7 +863,7 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	if owner != "" && !t.confirm(name, owner) {
 		return p, false
 	}
-	if s := t.peerStatus(name, owner); s != "" {
+	if s := t.peerStatus(name, owner); s != "" && !t.scanning {
 		p.Status = s
 	}
 	t.track(p)
@@ -960,6 +963,9 @@ func (t *tracker) confirm(name, owner string) bool {
 // player's start, and reverse which player started last. The new name takes
 // its program's status instead, and the queued changes bring it along with
 // the other names, in order (MEDIA-06, MEDIA-07, MEDIA-09, ADR 0018, #278).
+// This holds only once the session follows the signals: during the startup
+// scan the other names' statuses are reads too, made before the queued changes
+// as well, so each scanned name keeps its own read there.
 //
 //	A (x) and B paused.  queued: B Playing, A Playing.  y "" → A read: Playing
 //	y published Paused, as x;  B Playing;  A Playing → x and y   A started last

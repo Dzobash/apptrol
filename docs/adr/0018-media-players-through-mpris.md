@@ -271,13 +271,23 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   "" → A   A read, GetNameOwner(x) = B → not published
   A → B    applied: B read, GetNameOwner(x) = B → B published
   ```
-  A name that joins a connection the adapter already follows is published with the
+  A name that joins a connection the adapter already follows after the startup scan is
+  published with the
   status that connection's other names hold, not the status its read returned: the read
   is newer than the connection's `PropertiesChanged` still queued, and those then reach
   every name in order. With the read's status, a queued start would reach only the old
   name, already counted as playing, and another player started before it would count
-  as the last one started for the media keys and R (MEDIA-06, MEDIA-07).
+  as the last one started for the media keys and R (MEDIA-06, MEDIA-07). During the
+  startup scan each name keeps its own read: the other names were read too, before the
+  queued changes as well.
   Known limits:
+  - **Players that start during the startup scan:** the scan reads each player at a
+    different moment, after changes that are still queued. A player read as playing
+    takes its place in the order when the snapshot is made, and its queued start
+    changes nothing more; a player read before its start moves to the front when that
+    start is handled. Of two players started while the scan runs, the media keys and R
+    can therefore count the wrong one as last, until one of them changes again. This is
+    as old as the scan and not part of #277 or #278.
   - A change the bus makes after its answer to the owner check cannot be known yet, as
     for any D-Bus client. The player that answer confirmed is published, and R's
     command goes to its connection, until the change's signal is handled.

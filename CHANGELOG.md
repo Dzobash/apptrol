@@ -185,9 +185,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A program with several media player names counts as one player: R sends it one
   command, to the program it chose, and the media keys still pick the player that
   started last. Before, each name counted separately (MEDIA-06, MEDIA-07, #278).
-- A media player name that moves to another program stays with the new program, also
-  while Apptrol reads it and right after Apptrol connects, so R no longer pauses the
-  program that gave the name away. A name change Apptrol has already
+- Apptrol no longer finds a media player under the program that gave its name away:
+  not when the name moves while Apptrol reads the player, and not when name changes
+  queued while Apptrol connects are handled after its scan. Before, R could then pause
+  that program while the name's new owner played. A name change Apptrol has already
   seen is skipped (`media player name change already seen; skipped` at debug), and a
   player whose name moved during its read is not published (MEDIA-01, MEDIA-07, #277).
 
