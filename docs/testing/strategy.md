@@ -16,6 +16,13 @@ example                "pressing S again ends solo"        "S1 goes dark and bot
 when it fails          before merging                      before releasing
 ```
 
+The line is drawn by who can check the result: the **computer** checks the CLI, the
+packages, PipeWire and the logs — in the automated tests on every push and in
+`release-helper.sh` at release time — while the **human** does the physical controller
+actions and judges the LEDs, the sound and the feel. Manual cases are written in a
+guided format for exactly this split: `**Do**` for the human, `**Auto-check**` naming
+the read-only command for the computer (the [case format](cases/README.md)).
+
 ## What is automated
 
 Everything that can be decided without hardware, a desktop or a person (QA-07, QA-10):
@@ -58,8 +65,11 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 
 1. The automated tests pass (they gate every merge).
 2. A release candidate is installed, and the manual cases are run with
-   [fixtures](fixtures/): fixed configurations, applied by `apply-fixture.sh`, with two
-   quiet test tones from mpv as the sound sources. Every run starts from the same setup.
+   [fixtures](fixtures/): fixed configurations, applied by `apply-fixture.sh`. Sound is
+   opt-in: fixtures start silent, and a case that needs sound requests
+   `--tone a|b|both` — gentle tones (a soft low-passed pink noise for A, a 330 Hz soft
+   tremolo hum for B) instead of the always-on 440/660 Hz sines (#226). Every run
+   starts from the same setup.
 3. One **exploratory charter** per release: a short, open session looking for what no case
    describes.
 4. The results are recorded in `runs/vX.Y.Z-rcN.md`, one record per tested candidate,
@@ -67,6 +77,17 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 
 The steps are in [Running the release tests](how-to-run-release-tests.md); the case
 format is in [Test cases](cases/README.md).
+
+## Scopes: release and dev-tooling
+
+Every case carries a `Scope:` line. `Scope: release` (the default) checks the shipped
+binary and packages and runs before every release. `Scope: dev-tooling` checks
+contributor, CI or agent tooling instead, and runs only when those files changed
+since the last release: `test/container/`, `.github/workflows/`, or an agent permission
+config (`.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`,
+`opencode.jsonc`). The rule is in
+[ADR 0032](../adr/0032-patch-releases-test-what-changed.md); the dev-tooling cases
+live in [qa.md](cases/qa.md).
 
 ## Keeping the cases current
 

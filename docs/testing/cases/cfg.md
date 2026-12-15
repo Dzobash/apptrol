@@ -144,18 +144,18 @@ names outputs too (OUT-12).
 
 Covers: CFG-20, CFG-11 · Phase 1.6
 Config: outputs-table
-Type: Manual
+Type: Automated
 
-**Setup**
-- [ ] A candidate with the outputs table is installed
+Test: `TestCFG20_OutputsLoadWithEitherSelector` in `internal/config/outputs_test.go`,
+`TestCFG20_CheckShowsOutputSelectors` in `cmd/apptrol/main_test.go`, and
+`TestCFG20_InvalidOutputReloadKeepsConfiguration` with `TestCFG06_Reload` in
+`internal/service/service_test.go` (load, `apptrol check` output, an invalid output
+keeping the running configuration, and the reload record).
 
-**Steps**
-- [ ] Run `apptrol check` → no error; slider 7 shows `output: device = "default"`, knob 7 shows `output: apptrol-test-mic-sink`, both with `max 80 %`; no warning about either output (both work, ADR 0038)
-- [ ] Add a comment line (`echo '# reload test' >> ~/.config/apptrol/config.toml`; `touch` alone changes no contents and reloads nothing) → the journal reports `configuration reloaded` without an invalid-configuration error, and no line says `not implemented yet`
-
-This case checks parsing and reload only, without moving output controls. Output
-volume is covered by [TC-OUT-003](out.md); following the default output by
-[TC-OUT-008](out.md).
+The installed command is also checked automatically by `release-helper.sh preflight`
+(coming in PR 2). This case checks parsing, check and reload only, without moving
+output controls. Output volume is covered by [TC-OUT-003](out.md); following the
+default output by [TC-OUT-008](out.md).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

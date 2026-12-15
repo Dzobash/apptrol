@@ -129,3 +129,22 @@ per release, and a rule that every feature adds its cases.
 - 2026-10-27: Point 6's record is named after the **tested candidate's tag**,
   `runs/vX.Y.Z-rcN.md`, one record per tested candidate, as the v0.2.2-rc1 record and
   `/test-run` already did ([#200](https://github.com/Dzobash/apptrol/issues/200)).
+- 2026-12-15: **Plain-English guided format, and a linear runbook.** Manual cases
+  keep their `TC-<AREA>-<NNN>` ids in the area files, so requirement traceability is
+  preserved, but each case is written in plain English with three short blocks —
+  `**Do**`, `**See & Hear**`, `**Auto-check**` (which names the read-only helper
+  command that checks the machine-checkable part, or `none` and why) — instead of
+  interleaving raw shell and journal commands into the human steps. A linear runbook
+  (`docs/testing/journeys.md`, added in follow-up PR 4) batches case ids into
+  fixture/session passes, so cross-cutting actions like Switch User happen once per
+  run, not once per case.
+- 2026-12-15: **Fixtures are silent by default; gentler opt-in tones (#226).**
+  `apply-fixture.sh` starts no tones by default; a case that needs sound requests
+  `--tone a|b|both`. The owner-approved gentle tones are a soft low-passed pink noise
+  for A and a 330 Hz soft tremolo hum for B (checked by ear on 2026-12-15), replacing
+  the always-on 440/660 Hz sine tones.
+- 2026-12-15: **Release vs. developer-tooling scope.** Cases carry an optional
+  `Scope:` line: `release` (the default) or `dev-tooling`. Developer-tooling cases
+  check contributor/CI/agent tooling rather than the shipped binary or packages, and
+  run only when those tooling files changed
+  ([ADR 0032](0032-patch-releases-test-what-changed.md)).

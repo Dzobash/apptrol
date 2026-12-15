@@ -35,6 +35,7 @@ Was: H-17
 | `Config:` | The [fixture](../fixtures/) the case runs with, applied with `apply-fixture.sh <name>`. Every runtime case names one, so it starts from the same setup on every run. Package-only cases use `none (package check)` because they do not run the service; automated cases whose Go tests build their own configuration use `none (Go test)`. |
 | `Type:` | `Manual`, or `Automated` for a risk covered by a Go test: then the case has no steps, only `Test:` with the test's name. |
 | `Was:` | The step of the old hardware checklist it replaces, if any (H-00 to H-51). Optional. |
+| `Scope:` | Optional. `release` (the default): checks the shipped binary or packages, runs before every release. `dev-tooling`: checks contributor/CI/agent tooling and runs only when its files changed since the last release — `test/container/`, `.github/workflows/`, or an agent permission config (`.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`, `opencode.jsonc`) ([ADR 0032](../../adr/0032-patch-releases-test-what-changed.md)). |
 | Setup | What must be true before the first step, as checkboxes. The fixture is not repeated here. |
 | Steps | Checkboxes. **One action per step**, then `→`, then what is seen, heard or in the log. A step with two actions becomes two steps. |
 | Result | `Pass`, `Fail` or `Blocked` (could not be run, e.g. no second user account), and a `Notes:` line. In this file the result stays empty: results go into the [run record](../runs/template.md). |
@@ -47,6 +48,44 @@ What makes a good expected result:
   `` `controller connected` ``, `` `apptrol.seat.front=other_user` ``.
 - **No values from your own system:** no device names, IDs or process numbers. Use the
   fixture's names (`apptrol-test-a`, `apptrol-test-mic`) or placeholders (`<device>`).
+
+## The guided format for new manual cases
+
+New manual cases are written in plain English with three short blocks, instead of
+interleaving raw shell and journal commands into the human steps:
+
+```markdown
+### TC-SOLO-001 — Pressing S on the soloed column turns solo off
+
+Covers: SOLO-05 · Phase 1
+Config: two-apps
+Type: Manual
+Scope: release
+
+**Do**
+- [ ] Play both tones, press S1, then press S1 again
+
+**See & Hear**
+- [ ] After the first press S1 lights up and only tone A is heard; after the second
+  press S1 goes dark and both tones are heard again
+
+**Auto-check**
+- [ ] `journalctl --user -u apptrol -b | grep 'solo off'` → one line naming the
+  button, e.g. with `apptrol.button=S1`
+```
+
+`**Auto-check**` names the read-only helper command that checks the machine-checkable
+part of the result, or says `none` and why. `Covers:`, `Config:`, `Type:` and `Was:`
+stay exactly as in the table above. The existing `Setup`/`Steps` cases are being
+migrated to this guided format in the hardware-journey pass; until a case is migrated,
+its old form stays valid.
+
+## Planned slots
+
+Upcoming 0.4.0 features — the on-screen display (#31), problem LEDs (#100) and the
+service menu (#108) — have reserved **Planned** slots in their area files instead of
+unwritten `TC-` ids, so no unwritten case can be mistaken for a passing one. A slot
+becomes a real case, with its id, when its feature lands.
 
 ## Areas
 

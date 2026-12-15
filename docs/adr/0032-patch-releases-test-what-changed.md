@@ -86,3 +86,11 @@ smoke:    H-00 H-03 H-08 (H-01 is in both)
   not at `HEAD` (`v0.2.1..v0.2.2-rc1`): commits merged after the candidate are not in
   what is tested ([#200](https://github.com/Dzobash/apptrol/issues/200),
   [how-to](../testing/how-to-run-release-tests.md#choosing-what-to-run)).
+- 2026-12-15: The **`Scope: dev-tooling` split** (ADR 0031's 2026-12-15 note). On a
+  MINOR release, `Scope: release` cases always run; `Scope: dev-tooling` cases — such as
+  the container runner's cancellation, foreign-UID cleanup, CI summary formatting and
+  OpenCode permission loading in [qa.md](../testing/cases/qa.md) — run only when
+  `test/container/`, `.github/workflows/`, or the agent permission configs
+  (`.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`, `opencode.jsonc`)
+  changed since the last release. TC-QA-003 and TC-QA-004 stay in `Scope: release`:
+  `make test-systemd` / `make test-install` verify the shipped binary and packages.
