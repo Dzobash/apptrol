@@ -11,34 +11,19 @@ TC-OUT-010 uses its own stereo sink so its channel layout is explicit (output ba
 ### TC-OUT-001 — `apptrol list` shows the output devices and marks the default
 
 Covers: OUT-12, OUT-13, CFG-10 · Phase 1.6
-Config: minimal
-Type: Manual
+Config: none (Go test)
+Type: Automated
 
-**Setup**
-- [ ] Your desktop's volume settings are open and show the output devices
-- [ ] Note which output is the default (the one sound plays on)
-
-**Steps**
-- [ ] Run `apptrol list` → after the input devices comes
-  `Output devices (* = the system's default)`; its NAME column lists
-  `apptrol-test-mic-sink`
-- [ ] Look at the lines that start with `*` → exactly one; it is the output noted as the
-  default
-- [ ] Run `apptrol list | grep -i monitor | grep -v apptrol-test-mic` → nothing: no
-  monitor is listed as an input or an output. The fixture's virtual microphone is left
-  out: it is a real input, but PipeWire describes it as
-  `Remapped apptrol-test-mic-sink.monitor source`
-- [ ] Choose another output as the default in the desktop's volume settings, then run
-  `apptrol list` → the `*` is on that output now
-- [ ] Choose the noted output as the default again → the `*` is back on it in
-  `apptrol list`
-- [ ] Run `date +%T; systemctl --user restart apptrol` → it prints the time (`<time>`
-  below) and Apptrol starts again. Apptrol logs the outputs it sees only when it starts,
-  and the fixture started it before this case, so the restart gives the next step fresh
-  records
-- [ ] Run `journalctl --user -u apptrol --since <time> | grep 'output device not on a control'`
-  → a line with `apptrol.device.name=apptrol-test-mic-sink` and its
-  `apptrol.device.description`, and one for each other output
+Test: `TestOUT12_ListShowsOutputDevices`,
+`TestOUT12_ListExcludesMonitorsAndMarksSwitchedDefault`, and
+`TestOUT12_ListShowsOutputControl` in `cmd/apptrol/list_test.go`;
+`TestSourceFromReply`, `TestOUT12_SinkFromReply`, and `TestOUT12_OutputChanges`
+in `internal/audio/pulse/convert_test.go`; and
+`TestOUT13_OutputDevicesOnNoControlAreLoggedAtDebug` in
+`internal/mixer/output_test.go` (`make check`); `TestIntegration_List`,
+`TestIntegration_OUT12_OutputDevices`, and
+`TestIntegration_OUT03_DefaultOutputFollowsASwitch` in
+`internal/audio/pulse/integration_test.go` (`make test-audio`).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

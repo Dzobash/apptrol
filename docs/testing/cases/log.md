@@ -65,24 +65,12 @@ again, and reloads at the same time never leave a closed file in use ([ADR 0008]
 ### TC-LOG-003 — A deleted log file comes back without a restart
 
 Covers: LOG-06, LOG-07 · Phase 1.7
-Config: log-file
-Type: Manual
+Config: none (Go test)
+Type: Automated
 
-**Setup**
-- [ ] Test tone A plays; a terminal is open in the fixture's log folder: `cd ~/.local/state/apptrol`
-  (the fixture's path is fixed; `$XDG_STATE_HOME` does not move it)
+Test: `TestLOG06_LOG07_DeletedLogFileRecoversWithoutRestart` in `internal/service/log_path_test.go`, and `TestLOG07_RotatesAfterLogFileWasRemoved` in `internal/logging/rotate_test.go` (`make check`).
 
-**Steps**
-- [ ] Run `date '+%F %T'` → note the date and time
-- [ ] Move slider 1 slowly from the bottom to the top and back, again and again, for up to a minute, until `ls -l --time-style='+%F %T' apptrol-test.log.1` shows a date and time after the noted ones → the log has rotated; `apptrol-test.log` has `volume changed` lines with `apptrol.control=slider1`
-- [ ] Run `systemctl --user show -p InvocationID --value apptrol` → an ID (not empty); note it
-- [ ] Run `journalctl --user -u apptrol -n 1 --show-cursor` → the last line is `-- cursor: …`; note the cursor
-- [ ] Run `rm apptrol-test.log` → `ls apptrol-test.log` says it does not exist
-- [ ] Move slider 1 slowly up and down again, for up to a minute, until `ls apptrol-test.log` finds the file → it is back
-- [ ] Move slider 1 a little, then run `grep "volume changed" apptrol-test.log | tail -n 1` → a line with the time of that move
-- [ ] Run `systemctl --user show -p InvocationID --value apptrol` → the same ID as noted: Apptrol was not restarted
-- [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E "Apptrol starting|configuration reloaded"` → no output: no start and no reload since the log was deleted
-- [ ] Run `journalctl --user -u apptrol --after-cursor "<noted cursor>" | grep -E ': (WARN|ERROR) '` → no output: no warning or error since the log was deleted; a line about something else (e.g. the controller) does not fail the case, note it (no `-p warning` here: with `--after-cursor`, some systemd versions skip the first match)
+A running service wired to a real rotating log file rotates `<log>` to `<log>.1` as slider events arrive, keeps running after `<log>` is deleted, and recreates `<log>` with new `volume changed` (`apptrol.control=slider1`) records on the next rotation with no restart, no reload, and no `WARN`/`ERROR` entries ([ADR 0008](../../adr/0008-logging.md)).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
