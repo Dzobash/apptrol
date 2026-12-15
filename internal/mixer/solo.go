@@ -30,7 +30,9 @@ type soloFeedback struct {
 
 // soloPlayback classifies the app from current observations. One source can
 // show playback, but both must be known to tell that an app is silent
-// (SOLO-08, ADR 0051). Use raw player status, so the R delay does not affect S.
+// (SOLO-08, ADR 0051). A player plays when its program's shared status says
+// Playing: the names of one program are one player (MEDIA-09, ADR 0033, #278).
+// That is the raw status, not ledPlaying, so the R delay does not affect S.
 func (m *Mixer) soloPlayback(id string, streamsKnown, playersKnown bool) soloAppState {
 	matched := false
 	if streamsKnown {
@@ -46,7 +48,7 @@ func (m *Mixer) soloPlayback(id string, streamsKnown, playersKnown bool) soloApp
 	if playersKnown {
 		for _, p := range m.players {
 			if p.target == id {
-				if p.Status == StatusPlaying {
+				if p.state.status == StatusPlaying {
 					return soloPlaying
 				}
 				matched = true

@@ -225,9 +225,22 @@ type SetStreamVolume struct {
 
 // PlayerCommand sends a command to a media player. Play and pause are always
 // one of the two, never the toggle PlayPause (MEDIA-04).
+//
+// Connection is the unique name of the D-Bus connection that owned BusName
+// when the mixer chose it, "" for a player without one. The adapter sends the
+// command there, so it still reaches the chosen program when BusName has moved
+// to another one that the mixer has not heard of yet (MEDIA-04, MEDIA-07,
+// ADR 0018, #278).
+//
+// BusSession is the player's Player.BusSession. The adapter drops a command
+// whose bus session is not its current one: after a bus restart, the old
+// Connection can belong to another program (DESK-02, MEDIA-04, ADR 0018,
+// #278).
 type PlayerCommand struct {
-	BusName string
-	Command string // one of the Command constants
+	BusName    string
+	Connection string
+	BusSession uint64
+	Command    string // one of the Command constants
 }
 
 // LaunchApp starts an app for a launcher button (LAUNCH-01). The service

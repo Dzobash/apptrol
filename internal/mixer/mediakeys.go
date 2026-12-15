@@ -150,11 +150,11 @@ func (m *Mixer) mediaKeyPlayer() (p *playerInfo, selection string) {
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		if a.lastPlaying != b.lastPlaying {
-			return a.lastPlaying > b.lastPlaying
+		if a.state.lastPlaying != b.state.lastPlaying {
+			return a.state.lastPlaying > b.state.lastPlaying
 		}
-		if (a.Status == StatusPaused) != (b.Status == StatusPaused) {
-			return a.Status == StatusPaused
+		if (a.state.status == StatusPaused) != (b.state.status == StatusPaused) {
+			return a.state.status == StatusPaused
 		}
 		return a.BusName < b.BusName
 	})
@@ -184,7 +184,7 @@ func (m *Mixer) playerMatches(p Player, id string) bool {
 // delay (MEDIA-09, ADR 0033).
 func (m *Mixer) mediaKeyPlaying() bool {
 	p, _ := m.mediaKeyPlayer()
-	return p != nil && p.ledPlaying
+	return p != nil && p.state.ledPlaying
 }
 
 // markerSetPressed uses the configured launcher or shows the media-key
@@ -253,12 +253,12 @@ func (m *Mixer) transportPressed(a *actions, b TransportButton) {
 		// Pause while playing; otherwise Play, also after ■: the player then
 		// starts the track again, or does nothing without one (MEDIA-05).
 		command = CommandPlay
-		if p.Status == StatusPlaying {
+		if p.state.status == StatusPlaying {
 			command = CommandPause
-			p.pauseCommanded = true // its Paused shows at once (ADR 0033)
+			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 		}
 	}
-	a.add(PlayerCommand{BusName: p.BusName, Command: command})
+	a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, BusSession: p.BusSession, Command: command})
 	attrs := []any{logattr.KeyButton, b.String(), logattr.KeyPlayerBusName, p.BusName,
 		logattr.KeyPlayerIdentity, p.Identity, logattr.KeyPlayerCommand, command, logattr.KeyPlayerSelection, selection}
 	if p.target != "" {

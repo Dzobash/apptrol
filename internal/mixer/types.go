@@ -255,7 +255,17 @@ func SameStream(a, b Stream) bool {
 
 // Player is a media player on the session bus (MPRIS, ADR 0018).
 type Player struct {
-	BusName      string // org.mpris.MediaPlayer2.<name>
+	BusName string // org.mpris.MediaPlayer2.<name>
+	// Connection is the unique D-Bus connection name that owns BusName, e.g.
+	// ":1.7". Names with the same non-empty Connection belong to one program
+	// and share one MPRIS object (MEDIA-01, MEDIA-09, ADR 0018, #278).
+	Connection string
+	// BusSession numbers the session bus connection on which the desktop
+	// adapter found the player; a new connection after a bus restart gets a
+	// new number. Connection names are unique only within one bus, so a new
+	// bus can give a used one to another program (DESK-02, MEDIA-04, ADR 0018,
+	// #278).
+	BusSession   uint64
 	Identity     string // a name for people, e.g. "Spotify"
 	DesktopEntry string // its desktop ID, if it reports one
 	Status       string // PlaybackStatus: Playing, Paused or Stopped

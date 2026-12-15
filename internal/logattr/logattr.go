@@ -138,6 +138,9 @@ const (
 	KeyPlayerIgnoredReason = "apptrol.player.ignored_reason" // other_device, proxy or duplicate
 	KeyPlayerCommand       = "apptrol.player.command"        // Play, Pause, Stop, Next or Previous, sent to a player
 	KeyPlayerSelection     = "apptrol.player.selection"      // how the media keys chose their player: most_recent or pinned
+	KeyPlayerOwnerOld      = "apptrol.player.owner_old"      // a name change's former owner, a unique connection name
+	KeyPlayerOwnerNew      = "apptrol.player.owner_new"      // a name change's new owner
+	KeyPlayerOwnerKnown    = "apptrol.player.owner_known"    // the owner Apptrol knew for the name
 
 	KeySessionBusAddress = "apptrol.session.bus_address"        // the system bus address in use
 	KeySessionResend     = "apptrol.session.resend"             // which repeat of the LEDs after a wake-up: 1, 2, 3

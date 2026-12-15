@@ -178,6 +178,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A media player that takes its name a moment before it is ready is found: Apptrol
   asks it again for about a second (`media player not ready; retrying` at debug).
   Before, R and the media keys ignored it until it restarted (MEDIA-01, #254).
+- R and ▶ go dark at once when Apptrol pauses a program that has several media player
+  names, and R or ▶ pressed between the names' updates sends `Play`. Before, a second
+  name's `Paused` ran the 500 ms delay, and such a press sent `Pause` (MEDIA-09,
+  [ADR 0033](docs/adr/0033-r-and-play-ignore-short-pauses.md), #278).
+- A program with several media player names counts as one player: R sends it one
+  command, to the program it chose, and the media keys still pick the player that
+  started last. Before, each name counted separately (MEDIA-06, MEDIA-07, #278).
+- Apptrol no longer finds a media player under the program that gave its name away:
+  not when the name moves while Apptrol reads the player, and not when name changes
+  queued while Apptrol connects are handled after its scan. Before, R could then pause
+  that program while the name's new owner played. A name change Apptrol has already
+  seen is skipped (`media player name change already seen; skipped` at debug), and a
+  player whose name moved during its read is not published (MEDIA-01, MEDIA-07, #277).
 
 ## [0.3.0] - 2026-11-02
 
