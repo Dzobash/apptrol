@@ -217,29 +217,35 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   ```
   Later the same day, after review: before a player is published (the scan's, a new
   owner's or a retry's), the adapter asks the bus once more for its name's owner
-  (`GetNameOwner`, after the property read, inside the same 2-second timeout while
-  reserving 250 ms — `confirmReserve` — so property reads stop at 1.75 seconds and
-  `GetNameOwner` always keeps at least 250 ms, well above the sub-millisecond reply
-  time of a healthy bus daemon). That keeps the combined reply-wait budget within 2
-  seconds instead of 4 without letting a slow player starve the ownership check. The
-  2-second deadline bounds the wait for replies; godbus sends messages synchronously
-  under its output lock, so a write blocked because the bus daemon stopped reading the
-  socket is not bounded by the context — in that case the whole session bus is stalled
-  and every D-Bus client is affected. A handover already made but still queued, or made
-  during the read, then has a lower number than this answer. The same owner is
-  published, and the answer becomes the name's fence — later dropped when an accepted
-  release of that name is processed on the ordered signal stream, so per-process names
-  do not grow the fence table without bound while preserving every ordering the fence
-  still needs; another owner, or `NameHasNoOwner`, is not published (debug `media
-  player not published; its name has another owner now`), and the queued change from
-  the known owner then applies and reads the new owner; no answer within the remaining
-  budget (at least the 250 ms reserve) or any other error publishes the player
-  (fail-open; debug `media player owner check failed; publishing it`), so discovery
-  never dies when the bus daemon itself fails or stalls (a slow player can no longer
-  force fail-open on a healthy bus). It costs one short bus call per published player.
-  A handover's `PlayerRemoved` now reaches the mixer before the new owner's read
-  starts, not after it, so R cannot reach the old owner through a lost name while that
-  read waits up to 2 seconds. Only the bus's `NameOwnerChanged` counts, and only a
+  (`GetNameOwner`, after the property reads). The property reads (`Identity`,
+  `DesktopEntry`, `PlaybackStatus`) keep their full 2-second `callTimeout` on their own
+  context so slow replies within 2 seconds are not dropped (if `Identity` itself times
+  out, confirmation is skipped and the read holds the loop for 2 seconds). After the
+  reads, `GetNameOwner` runs on its own fresh 250 ms `confirmTimeout` context created
+  right before the call is sent (well above the sub-millisecond reply time of a healthy
+  bus daemon). That keeps the worst-case reply-wait budget of one publish — and the
+  worst case a queued signal waits behind one publish — to 2.25 seconds
+  (`callTimeout + confirmTimeout`) instead of ~4 seconds, without letting a slow player
+  or process descheduling during the read starve or skip the ownership check. These
+  deadlines (2 seconds for reads, 250 ms for confirmation; 2.25 seconds combined) bound
+  the wait for replies; godbus sends messages synchronously under its output lock, so a
+  write blocked because the bus daemon stopped reading the socket is not bounded by the
+  context — in that case the whole session bus is stalled and every D-Bus client is
+  affected. A handover already made but still queued, or made during the read, then has
+  a lower number than this answer. The same owner is published, and the answer becomes
+  the name's fence — later dropped when an accepted release of that name is processed on
+  the ordered signal stream, so per-process names do not grow the fence table without
+  bound while preserving every ordering the fence still needs; another owner, or
+  `NameHasNoOwner`, is not published (debug `media player not published; its name has
+  another owner now`), and the queued change from the known owner then applies and reads
+  the new owner; no answer within `confirmTimeout` (250 ms) or any other error publishes
+  the player (fail-open; debug `media player owner check failed; publishing it`), so
+  discovery never dies when the bus daemon itself fails or stalls (neither a slow player
+  nor descheduling during the read can force fail-open on a healthy bus). It costs one
+  short bus call per published player. A handover's `PlayerRemoved` now reaches the
+  mixer before the new owner's read starts, not after it, so R cannot reach the old
+  owner through a lost name while that read and its owner check wait up to 2.25 seconds
+  (`callTimeout + confirmTimeout`). Only the bus's `NameOwnerChanged` counts, and only a
   `PropertiesChanged` from `/org/mpris/MediaPlayer2`.
 
   ```text
@@ -252,15 +258,15 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
     for any D-Bus client. The player that answer confirmed is published, and R's
     command goes to its connection, until the change's signal is handled.
   - **Fail-open on confirmation failure:** only when the bus daemon itself fails
-    `GetNameOwner` (an error other than `NameHasNoOwner`) or does not answer within the
-    remaining budget (at least the 250 ms reserve) — which the session bus daemon
-    normally never does, and a slow player read can no longer cause on a healthy bus —
-    the adapter still publishes the player so discovery does not die. If a handover
-    `A → B` (or release) is already queued (e.g., a retry or earlier acquisition
-    reading `A` first), `A` is published briefly and removed when the queued handover
-    is processed; an R press in that brief window goes to `A`'s connection.
+    `GetNameOwner` (an error other than `NameHasNoOwner`) or does not answer within its
+    250 ms timeout (`confirmTimeout`) — which the session bus daemon normally never
+    does, and neither a slow player read nor descheduling during the read can cause on a
+    healthy bus — the adapter still publishes the player so discovery does not die. If a
+    handover `A → B` (or release) is already queued (e.g., a retry or earlier
+    acquisition reading `A` first), `A` is published briefly and removed when the queued
+    handover is processed; an R press in that brief window goes to `A`'s connection.
   - **Blocked socket write on a stalled bus daemon:** godbus sends D-Bus calls
-    synchronously under its output lock, so the 2-second context deadline bounds the
-    wait for replies, not a write blocked because the bus daemon stopped reading the
-    socket; in that case the whole session bus is stalled and every D-Bus client is
-    affected.
+    synchronously under its output lock, so the context deadlines (2 seconds for reads,
+    250 ms for confirmation; 2.25 seconds combined) bound the wait for replies, not a
+    write blocked because the bus daemon stopped reading the socket; in that case the
+    whole session bus is stalled and every D-Bus client is affected.

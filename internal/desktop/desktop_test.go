@@ -1549,13 +1549,74 @@ func TestMEDIA07_AnAcceptedReleaseDropsItsNameFence(t *testing.T) {
 	})
 }
 
-// A player's property read and its post-read GetNameOwner confirmation share
-// one callTimeout deadline, with confirmReserve kept inside it for confirm:
-// with a slow property read (or a read that exhausts its share) and a stalled
-// GetNameOwner, confirm still runs inside the single callTimeout and an
-// unrelated release queued behind it is processed as soon as that single
-// budget expires, not after two (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
-func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
+// fakeClock drives tracker.withTimeout deterministically without wall-clock
+// sleeps, recording each timeout limit requested and canceling contexts whose
+// virtual deadline has passed (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Duration
+	limits []time.Duration
+	timers []fakeTimer
+}
+
+type fakeTimer struct {
+	deadline time.Duration
+	ctx      context.Context
+	cancel   context.CancelFunc
+}
+
+func (c *fakeClock) withTimeout(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	c.mu.Lock()
+	c.limits = append(c.limits, limit)
+	if limit <= 0 {
+		c.mu.Unlock()
+		cancel()
+		return ctx, cancel
+	}
+	c.timers = append(c.timers, fakeTimer{deadline: c.now + limit, ctx: ctx, cancel: cancel})
+	c.mu.Unlock()
+	return ctx, cancel
+}
+
+// advance moves the virtual clock forward by d and cancels every still-active
+// timer whose deadline is reached, returning how many timers expired.
+func (c *fakeClock) advance(d time.Duration) int {
+	c.mu.Lock()
+	c.now += d
+	var expired []context.CancelFunc
+	kept := c.timers[:0]
+	for _, tm := range c.timers {
+		if tm.ctx.Err() != nil {
+			continue
+		}
+		if tm.deadline <= c.now {
+			expired = append(expired, tm.cancel)
+		} else {
+			kept = append(kept, tm)
+		}
+	}
+	c.timers = kept
+	c.mu.Unlock()
+	for _, cancel := range expired {
+		cancel()
+	}
+	return len(expired)
+}
+
+func (c *fakeClock) recordedLimits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.limits)
+}
+
+// A player's property read gets its full callTimeout (2 s) and its post-read
+// GetNameOwner confirmation gets its own fresh confirmTimeout (250 ms) context
+// created right before sending. Even when both stall, one publish ends after
+// callTimeout + confirmTimeout (2.25 s) — not two full callTimeouts (~4 s) —
+// publishing the player fail-open and processing an unrelated release queued
+// behind it right away (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA07_ReadAndConfirmUseSeparateBoundedTimeouts(t *testing.T) {
 	const a, d = ":1.7", ":1.10"
 	x, z := mprisPrefix+"example.x", mprisPrefix+"example.z"
 
@@ -1565,7 +1626,7 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 		wantStatus    string
 	}{
 		{"slow read then stalled confirm", false, mixer.StatusPlaying},
-		{"read exhausts its share then stalled confirm", true, ""},
+		{"read times out then stalled confirm", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := &syncBuffer{}
@@ -1583,40 +1644,8 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 			})
 			f.setOwner(z, d)
 
-			var outerBudgets, readBudgets atomic.Int32
-			readExpired := make(chan struct{})
-			budgetExpired := make(chan struct{})
-			tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-				ctx, cancel := context.WithCancel(parent)
-				switch limit {
-				case callTimeout:
-					// Only the first outer budget expires on budgetExpired; a
-					// second outer budget (if confirm created its own instead
-					// of sharing add's) stays live so confirm remains stalled.
-					if outerBudgets.Add(1) == 1 {
-						go func() {
-							select {
-							case <-budgetExpired:
-								cancel()
-							case <-ctx.Done():
-							}
-						}()
-					}
-				case callTimeout - confirmReserve:
-					if readBudgets.Add(1) == 1 && tc.exhaustOnRead {
-						go func() {
-							select {
-							case <-readExpired:
-								cancel()
-							case <-ctx.Done():
-							}
-						}()
-					}
-				default:
-					t.Errorf("timeout limit = %v, want %v or %v", limit, callTimeout, callTimeout-confirmReserve)
-				}
-				return ctx, cancel
-			}
+			clock := &fakeClock{}
+			tr.withTimeout = clock.withTimeout
 
 			signals := make(chan *dbus.Signal, 2)
 			signals <- ownerSignal(z, "", d)
@@ -1652,13 +1681,20 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 				waitCall("Get " + d)
 				waitCall("Get " + d)
 				waitCall("Get " + d)
-				// Expire only the read share; confirm must still run and reach the bus.
-				close(readExpired)
+				// Expire the full callTimeout read budget; confirm must still start
+				// on its own fresh confirmTimeout context and reach the bus.
+				if got := clock.advance(callTimeout); got != 1 {
+					t.Fatalf("timers expired at callTimeout = %d, want 1", got)
+				}
 				waitCall("GetNameOwner " + busName)
 			} else {
-				// Identity starts and blocks on readGate; releasing it lets
-				// all three Gets finish, leaving confirm stalled on confirmGate.
+				// Identity starts and blocks on readGate; advancing almost to
+				// callTimeout keeps the read alive, then releasing readGate lets
+				// all three Gets finish and leaves confirm stalled on confirmGate.
 				waitCall("Get " + d)
+				if got := clock.advance(callTimeout - 100*time.Millisecond); got != 0 {
+					t.Fatalf("timers expired before callTimeout = %d, want 0", got)
+				}
 				close(readGate)
 				readGateOpen = false
 				waitCall("Get " + d)
@@ -1666,8 +1702,11 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 				waitCall("GetNameOwner " + busName)
 			}
 
-			// Expire the single callTimeout budget.
-			close(budgetExpired)
+			// Confirm must time out after confirmTimeout (250 ms), not a second
+			// callTimeout (2 s).
+			if got := clock.advance(confirmTimeout); got != 1 {
+				t.Fatalf("timers expired at confirmTimeout = %d, want 1", got)
+			}
 
 			wantZ := found(z, d)
 			wantZ.Status = tc.wantStatus
@@ -1677,7 +1716,7 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 					t.Fatalf("first event = %v, want %v", ev, want)
 				}
 			case <-time.After(2 * time.Second):
-				t.Fatal("z was not published (fail-open) when the single call budget expired")
+				t.Fatal("z was not published (fail-open) when confirmTimeout expired")
 			}
 			select {
 			case ev := <-out:
@@ -1685,13 +1724,10 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 					t.Fatalf("second event = %v, want %v", ev, want)
 				}
 			case <-time.After(2 * time.Second):
-				t.Fatal("x's queued release was not processed within one call budget")
+				t.Fatal("x's queued release was not processed after callTimeout + confirmTimeout")
 			}
-			if got := outerBudgets.Load(); got != 1 {
-				t.Errorf("outer callTimeout budgets created = %d, want 1", got)
-			}
-			if got := readBudgets.Load(); got != 1 {
-				t.Errorf("read budgets created = %d, want 1", got)
+			if got, want := clock.recordedLimits(), []time.Duration{callTimeout, confirmTimeout}; !slices.Equal(got, want) {
+				t.Errorf("timeout limits = %v, want %v", got, want)
 			}
 			if !strings.Contains(log.String(), "media player owner check failed; publishing it") {
 				t.Errorf("no debug log for the failed owner check:\n%s", log.String())
@@ -1700,12 +1736,14 @@ func TestMEDIA07_ReadAndConfirmShareOneCallTimeout(t *testing.T) {
 	}
 }
 
-// A slow player whose optional property read hangs until its read deadline
-// must not starve the post-read GetNameOwner check on a healthy bus: with a
-// handover A → B already queued, confirm still runs inside the reserved
-// confirmReserve slice, sees B, and refuses to publish A (closing the #277
-// fail-open window on a healthy bus). The queued handover then publishes B
-// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// A slow player whose optional property read hangs until its callTimeout
+// deadline (even if Apptrol is descheduled well past callTimeout +
+// confirmTimeout while waiting for the reply) must never prevent post-read
+// GetNameOwner confirmation from being sent on a healthy bus: confirm creates
+// its own fresh confirmTimeout context right before sending, sees B, and
+// refuses to publish A (closing the #277 fail-open window on a healthy bus).
+// The queued handover then publishes B (MEDIA-01, MEDIA-07, ADR 0018, #277,
+// #278).
 func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
 	const a, b = ":1.7", ":1.8"
 	x := mprisPrefix + "example.x"
@@ -1726,17 +1764,8 @@ func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
 			})
 			defer close(readGate)
 
-			var mu sync.Mutex
-			var activeCancel context.CancelFunc
-			var limits []time.Duration
-			tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-				ctx, cancel := context.WithCancel(parent)
-				mu.Lock()
-				limits = append(limits, limit)
-				activeCancel = cancel
-				mu.Unlock()
-				return ctx, cancel
-			}
+			clock := &fakeClock{}
+			tr.withTimeout = clock.withTimeout
 
 			// Queue A's acquisition and A → B on the healthy fake bus before
 			// handling either signal.
@@ -1759,13 +1788,13 @@ func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
 				}
 			}
 
-			// Expire only the context governing the hanging property read while
-			// readGate stays held.
-			mu.Lock()
-			cancelRead := activeCancel
-			aLimits := slices.Clone(limits)
-			mu.Unlock()
-			cancelRead()
+			// Advance well past callTimeout + confirmTimeout while readGate
+			// stays held (simulating both a read timeout and descheduling
+			// across both durations). Confirm must still create a fresh
+			// confirmTimeout context, send GetNameOwner, and see B.
+			if got := clock.advance(callTimeout + confirmTimeout + time.Second); got != 1 {
+				t.Fatalf("timers expired on read hang = %d, want 1", got)
+			}
 
 			select {
 			case evs := <-result:
@@ -1775,6 +1804,7 @@ func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("A's acquisition did not finish after its read deadline expired")
 			}
+			aLimits := clock.recordedLimits()
 			if _, added := tr.players[x]; added || tr.nameOwner[x] != a {
 				t.Errorf("after A's acquisition: player %+v, known owner %q; want no player, known owner %s",
 					tr.players[x], tr.nameOwner[x], a)
@@ -1782,8 +1812,8 @@ func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
 			if got, want := drain(f.calls), []string{"GetNameOwner " + busName}; !slices.Equal(got, want) {
 				t.Errorf("bus calls after read timeout = %v, want %v", got, want)
 			}
-			if want := []time.Duration{callTimeout, callTimeout - confirmReserve}; !slices.Equal(aLimits, want) {
-				t.Errorf("timeout limits during A's read = %v, want %v", aLimits, want)
+			if want := []time.Duration{callTimeout, confirmTimeout}; !slices.Equal(aLimits, want) {
+				t.Errorf("timeout limits during A's acquisition = %v, want %v", aLimits, want)
 			}
 			if !strings.Contains(log.String(), "media player not published; its name has another owner now") {
 				t.Errorf("no debug log for confirm rejecting A:\n%s", log.String())
@@ -1798,5 +1828,161 @@ func TestMEDIA07_ASlowReadDoesNotStarveOwnerConfirmation(t *testing.T) {
 				t.Errorf("x is on %q after handover, want %s", got, b)
 			}
 		})
+	}
+}
+
+// Property reads keep their full callTimeout (2 s) rather than losing
+// confirmTimeout (250 ms) from their budget: a reply arriving after
+// callTimeout - confirmTimeout (1.75 s) and before callTimeout (2 s) is still
+// used, so a late Identity does not drop discovery (MEDIA-01), a late
+// DesktopEntry does not lose an app/output match (MEDIA-12), and a late
+// PlaybackStatus=Playing still publishes the player as Playing so R lights up
+// and pauses it (MEDIA-07, MEDIA-09, MEDIA-12, ADR 0018, #277, #278).
+func TestMEDIA09_ALatePropertyReplyWithinCallTimeoutIsStillUsed(t *testing.T) {
+	const a = ":1.7"
+	x := mprisPrefix + "example.x"
+	lateReply := callTimeout - confirmTimeout + 50*time.Millisecond // 1.8 s
+
+	for _, tc := range []struct {
+		name string
+		prop string
+		gets int
+	}{
+		{"Identity at 1.8 s", "Identity", 1},
+		{"DesktopEntry at 1.8 s", "DesktopEntry", 2},
+		{"PlaybackStatus at 1.8 s", "PlaybackStatus", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate := make(chan struct{})
+			tr, f, _ := scannedWith(t, &syncBuffer{}, fakeConfig{
+				gate: map[string]chan struct{}{"Get " + a + " " + tc.prop: gate},
+			})
+			gateOpen := true
+			defer func() {
+				if gateOpen {
+					close(gate)
+				}
+			}()
+
+			clock := &fakeClock{}
+			tr.withTimeout = clock.withTimeout
+
+			f.emit(ownerSignal(x, "", a))
+			sig := received(t, f)
+
+			result := make(chan []mixer.Event, 1)
+			go func() { result <- events(tr, sig) }()
+
+			for range tc.gets {
+				select {
+				case got := <-f.calls:
+					if got != "Get "+a {
+						t.Fatalf("bus call = %q, want Get %s", got, a)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("timed out waiting for %s Get on %s", tc.prop, a)
+				}
+			}
+
+			// Advance virtual time to 1.8 s (past 1.75 s, before 2.0 s). Only
+			// open the gate if the read context is still alive, so an
+			// erroneously shortened read deadline fails deterministically
+			// without racing the reply.
+			if clock.advance(lateReply) == 0 {
+				close(gate)
+				gateOpen = false
+			}
+
+			select {
+			case evs := <-result:
+				want := []mixer.Event{mixer.PlayerAdded{Player: found(x, a)}}
+				if !slices.Equal(evs, want) {
+					t.Errorf("acquisition with %s arriving at %v = %v, want %v", tc.prop, lateReply, evs, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("acquisition did not finish after %s arrived at %v", tc.prop, lateReply)
+			}
+			if got, want := clock.recordedLimits(), []time.Duration{callTimeout, confirmTimeout}; !slices.Equal(got, want) {
+				t.Errorf("timeout limits = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Production timeout construction (without a mock clock) sets a real
+// callTimeout (2 s) deadline for property reads and a separate, fresh
+// confirmTimeout (250 ms) deadline rooted at tracker.ctx for GetNameOwner
+// confirmation (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func TestMEDIA01_ProductionTimeoutsGiveFullReadAndShortConfirmBudgets(t *testing.T) {
+	// Verify tracker.timeout's production nil-override path directly.
+	base := newTracker(context.Background(), New(slog.New(slog.DiscardHandler), ""), nil)
+	for _, limit := range []time.Duration{callTimeout, confirmTimeout} {
+		before := time.Now()
+		ctx, cancel := base.timeout(base.ctx, limit)
+		after := time.Now()
+		d, ok := ctx.Deadline()
+		cancel()
+		if !ok {
+			t.Fatalf("timeout(%v) returned a context without a deadline", limit)
+		}
+		if d.Before(before.Add(limit)) || d.After(after.Add(limit)) {
+			t.Errorf("timeout(%v) deadline = %v, want within [%v, %v]", limit, d, before.Add(limit), after.Add(limit))
+		}
+	}
+
+	// Verify add and confirm pass callTimeout and confirmTimeout on tracker.ctx
+	// using the real context.WithTimeout constructor.
+	const a = ":1.7"
+	x := mprisPrefix + "example.x"
+	tr, f := scanned(t, &syncBuffer{}, nil, nil)
+
+	type callRecord struct {
+		parent        context.Context
+		limit         time.Duration
+		before, after time.Time
+		deadline      time.Time
+		hasDeadline   bool
+	}
+	var records []callRecord
+	tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+		before := time.Now()
+		ctx, cancel := context.WithTimeout(parent, limit)
+		after := time.Now()
+		d, ok := ctx.Deadline()
+		records = append(records, callRecord{
+			parent:      parent,
+			limit:       limit,
+			before:      before,
+			after:       after,
+			deadline:    d,
+			hasDeadline: ok,
+		})
+		return ctx, cancel
+	}
+
+	want := []mixer.Event{mixer.PlayerAdded{Player: found(x, a)}}
+	if evs := live(t, tr, f, ownerSignal(x, "", a)); !slices.Equal(evs, want) {
+		t.Fatalf("acquisition = %v, want %v", evs, want)
+	}
+	wantLimits := []time.Duration{callTimeout, confirmTimeout}
+	if len(records) != len(wantLimits) {
+		t.Fatalf("recorded %d timeouts, want %d (%v)", len(records), len(wantLimits), wantLimits)
+	}
+	for i, wantLimit := range wantLimits {
+		rec := records[i]
+		if rec.parent != tr.ctx {
+			t.Errorf("timeout[%d] parent = %v, want tracker.ctx (independent context)", i, rec.parent)
+		}
+		if rec.limit != wantLimit {
+			t.Errorf("timeout[%d] limit = %v, want %v", i, rec.limit, wantLimit)
+		}
+		if !rec.hasDeadline {
+			t.Errorf("timeout[%d] has no deadline", i)
+			continue
+		}
+		if rec.deadline.Before(rec.before.Add(wantLimit)) || rec.deadline.After(rec.after.Add(wantLimit)) {
+			t.Errorf("timeout[%d] deadline = %v, want within [%v, %v]",
+				i, rec.deadline, rec.before.Add(wantLimit), rec.after.Add(wantLimit))
+		}
 	}
 }

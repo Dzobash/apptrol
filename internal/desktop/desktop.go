@@ -33,24 +33,26 @@ const (
 	busName     = "org.freedesktop.DBus"
 )
 
-// callTimeout bounds the wait for replies to a player or bus call, so a
-// hanging player cannot stop Apptrol from following the others. A socket
-// write blocked because the bus daemon stops reading is not bounded by
-// godbus's context (in that case the whole session bus is stalled and every
-// D-Bus client is affected).
+// callTimeout bounds the wait for replies to a player's property-read batch or
+// a bus call, so a hanging player cannot stop Apptrol from following the
+// others. A socket write blocked because the bus daemon stops reading is not
+// bounded by godbus's context (in that case the whole session bus is stalled
+// and every D-Bus client is affected).
 const callTimeout = 2 * time.Second
 
-// confirmReserve is the share of callTimeout kept for add's post-read
-// GetNameOwner confirmation, so property reads stop at
-// callTimeout - confirmReserve (1.75 s) and confirm always keeps at least
-// 250 ms while the combined reply-wait budget stays within one callTimeout.
-// On a healthy session bus the bus daemon itself answers GetNameOwner in
-// well under a millisecond, so 250 ms leaves wide headroom against scheduling
-// jitter without materially shortening the property-read window. A slow
-// player therefore cannot starve the ownership check; fail-open remains only
-// when the bus daemon itself fails or does not answer within the reserve
-// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
-const confirmReserve = 250 * time.Millisecond
+// confirmTimeout bounds add's post-read GetNameOwner confirmation on its own
+// fresh context created right before the call is sent. On a healthy session
+// bus the bus daemon itself answers GetNameOwner in well under a millisecond,
+// so 250 ms leaves wide headroom against scheduling jitter while keeping the
+// worst-case reply-wait budget of one publish (property reads plus confirm) to
+// callTimeout + confirmTimeout (2.25 s) instead of ~4 s (two full
+// callTimeouts). Because property reads keep their full callTimeout and
+// confirm starts fresh right before sending, neither a slow player nor
+// descheduling during the read can starve or skip confirmation; fail-open
+// remains only when the bus daemon itself fails or does not answer
+// GetNameOwner within confirmTimeout (MEDIA-01, MEDIA-07, ADR 0018, #277,
+// #278).
+const confirmTimeout = 250 * time.Millisecond
 
 // notReadyRetry is how long Apptrol waits before each new read of a player
 // that owns its name but has not exported its object yet: about a second in
@@ -338,12 +340,14 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 // handled, never held behind reads that come after it. Within a handover's
 // turn, the old owner's PlayerRemoved goes out before the new owner is read,
 // so R cannot reach the old owner through a name it has lost while that read
-// waits up to callTimeout. When a signal and a retry are both ready, Go's
-// select takes either; before publishing a player, confirm asks the bus for
-// its owner using the confirmReserve slice kept inside callTimeout, so a slow
-// player cannot starve confirmation and a retry taken before a queued
-// handover of its name does not publish the former owner unless the bus
-// itself fails or stalls (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// and its owner check wait up to callTimeout + confirmTimeout (2.25 s). When a
+// signal and a retry are both ready, Go's select takes either; before
+// publishing a player, confirm asks the bus for its owner on its own fresh
+// confirmTimeout (250 ms) context created right before the call is sent, so
+// neither a slow player nor descheduling during the read can starve or skip
+// confirmation, and a retry taken before a queued handover of its name does
+// not publish the former owner unless the bus itself fails or stalls
+// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 //
 //	queued: x released by A,  y "" → B (B slow to answer)
 //	turn 1: x released → PlayerRemoved x sent      turn 2: y read from B
@@ -451,11 +455,11 @@ type tracker struct {
 	nameSeq   map[string]dbus.Sequence       // bus name -> its GetNameOwner answer's arrival number
 	unknown   map[string]bool                // listed names whose owner the scan could not get
 
-	// withTimeout bounds one call (or a player's read and its owner check
-	// inside callTimeout); defaults to context.WithTimeout. Overridable in
-	// unit tests so shared and reserved deadlines, as well as gated ordering
-	// tests, are verified without relying on elapsed wall-clock time
-	// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+	// withTimeout bounds one call (or one player's property-read batch under
+	// callTimeout and its owner check under confirmTimeout); defaults to
+	// context.WithTimeout. Overridable in unit tests so read and confirm
+	// deadlines, as well as gated ordering tests, are verified without relying
+	// on elapsed wall-clock time (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
@@ -494,10 +498,12 @@ func (t *tracker) nextRetry() (string, time.Time, bool) {
 
 // retry reads a waiting player again, one per turn of the session loop: a
 // ready player's event goes out before the next read starts, and the reads
-// that are due are not done in one batch. Each read that times out still
-// holds the loop for one callTimeout, as a first read does, so while several
-// waiting players hang, a signal or a later player waits for each of them
-// (MEDIA-01, ADR 0018, #254).
+// that are due are not done in one batch. An Identity read that times out
+// still holds the loop for one callTimeout (2 s), and a publish whose optional
+// reads and owner check both stall holds it for up to
+// callTimeout + confirmTimeout (2.25 s), as a first read does, so while
+// several waiting players hang, a signal or a later player waits for each of
+// them (MEDIA-01, MEDIA-07, ADR 0018, #254, #277, #278).
 //
 // A wait whose owner is no longer the name's known owner ends without a read:
 // that owner has handed the name on, and publishing it would rewind the name.
@@ -526,20 +532,6 @@ func (t *tracker) timeout(parent context.Context, limit time.Duration) (context.
 		return t.withTimeout(parent, limit)
 	}
 	return context.WithTimeout(parent, limit)
-}
-
-// readTimeout returns a child context of ctx for add's property reads, ending
-// confirmReserve before ctx's deadline so confirm always keeps at least
-// confirmReserve while the combined reply-wait budget stays within one
-// callTimeout (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
-func (t *tracker) readTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	if t.withTimeout != nil {
-		return t.withTimeout(ctx, callTimeout-confirmReserve)
-	}
-	if d, ok := ctx.Deadline(); ok {
-		return context.WithDeadline(ctx, d.Add(-confirmReserve))
-	}
-	return context.WithTimeout(ctx, callTimeout-confirmReserve)
 }
 
 // list finds every player with a running owner (MEDIA-01). Names that are
@@ -594,13 +586,8 @@ func (t *tracker) list() ([]mixer.Player, error) {
 
 // owner asks the bus which connection owns name under ctx, and returns the
 // answer's arrival number, also for an error the bus sent (dbus.NoSequence
-// when no answer arrived). If ctx has already ended, it returns at once
-// without sending a doomed bus call (MEDIA-01, MEDIA-07, ADR 0018, #277,
-// #278).
+// when no answer arrived) (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func (t *tracker) owner(ctx context.Context, name string) (string, dbus.Sequence, error) {
-	if err := ctx.Err(); err != nil {
-		return "", dbus.NoSequence, err
-	}
 	var owner string
 	call := t.conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name)
 	err := call.Store(&owner)
@@ -614,14 +601,17 @@ func (t *tracker) owner(ctx context.Context, name string) (string, dbus.Sequence
 // does not answer at all, is logged and left out (MEDIA-01, ADR 0018, #119,
 // #254). A player that answered is remembered only when the bus confirms
 // that owner still owns name, after the read, so a handover that lands
-// during the read is caught too. The property reads stop at
-// callTimeout - confirmReserve and confirm runs under the remaining
-// callTimeout (at least confirmReserve), so the combined reply-wait budget
-// stays within one callTimeout while a slow player cannot starve the
-// ownership check on a healthy bus. The deadline bounds the wait for replies;
-// a socket write blocked because the bus daemon stops reading is not bounded
-// by godbus's context (in that case the whole session bus is stalled)
-// (confirm; MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// during the read is caught too. The property reads get their full callTimeout
+// (2 s) on their own context, and confirm then sends GetNameOwner on its own
+// fresh confirmTimeout (250 ms) context created right before the call is sent,
+// so neither a slow player nor descheduling during the read can starve or skip
+// confirmation while the worst-case reply-wait budget of one publish stays at
+// callTimeout + confirmTimeout (2.25 s) instead of ~4 s. If Identity itself
+// times out, confirm is skipped and the call costs callTimeout (2 s). The
+// deadlines bound the wait for replies; a socket write blocked because the bus
+// daemon stops reading is not bounded by godbus's context (in that case the
+// whole session bus is stalled) (confirm; MEDIA-01, MEDIA-07, ADR 0018, #277,
+// #278).
 func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	delete(t.pending, name)
 	p := mixer.Player{BusName: name, Connection: owner, BusSession: t.session}
@@ -635,14 +625,12 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	obj := t.conn.Object(dest, mprisPath)
 	ctx, cancel := t.timeout(t.ctx, callTimeout)
 	defer cancel()
-	readCtx, readCancel := t.readTimeout(ctx)
-	defer readCancel()
 	get := func(iface, prop string) (string, error) {
-		if err := readCtx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		var v dbus.Variant
-		err := obj.CallWithContext(readCtx, ifaceProps+".Get", dbus.FlagNoAutoStart, iface, prop).Store(&v)
+		err := obj.CallWithContext(ctx, ifaceProps+".Get", dbus.FlagNoAutoStart, iface, prop).Store(&v)
 		if err != nil {
 			return "", err
 		}
@@ -669,8 +657,8 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	}
 	p.DesktopEntry, _ = get(ifaceRoot, "DesktopEntry") // optional in MPRIS
 	p.Status, _ = get(ifacePlayer, "PlaybackStatus")
-	readCancel()
-	if owner != "" && !t.confirm(ctx, name, owner) {
+	cancel()
+	if owner != "" && !t.confirm(name, owner) {
 		return p, false
 	}
 	t.track(p)
@@ -683,16 +671,16 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 }
 
 // confirm asks the bus, after a player's read, whether owner still owns name,
-// using the remainder of add's single callTimeout deadline (at least
-// confirmReserve, since property reads stop at callTimeout - confirmReserve)
-// so the combined reply-wait budget stays within one callTimeout and a slow
-// player cannot starve the ownership check on a healthy bus. The deadline
-// bounds the wait for replies; a socket write blocked because the bus daemon
-// stops reading is not bounded by godbus's context. The bus handles one
-// request at a time and sends its messages in that order, so a change of name
-// it handled before this answer reached Apptrol first, with a lower arrival
-// number, and waits in the signal queue behind the turn that reads (MEDIA-01,
-// MEDIA-07, ADR 0018, #277, #278):
+// on its own fresh confirmTimeout (250 ms) context created right before the
+// call is sent. Neither a slow player nor descheduling during the read can
+// starve or skip confirmation, and the worst-case reply-wait budget of one
+// publish (property reads plus confirm) is callTimeout + confirmTimeout
+// (2.25 s) instead of ~4 s. The deadlines bound the wait for replies; a socket
+// write blocked because the bus daemon stops reading is not bounded by
+// godbus's context. The bus handles one request at a time and sends its
+// messages in that order, so a change of name it handled before this answer
+// reached Apptrol first, with a lower arrival number, and waits in the signal
+// queue behind the turn that reads (MEDIA-01, MEDIA-07, ADR 0018, #277, #278):
 //
 //   - The same owner: name is published. The answer is the name's new fence,
 //     as a scan answer is: every change of name before it is in it, e.g. a
@@ -700,16 +688,16 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //   - Another owner, or NameHasNoOwner: name is not published. The known
 //     owner and the fence stay, so the queued change from that owner still
 //     applies next, and reads the new owner or ends the name.
-//   - No answer within the remaining budget (at least confirmReserve), or any
-//     other error: name is published (fail-open), so player discovery does
-//     not die when the bus daemon itself fails or stalls. Because property
-//     reads stop at callTimeout - confirmReserve, a slow player cannot trigger
-//     this path on a healthy bus; fail-open remains only when the bus daemon
-//     fails or does not answer within the reserve. When that happens with a
-//     handover A → B already queued (e.g. a retry or earlier acquisition
-//     reading A first), A is published briefly and removed as soon as the
-//     queued handover is processed, and an R press in that window goes to A's
-//     connection.
+//   - No answer within confirmTimeout (250 ms), or any other error: name is
+//     published (fail-open), so player discovery does not die when the bus
+//     daemon itself fails or stalls. Because confirm creates its own fresh
+//     context right before sending GetNameOwner, neither a slow player nor
+//     descheduling during the read can trigger this path on a healthy bus;
+//     fail-open remains only when the bus daemon fails or does not answer
+//     within confirmTimeout. When that happens with a handover A → B already
+//     queued (e.g. a retry or earlier acquisition reading A first), A is
+//     published briefly and removed as soon as the queued handover is
+//     processed, and an R press in that window goes to A's connection.
 //
 // A change the bus handles after its answer cannot be known yet; it applies
 // when its signal arrives, as any change on its way.
@@ -717,7 +705,9 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //	queued:  x "" → A,  x A → B          A still answers through its unique name
 //	"" → A   applied: A read, GetNameOwner(x) = B → A not published
 //	A → B    old A = known A → applied: B read, GetNameOwner(x) = B → B published
-func (t *tracker) confirm(ctx context.Context, name, owner string) bool {
+func (t *tracker) confirm(name, owner string) bool {
+	ctx, cancel := t.timeout(t.ctx, confirmTimeout)
+	defer cancel()
 	current, seq, err := t.owner(ctx, name)
 	switch {
 	case err == nil && current == owner:
@@ -813,8 +803,9 @@ func (t *tracker) follows(name, oldOwner string, seq dbus.Sequence) bool {
 // signal turns one D-Bus signal into mixer events and hands them to emit, in
 // batches: a handover's PlayerRemoved goes out before the new owner is read,
 // so the mixer never sends R's command to a program that has lost the name
-// while that read takes up to callTimeout (MEDIA-01, MEDIA-07, ADR 0018,
-// #278). It returns false when emit does, as the session ends.
+// while that read and its owner check take up to callTimeout + confirmTimeout
+// (2.25 s) (MEDIA-01, MEDIA-07, ADR 0018, #278). It returns false when emit
+// does, as the session ends.
 func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool {
 	switch sig.Name {
 	case busName + ".NameOwnerChanged":
