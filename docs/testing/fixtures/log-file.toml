@@ -1,6 +1,6 @@
 # Test fixture "log-file": one test tone on slider 1, and a small log file that
 # rotates after a few slider moves.
-# For: the log file's rotation and its recovery after the file was deleted (TC-LOG-003).
+# For: optional ad-hoc file-logging checks (TC-LOG-003 is automated in Go).
 # Applied by docs/testing/apply-fixture.sh; format of 0.2.x (docs/config.md).
 # TestFixturesAreValid in internal/config checks that it loads.
 

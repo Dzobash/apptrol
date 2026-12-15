@@ -300,7 +300,9 @@ func TestLOG06_LOG07_DeletedLogFileRecoversWithoutRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unwanted := range []string{"level=WARN", "level=ERROR", ": WARN ", ": ERROR "} {
+	// Check both the charm text labels ("WARN "/"ERROR ") and key/value forms
+	// so no warning or error record goes unnoticed in the recreated log file.
+	for _, unwanted := range []string{"WARN ", "ERROR ", "level=WARN", "level=ERROR"} {
 		if strings.Contains(string(recreated), unwanted) {
 			t.Errorf("recreated log file contains %q:\n%s", unwanted, string(recreated))
 		}
