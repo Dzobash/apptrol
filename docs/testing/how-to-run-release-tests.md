@@ -85,7 +85,7 @@ the smoke set and the cases that check what changed
 
 ```text
 v0.2.2:  CFG-06 HW-08 INPUT-03 MEDIA-01 MUTE-07 SVC-11
-           → their cases (Was: H-01 H-15 H-20 H-22 H-29 H-37 H-40 H-47)  + smoke  = 11 cases
+           → 7 consolidated cases (Was: H-01 H-15 H-20 H-22 H-29 H-37 H-40 H-47) + remaining smoke = 9 cases
 ```
 
 ## Running a case

@@ -207,22 +207,22 @@ Elisa), not Spotify: Spotify resets its volume on every track change
 reason outside Apptrol.
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh browser-player` (a browser on slider 1); set the
-  log level to `debug`
-- [ ] Play music in a music app, then a video in the browser. Press ▶, ▶ again, then ▶▶
+- [ ] Apply `docs/testing/apply-fixture.sh browser-player` (a browser on slider 1); add a
+  music app on slider 2 (e.g. `[apps.music]` with `match = ["vlc", "elisa", "spotify"]`
+  and `slider2 = "music"`) and set `[log] level = "debug"`, then save
+- [ ] Play music in the music app, then a video in the browser. Press ▶, ▶ again, then ▶▶
 - [ ] Set `[media] player = "<music app's player name>"` in the fixture's configuration,
   save; with the browser video playing last, press ▶; then close the music app and press ▶
 - [ ] Press ■ while VLC plays, then ▶
-- [ ] With the music app playing, press R1, then R1 again, then pause the music app in its
-  own window
-- [ ] Play videos in two browser tabs; press R1 (the browser is on slider 1 — use R on the
-  browser's column); then M1
+- [ ] With the music app playing on slider 2, press R2, then R2 again, then pause the music
+  app in its own window
+- [ ] Play videos in two browser tabs (slider 1); press R1; then M1
 - [ ] Put an app without MPRIS on a slider (e.g. mpv without its plugin, or Discord) and
   play sound; press its R
-- [ ] Restart the browser and play a video again; press its R
+- [ ] Restart the browser and play a video again; press R1
 - [ ] If KDE Connect is used: close the music app on the computer first, then play it on the
-  phone; press R1 and ▶; then pause on the phone
-- [ ] Read the journal and the log file after all of the above
+  phone; press R2 and ▶; then pause on the phone
+- [ ] Read the journal after all of the above
 
 **See & Hear**
 - [ ] ▶ pauses the browser video and its ▶ LED goes off; ▶ again plays it and ▶ lights (it
@@ -231,24 +231,25 @@ reason outside Apptrol.
   the music app closed, ▶ does nothing
 - [ ] ■ stops VLC, then ▶ starts the track again from the beginning (Spotify only pauses on
   ■, see [Known issues](../../known-issues.md#-only-pauses-spotify))
-- [ ] R1 pauses the music app and the R1 LED goes off at once; R1 again plays and R1 lights;
-  pausing in the app's own window turns R1 off about half a second later (ADR 0033)
-- [ ] With two browser tabs: R pauses only the most recently used tab (known issue), the
-  other keeps playing, R goes off; M silences both tabs
+- [ ] R2 pauses the music app and the R2 LED goes off at once; R2 again plays and R2 lights;
+  pausing in the app's own window turns R2 off about half a second later (ADR 0033)
+- [ ] With two browser tabs: R1 pauses only the most recently used tab (known issue), the
+  other keeps playing, R1 goes off; M1 silences both tabs
 - [ ] The non-MPRIS app: nothing happens, its R LED stays off
-- [ ] After the browser restart: R pauses the video (the player's new instance is found)
-- [ ] KDE Connect, phone player: neither R1 nor ▶ affects the phone; pausing on the phone
-  shows no LED change. With the music app open on the computer, its R and ▶ pause the phone
+- [ ] After the browser restart: R1 pauses the video (the player's new instance is found)
+- [ ] KDE Connect, phone player: neither R2 nor ▶ affects the phone; pausing on the phone
+  shows no LED change. With the music app open on the computer, its R2 and ▶ pause the phone
   too (the desktop app controls the phone through its own Connect integration, outside
   Apptrol)
-- [ ] The log at debug: every player is listed as matched (with `matched_by`), not matched
-  or ignored (with the reason, e.g. `other_device` for the phone); D-Bus records carry
-  `apptrol.component=desktop`
+- [ ] The journal at debug: every player is listed as matched (with `matched_by`), not
+  matched or ignored (with the reason, e.g. `other_device` for the phone); D-Bus records
+  carry `apptrol.component=desktop`
 
 **Auto-check**
-- [ ] `release-helper.sh mark` before the player steps, then
-  `release-helper.sh check --expect-log 'media player matched|media key|playback status changed|no media player for this app' --forbid-log 'ERROR'` →
-  each player decision and each transport key press is logged once
+- [ ] `docs/testing/release-helper.sh mark` before the player steps, then
+  `docs/testing/release-helper.sh check --expect-log 'media player matched' --expect-log 'media key' --expect-log 'playback status changed' --expect-log 'no media player for this app'` →
+  each player decision and transport key press is logged (and `check` verifies no `ERROR`
+  lines)
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

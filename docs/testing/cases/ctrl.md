@@ -20,7 +20,7 @@ Was: H-03, H-04, H-05, H-06, H-07
 - [ ] Move slider 1 slowly from the bottom to the top and back
 - [ ] For the knob: apply `docs/testing/apply-fixture.sh full-layout --tone both` and turn
   knob 2 (tone B) from left to right and back
-- [ ] Apply `two-apps --tone a` again; move an unassigned slider (e.g. slider 3)
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps --tone a` again; move an unassigned slider (e.g. slider 3)
 - [ ] Change tone A's volume in the desktop's volume settings, then touch slider 1
 - [ ] Set slider 1 to about 30 %, stop tone A (`docs/testing/apply-fixture.sh --tone off`),
   then start it again (`--tone a`)
@@ -56,6 +56,7 @@ case is the one that can get loud. Put slider 1 at the bottom before saving the 
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps --tone a`
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] In the fixture's configuration, set `max_volume = 150` under `[apps.tone-a]` and save
   (the file reloads without a restart)
 - [ ] Move slider 1 from the bottom to the top, then to the middle
@@ -65,9 +66,10 @@ case is the one that can get loud. Put slider 1 at the bottom before saving the 
   middle, 75 %; the tone follows smoothly, with no jumps
 
 **Auto-check**
-- [ ] `release-helper.sh mark`, move slider 1 to the top, then
-  `release-helper.sh check --expect-log 'configuration reloaded' --stream apptrol-test-a` →
-  the reload is logged and the stream's `Volume:` line shows 150 % (the cap, CTRL-03)
+- [ ] With slider 1 at the top, run
+  `docs/testing/release-helper.sh check --expect-log 'configuration reloaded' --stream apptrol-test-a` →
+  the reload is logged (captured since `mark` before the save) and the stream's `Volume:`
+  line shows 150 % (the cap, CTRL-03)
 
 **Result:** Pass / Fail / Blocked
 **Notes:** Misplacing `max_volume` under a layout is covered by

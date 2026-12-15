@@ -23,10 +23,12 @@ Rules for this run (ADR 0031):
   else stays as AGENTS.md says.
 - **Pass 0 first, zero hardware.** Run `docs/testing/release-helper.sh preflight
   [--deb <candidate.deb>]` and quote its `SUMMARY:` line in the run record's *Pre-flight*
-  row; then `make test-systemd`, `make test-install`, `make test-launcher` and record
-  their results (TC-SVC-002, TC-CFG-008, TC-NFR-001 non-GUI, TC-QA-003, TC-QA-004).
+  row; then run `make test-systemd`, `make snapshot` followed by `make test-install`, and
+  — after requesting the live-setup lock per AGENTS.md §5/§9 — `make test-launcher`
+  (releasing the live-setup lock afterwards), recording their results (TC-SVC-002,
+  TC-CFG-008, TC-NFR-001 non-GUI, TC-QA-003, TC-QA-004).
 - **Then walk docs/testing/journeys.md pass by pass** (Pass 1 to Pass 4), so fixtures,
-  tones and users switch as few times as possible; the one Switch-User round-trip in
+  tones and users switch as few times as possible; the combined Switch-User pass in
   Pass 4 covers TC-SVC-004, TC-MEDIA-001 and TC-SVC-001's Switch-User step together.
 - **One case at a time.** Apply the case's fixture with
   `docs/testing/apply-fixture.sh <fixture> [--tone …]` unless it is `none` or already in

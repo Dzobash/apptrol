@@ -29,7 +29,7 @@ systemctl --user status apptrol
 - [ ] In `~/.config/apptrol/config.toml` add `knob3 = "nothing"` under `[layouts.default]`, save, and run `systemctl --user restart apptrol`, then `systemctl --user status apptrol` → `Status:` is `"<version> · waiting for a valid configuration"`
 - [ ] Remove the line again, save, wait two seconds and run `systemctl --user status apptrol` → `Status:` is `"<version> · controller connected · 2 controls assigned"`
 - [ ] Run `systemctl --user stop apptrol`, then `apptrol --log-level debug` in a terminal → the log has `status line not sent; Apptrol was not started by systemd` once and no ERROR; Ctrl+C stops it
-- [ ] Run `systemctl --user start apptrol`, note the time, then *Switch user* and log in as the second user, then *Switch user* and log in as yourself again
+- [ ] Run `systemctl --user start apptrol`, note the time, then *Switch user* and log in as the second user, then *Switch user* and log in as yourself again *(when following [journeys.md](../journeys.md) Pass 4, skip this separate switch and verify the `status line sent` lines during the combined Switch-User pass in `TC-SVC-004`)*
 - [ ] Run `journalctl --user -u apptrol --since <noted time> | grep "status line sent"` → in this order, `apptrol.status` ends with `controller released (another user in front)`, `controller not found`, `controller connected · 2 controls assigned`
 
 **Result:** Pass / Fail / Blocked
@@ -98,15 +98,17 @@ S2 again           controller connected · 2 controls assigned
 ### TC-SVC-004 — One combined multi-user and login-screen pass: Switch User, `at_login_screen`, and an optional SSH second user
 
 Covers: SVC-08, SVC-09, SVC-10, SVC-11, HW-08, CFG-24, LAUNCH-13, LAUNCH-15, MEDIA-11 · Phase 1.5
-Config: full-layout, minimal
+Config: minimal
 Type: Manual
 Scope: release
 Was: H-47, H-49, H-50, H-51
 
-One pass covers every multi-user and login-screen step, so *Switch user* happens once per
-run, not once per case. Run it in [journeys.md](../journeys.md) Pass 4 together with
-[TC-MEDIA-001](media.md#tc-media-001--at-the-login-screen-after-switch-user-the-media-buttons-send-nothing)
-and the Switch-User step of [TC-SVC-001](#tc-svc-001--the-status-line-starts-with-the-version-and-says-what-apptrol-is-doing).
+One combined pass covers the multi-user and login-screen steps of `TC-SVC-004`,
+[TC-MEDIA-001](media.md#tc-media-001--at-the-login-screen-after-switch-user-the-media-buttons-send-nothing),
+and the Switch-User step of
+[TC-SVC-001](#tc-svc-001--the-status-line-starts-with-the-version-and-says-what-apptrol-is-doing)
+in a single second-user round-trip (plus one quick cancel-back check for
+`at_login_screen = "release"`).
 
 **Setup**
 - [ ] A second user account runs its own Apptrol (`systemctl --user enable --now apptrol`
@@ -114,36 +116,41 @@ and the Switch-User step of [TC-SVC-001](#tc-svc-001--the-status-line-starts-wit
   R8 light up when that Apptrol has the controller). Otherwise mark the second-user steps
   blocked
 - [ ] For the multi-user log read, set `level = "debug"` in every user's configuration
-- [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone a` in your own session (default
-  `at_login_screen = "keep"`)
+- [ ] Apply `docs/testing/apply-fixture.sh minimal --tone a` in your own session (keeps
+  default `at_login_screen = "keep"` and default `r1 = play_pause`), add
+  `record = { app = "<desktop ID>" }` under `[layouts.default.buttons]` and save
+- [ ] Play music in a media player (e.g. a browser tab) so ▶ is lit
 
 **Do**
-- [ ] Note the time; play music (tone A)
-- [ ] *Switch user* and log in as the second user; press M1 and move slider 1; *Switch user*
-  again and log in as yourself
-- [ ] At the login screen (before logging back in), move slider 1, press M1, press ● a few
-  times, press ▶ and press R1
-- [ ] Set `[controller] at_login_screen = "release"`, save; *Switch user*, move slider 1 at
-  the login screen, then cancel back to your session
+- [ ] Run `docs/testing/release-helper.sh mark` and note the time
+- [ ] Choose *Switch user* to reach the login screen. **Before logging in as the second
+  user**, do the `keep` / `TC-MEDIA-001` checks at the login screen: move slider 1, press
+  M1 twice, press ● a few times, press ▶, press ■ and press R1
+- [ ] From that same login screen, log in as the second user; press M1 and move slider 1;
+  then *Switch user* back to the login screen and log in as yourself again; press ▶
+- [ ] Set `[controller] at_login_screen = "release"`, save; *Switch user* to the login
+  screen, move slider 1, then cancel back to your session
 - [ ] If an SSH server is installed: while logged in at the desk, log in as the second user
   over SSH (`ssh <second user>@localhost`) and start its Apptrol; use the controller
 
 **See & Hear**
-- [ ] On switching to the second user: your LEDs go out, then the second user's S8, M8, R8
-  light up; their M1 and slider 1 act on their apps. At the login screen the controller
-  stays with them; after you log in, your LEDs are back within about 5 seconds
 - [ ] At the login screen with `keep`: your LEDs stay lit, slider 1 and M1 work, and ●
-  starts nothing; ▶ and R1 send nothing. The music pauses when the login screen appears
+  starts nothing; ▶, ■ and R1 send nothing. The music pauses when the login screen appears
   (the system takes the speakers, outside Apptrol)
+- [ ] On logging in as the second user: your LEDs go out, then the second user's S8, M8, R8
+  light up; their M1 and slider 1 act on their apps. At the login screen on the way back,
+  the controller stays with them; after you log in, your LEDs return within about 5 seconds
+  and ▶ resumes playback
 - [ ] With `at_login_screen = "release"`: at the login screen all LEDs are off and slider 1
   does nothing; back in your session the LEDs return within about 5 seconds
 - [ ] Over SSH: the controller stays with you at the desk
 
 **Auto-check**
-- [ ] `release-helper.sh mark` before the first *Switch user*, then after logging back in
-  `release-helper.sh check --expect-log 'another user is in front; releasing the controller|login screen in front; keeping the controller|login screen in front; the controller stays with the other user|this user is in front again; taking the controller|controller released|controller connected|launcher pressed while the screen is locked; nothing started|media button pressed while this session is not in front; nothing sent' --forbid-log 'ERROR|no permission|in use by another program'` →
-  the release/take-back sequence is logged with `apptrol.seat.front=other_user` /
-  `login_screen`, and no permission or busy error
+- [ ] After logging back in from the combined pass, run
+  `docs/testing/release-helper.sh check --expect-log 'login screen in front; keeping the controller' --expect-log 'launcher pressed while the screen is locked; nothing started' --expect-log 'media button pressed while this session is not in front; nothing sent' --expect-log 'another user is in front; releasing the controller' --expect-log 'this user is in front again; taking the controller' --expect-log 'controller connected' --forbid-log 'no permission|in use by another program'` →
+  every transition is logged with `apptrol.seat.front=other_user` / `login_screen` (and
+  `check` verifies no `ERROR` lines, permission errors or busy errors); also verify
+  `TC-SVC-001`'s `status line sent` order in the journal
 - [ ] The second user's log since the noted time (as an administrator:
   `journalctl _SYSTEMD_USER_UNIT=apptrol.service _UID=<id>`) has no `ERROR` either; at
   debug it may have `controller not accessible yet` with `apptrol.controller.grace=started`

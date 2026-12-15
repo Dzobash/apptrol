@@ -107,9 +107,9 @@ Was: H-31, H-32, H-33, H-34, H-43
 - [ ] Marker ◀ runs the command in a new window
 
 **Auto-check**
-- [ ] `release-helper.sh mark`, press the launchers, then
-  `release-helper.sh check --expect-log 'starting app' --forbid-log 'ERROR'` → each press
-  logs the unit or process it found (or that it was skipped)
+- [ ] `docs/testing/release-helper.sh mark`, press the launchers, then
+  `docs/testing/release-helper.sh check --expect-log 'starting app'` → each press logs the
+  unit or process it found (or that it was skipped), with no `ERROR` lines
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -137,8 +137,8 @@ Was: H-45, H-46
   unlocking, the notification is there
 
 **Auto-check**
-- [ ] `release-helper.sh mark`, lock and press, unlock, then
-  `release-helper.sh check --expect-log 'launchers blocked: the screen is not known to be unlocked|launcher pressed while the screen is locked; nothing started|launcher pressed while the screen is locked; started \(when_locked\)|button pressed while the screen is locked|launchers allowed: the screen is unlocked'` →
+- [ ] `docs/testing/release-helper.sh mark`, lock and press, unlock, then
+  `docs/testing/release-helper.sh check --expect-log 'launchers blocked: the screen is not known to be unlocked' --expect-log 'launcher pressed while the screen is locked; nothing started' --expect-log 'launcher pressed while the screen is locked; started \(when_locked\)' --expect-log 'button pressed while the screen is locked' --expect-log 'launchers allowed: the screen is unlocked'` →
   one `nothing started` warning for ●, one `button pressed while the screen is locked`
   each for M1 and S1, none for the slider, and the `when_locked` start line
 

@@ -15,18 +15,16 @@ Scope: release
 Was: H-00
 
 **Do**
-- [ ] With Apptrol running and the controller plugged in, run `apptrol test` in a terminal
+- [ ] With the controller plugged in, stop the service first (`systemctl --user stop apptrol` — only one program can open the controller at a time) and run `apptrol test` in a terminal
 - [ ] Move every slider from bottom to top and back; turn every knob from left to right and back
-- [ ] Press every button twice
+- [ ] Press every button twice, then press Ctrl+C and restart Apptrol (`systemctl --user start apptrol`)
 
 **See & Hear**
 - [ ] Each control is shown with its right name and a value from 0 to 127
-- [ ] Each button's LED turns on while the button is pressed, then off when released
-  (the Track and Marker buttons have no LED)
+- [ ] Each button's LED toggles on with the first press and off with the second press (External LED mode; the Track and Marker buttons have no LED). If an LED lights only while held, the controller is in Internal LED mode (HW-02)
 
 **Auto-check**
-- [ ] `release-helper.sh check --expect-log 'controller connected' --forbid-log 'no permission to open the controller'` →
-  the connect is in the journal, and no permission error
+- [ ] `none` — `apptrol test` runs interactively in the terminal while `apptrol.service` is stopped; its output and the physical LEDs are the check
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

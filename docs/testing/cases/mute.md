@@ -17,19 +17,22 @@ Was: H-08, H-22
 - [ ] With tone A playing, unmute or mute it in the desktop's volume applet, then the
   other way round
 - [ ] For the microphone: apply `docs/testing/apply-fixture.sh full-layout --tone a` (the
-  virtual microphone is on slider 8) and mute it from the desktop's sound settings (or
-  `pactl set-source-mute apptrol-test-mic 1`), then unmute it there
+  virtual microphone is on slider 8), set `m8 = { mode = "mute" }` under
+  `[layouts.default.buttons]` and save (`full-layout.toml` defaults `m8` to
+  `hold_to_talk`, which undoes outside unmutes instead of following them), then mute the
+  mic from the desktop's sound settings (or `pactl set-source-mute apptrol-test-mic 1`)
+  and unmute it there
 
 **See & Hear**
 - [ ] First M1: tone A is silent and M1 lights up; second M1: tone A is back and M1 goes dark
 - [ ] The outside unmute turns M1 off, the outside mute turns it on again, following the
   applet
-- [ ] The outside mic mute turns M8 off (the input is not live); the outside unmute turns
-  M8 on again
+- [ ] In `mute` mode, M8 starts lit (mic live); the outside mic mute turns M8 off, and the
+  outside unmute turns M8 on again
 
 **Auto-check**
-- [ ] `release-helper.sh mark`, do the outside mutes, then
-  `release-helper.sh check --expect-log '(muted|unmuted) outside Apptrol' --stream apptrol-test-a --source apptrol-test-mic` →
+- [ ] `docs/testing/release-helper.sh mark`, do the outside mute and unmute, then
+  `docs/testing/release-helper.sh check --expect-log 'muted outside Apptrol' --expect-log 'unmuted outside Apptrol' --stream apptrol-test-a --source apptrol-test-mic` →
   each outside change is logged once per target and reported by `check`; the change
   survives a `systemctl --user restart apptrol` (saved mute, STATE-03)
 

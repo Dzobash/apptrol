@@ -10,7 +10,7 @@ runs them in are in the [release runbook](../journeys.md), and how to run a rele
 Every case has the same parts, in this order:
 
 ```markdown
-### TC-SOLO-001 — Stopping Apptrol during solo leaves no app muted
+### TC-SOLO-099 — Stopping Apptrol during solo leaves no app muted
 
 Covers: SVC-07, STATE-04 · Phase 1
 Config: two-apps
@@ -18,7 +18,7 @@ Type: Manual
 Was: H-17
 
 **Setup**
-- [ ] Both test tones play; slider 1 and slider 2 in the middle
+- [ ] Both test tones play (`apply-fixture.sh two-apps --tone both`); slider 1 and slider 2 in the middle
 
 **Steps**
 - [ ] Press S1 → S1 lights up; only tone A is heard
@@ -56,7 +56,7 @@ New manual cases are written in plain English with three short blocks, instead o
 interleaving raw shell and journal commands into the human steps:
 
 ```markdown
-### TC-SOLO-001 — Stopping Apptrol during solo leaves no app muted
+### TC-SOLO-099 — Stopping Apptrol during solo leaves no app muted
 
 Covers: SVC-07, STATE-04 · Phase 1
 Config: two-apps
@@ -65,7 +65,7 @@ Scope: release
 Was: H-17
 
 **Do**
-- [ ] Play both tones, press S1, then stop and start `apptrol`
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps --tone both`, press S1, then stop and start `apptrol`
 
 **See & Hear**
 - [ ] On S1: S1 lights up and only tone A is heard

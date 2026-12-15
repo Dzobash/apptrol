@@ -87,10 +87,10 @@ M release + fresh press ─────────────────► A
 ```
 
 **Setup**
-- [ ] Repeat TC-INPUT-001's setup with `input-default-hold` instead, but apply the fixture
+- [ ] Repeat TC-INPUT-001's setup with `input-default-hold` instead, applying the fixture
   with a tone: `docs/testing/apply-fixture.sh input-default-hold --tone a` → B default,
-  A available, both silent; M8 dark; tone A (slider 1) plays — the fixture is silent by
-  default, so the tone must be requested explicitly
+  A available, both virtual microphones silent; M8 dark; tone A (slider 1) plays (fixtures
+  are silent by default, so `--tone a` is explicit)
 - [ ] Move slider1 to the middle → tone A plays at that position
 
 **Steps**
@@ -126,41 +126,45 @@ Scope: release
 Was: H-13, H-36, H-37, H-38, H-39, H-40
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone a` (tone A on slider 1; the
-  virtual microphone `apptrol-test-mic` is on slider 8)
-- [ ] Look at column 8, press M8, and speak into the microphone (watch the desktop's
-  microphone level or a recording)
-- [ ] Hold S8 while speaking, then release
-- [ ] In the fixture's configuration set `m8 = { mode = "hold_to_talk" }`, save; speak, then
-  hold M8 and speak; then unmute the mic in the desktop's volume applet
-- [ ] Set `m8 = { mode = "mute" }` (the default), save; press M8, then hold and release S8
-  (cough)
-- [ ] Set `s8 = { mode = "talk_over" }`, save. With tone A at about 80 %: hold S8; while
-  holding, move slider 1 to the middle; release. Repeat with an app whose slider has not
-  been moved since it was assigned
+- [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone both` (tone A on slider 1,
+  tone B on knob 2, virtual microphone `apptrol-test-mic` on slider 8). Do not touch knob 2
+  yet so tone B stays an unmoved control for the talk-over step below
+- [ ] `full-layout.toml` sets `m8 = { mode = "hold_to_talk", talk_over = true }` and
+  `s8 = { mode = "off" }`; replace those two lines with `m8 = { mode = "mute" }` and
+  `s8 = { mode = "cough" }` and save so column 8 starts in default mute + cough mode
+- [ ] Look at column 8, press M8, and check the desktop's microphone mute state; press M8
+  again to unmute
+- [ ] Hold S8 while watching the desktop's microphone mute state (cough), then release
+- [ ] Set `m8 = { mode = "hold_to_talk" }`, save; check muted state, hold M8 to open the
+  mic, then try unmuting the mic in the desktop's volume applet while M8 is released
+- [ ] Set `m8 = { mode = "mute" }` and keep `s8 = { mode = "cough" }`, save; press M8 (mic
+  muted), then hold and release S8 (cough)
+- [ ] Set `s8 = { mode = "talk_over" }`, save. Move slider 1 (tone A) to about 80 %, leaving
+  knob 2 (tone B) unmoved: hold S8; while holding, move slider 1 to the middle; release
 - [ ] Set `m8 = { mode = "hold_to_talk", talk_over = true }`, save; hold M8, unplug the
   controller, plug it back in, then stop Apptrol
 
 **See & Hear**
-- [ ] Column 8 shows S8, M8 and R8 lit (the input column is recognisable); M8 turns off and
-  the mic is muted when M8 is pressed
-- [ ] Held S8: the mic is muted only while S8 is held; M8 is off while held and lit after;
-  S8 and R8 stay lit
+- [ ] In `mute` + `cough` mode: column 8 shows S8, M8 and R8 lit; pressing M8 turns M8 off
+  and mutes the mic
+- [ ] Held S8 (cough): the mic is muted only while S8 is held; M8 is off while held and lit
+  after; S8 and R8 stay lit
 - [ ] `hold_to_talk`: muted (M8 off) until M8 is held; live (M8 lit) while held; the
   applet's unmute is undone
-- [ ] Cough in mode `mute`: the mic stays muted throughout and after
-- [ ] `talk_over` while held: the apps drop to 25 % in the desktop's volume settings;
-  slider 1's move has no effect until release, then tone A is at its new position; an app
-  whose slider was never moved is muted while held, and the log says why
-- [ ] Hold M8, unplug: the mic is muted and the music back, and the log says the held state
+- [ ] Cough while muted in mode `mute`: the mic stays muted throughout and after
+- [ ] `talk_over` while held: tone A drops to 25 % in the desktop's volume settings;
+  slider 1's move takes effect only on release, when tone A moves to the middle; unmoved
+  tone B (knob 2) is muted while held, and the log says why
+- [ ] Hold M8, unplug: the mic is muted and tone A is back, and the log says the held state
   ended (`controller_disconnected`); after plugging in and stopping Apptrol, the mic is
   still muted
 
 **Auto-check**
-- [ ] `release-helper.sh mark`, do one held step, then
-  `release-helper.sh check --expect-log 'held state ended|talk-over on|talk-over off' --source apptrol-test-mic --stream apptrol-test-a` →
-  the held-state records name their reason, and the source and stream report their mute
-  and volume
+- [ ] `docs/testing/release-helper.sh mark`, run the talk-over hold + release and unplug
+  steps, then
+  `docs/testing/release-helper.sh check --expect-log 'talk-over on' --expect-log 'talk-over off' --expect-log 'held state ended' --source apptrol-test-mic --stream apptrol-test-a` →
+  all three records are present with their reason, and the source and stream report their
+  mute and volume
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

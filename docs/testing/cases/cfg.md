@@ -206,9 +206,7 @@ Test: `TestCFG12_OverlapWarnings` in `internal/config/maxvolume_test.go` (two ap
 match lists overlap — `"fire"` and `"firefox"` — warn with both apps named and which one
 gets the streams, for apps, inputs and knobs alike), and `TestCFG11_Check` in
 `cmd/apptrol/main_test.go` for the `apptrol check` output that prints the warnings
-(`make check`). The startup and reload logging of the same warnings is covered by
-`TestCFG12_DuplicateDefaultWarningsAreLoggedOnStartAndReload` in
-`internal/service/service_test.go` (TC-CFG-009).
+(`make check`).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

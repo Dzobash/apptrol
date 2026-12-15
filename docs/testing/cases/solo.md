@@ -27,12 +27,14 @@ Was: H-09, H-10, H-11, H-12, H-14
 - [ ] With tone B muted (M2) and solo on slider 1, ending the solo with S1: tone B stays
   muted (M2 still lit) — ending solo never unmutes a user-muted app
 - [ ] Soloing an app column while the microphone is on slider 8: the mic is not affected
-  (S8, M8, R8 stay lit, the mic stays live)
+  (on `full-layout`, S8 and R8 stay lit and M8 stays dark under `hold_to_talk`, and the
+  mic's mute state is unchanged)
 
 **Auto-check**
-- [ ] `release-helper.sh mark`, press the S buttons, then
-  `release-helper.sh check --expect-log 'solo on|solo off|solo moved' --stream apptrol-test-a --stream apptrol-test-b` →
-  each press is logged once with its button, and the two streams report their mute state
+- [ ] `docs/testing/release-helper.sh mark`, press S1, then S2, then S2 again, then
+  `docs/testing/release-helper.sh check --expect-log 'solo on' --expect-log 'solo moved' --expect-log 'solo off' --stream apptrol-test-a --stream apptrol-test-b` →
+  all three solo transitions are logged with their button, and the two streams report their
+  mute state
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -53,16 +55,18 @@ Scope: release
 - [ ] Press S1
 
 **See & Hear**
-- [ ] On S1: tone B goes silent, S1 lights steadily, only tone A is heard
+- [ ] On S1: tone B goes silent and S1 lights steadily (tone A is not running yet, so
+  everything is silent)
 - [ ] After two seconds: S1 blinks
 - [ ] After the restart: the saved solo still silences tone B, and S1 blinks after the wait
 - [ ] When tone A starts: S1 becomes steady and only tone A is audible
 - [ ] On the second S1: S1 goes dark and tone B is audible again
 
 **Auto-check**
-- [ ] `release-helper.sh check --expect-log 'solo on an app that is not playing; every other app is silent' --forbid-log 'ERROR'` →
+- [ ] `docs/testing/release-helper.sh check --expect-log 'solo on an app that is not playing; every other app is silent'` →
   the silent-solo record appears once per start with `apptrol.solo.app_state=not_running`,
-  and again after the restart without `apptrol.button`
+  and again after the restart without `apptrol.button` (and `check` verifies no `ERROR`
+  lines)
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
