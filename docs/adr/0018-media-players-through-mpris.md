@@ -242,9 +242,11 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   ending — shutting down, or the connection closed (godbus cancels the connection's
   context before it fails the waiting calls) — confirmation skips publishing rather
   than failing open, so no unconfirmed player is emitted during shutdown or from a
-  closed connection before `DesktopDisconnected` (DESK-02); a call that failed on the
-  connection itself (neither the bus's answer nor a timeout, e.g. a failed write) is not
-  published either; an error the bus answered, or no answer within `confirmTimeout`
+  closed connection before `DesktopDisconnected` (DESK-02), and an event still waiting
+  for room in the event channel is dropped when the connection closes; a call that
+  failed on the connection itself (neither the bus's answer nor a timeout, e.g. a
+  failed write) is not published either, and it ends the session so the reconnect's
+  scan finds the player again; an error the bus answered, or no answer within `confirmTimeout`
   (250 ms), while the session is alive publishes the player (fail-open; debug `media player owner
   check failed; publishing it`), so discovery never dies when the bus daemon itself
   fails or stalls (neither a slow player nor descheduling during the read can force

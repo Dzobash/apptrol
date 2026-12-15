@@ -393,8 +393,11 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, signals *signalQueue
 		return err
 	}
 	b.log.Info("media players found", logattr.KeyPlayers, len(snapshot))
-	if !send(ctx, out, mixer.PlayerSnapshot{Players: snapshot}) {
-		return ctx.Err()
+	if !sendLive(ctx, conn.Context().Done(), out, mixer.PlayerSnapshot{Players: snapshot}) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errConnClosed
 	}
 
 	return t.follow(ctx, conn.Context().Done(), signals, out)
@@ -430,7 +433,7 @@ func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals *s
 	defer retry.Stop()
 	emit := func(evs ...mixer.Event) bool {
 		for _, ev := range evs {
-			if !send(ctx, out, ev) {
+			if !sendLive(ctx, closed, out, ev) {
 				return false
 			}
 		}
@@ -458,9 +461,34 @@ func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals *s
 		case <-due:
 			sent = emit(t.retry(next)...)
 		}
+		// The session ends at once when it is shutting down, the connection
+		// closed, or a call failed on the connection itself; Run then
+		// reconnects and scans again (DESK-02, MEDIA-01).
+		if err := t.ending(); err != nil {
+			return err
+		}
 		if !sent {
 			return ctx.Err()
 		}
+	}
+}
+
+// sendLive sends ev unless ctx ends or the connection closes first, so no
+// player event from a closed connection reaches the mixer while the event
+// channel is full; DesktopDisconnected follows instead (DESK-02, MEDIA-01).
+func sendLive(ctx context.Context, closed <-chan struct{}, out chan<- mixer.Event, ev mixer.Event) bool {
+	select {
+	case <-closed:
+		return false
+	default:
+	}
+	select {
+	case out <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-closed:
+		return false
 	}
 }
 
@@ -519,6 +547,7 @@ type tracker struct {
 	conn      *dbus.Conn
 	session   uint64 // the Bus's session number of conn; every player carries it (DESK-02, #278)
 	ctx       context.Context
+	broken    error                          // a call failed on the connection itself; the session ends (DESK-02)
 	owners    map[string]map[string]struct{} // unique connection name -> its player bus names
 	players   map[string]mixer.Player        // by bus name
 	pending   map[string]waiting             // by bus name; players not ready yet
@@ -571,7 +600,16 @@ func (t *tracker) ending() error {
 	if t.conn.Context().Err() != nil {
 		return errConnClosed
 	}
-	return nil
+	return t.broken
+}
+
+// failedOnConnection reports whether err is neither an answer from the bus (a
+// D-Bus error) nor the end of the call's own context (a timeout): the call
+// failed on the connection itself, e.g. a write that godbus reports without
+// closing the connection (DESK-02).
+func failedOnConnection(err error) bool {
+	return err != nil && errorName(err) == "" &&
+		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 }
 
 // nextRetry returns the waiting player that is read again first, by name
@@ -661,6 +699,9 @@ func (t *tracker) list(signals *signalQueue) ([]mixer.Player, error) {
 		if err != nil {
 			if err := t.ending(); err != nil {
 				return nil, err
+			}
+			if failedOnConnection(err) {
+				return nil, fmt.Errorf("a call failed on the session bus connection: %w", err)
 			}
 			if errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" && seq != dbus.NoSequence {
 				// Gone in the meantime: no owner from this answer on, so its
@@ -847,7 +888,8 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //     shutdown or from a closed connection before DesktopDisconnected.
 //   - The call failed on the connection itself (an error that is neither the
 //     bus's answer nor a timeout, e.g. a failed write): name is not
-//     published; the connection is breaking.
+//     published, and the session ends, so Run reconnects and its new scan
+//     finds the player again; nothing is left undiscovered.
 //   - An error the bus answered, or no answer within confirmTimeout (250 ms),
 //     while the session is alive: name is published (fail-open), so player
 //     discovery does not die when the bus daemon itself fails or stalls.
@@ -885,13 +927,15 @@ func (t *tracker) confirm(name, owner string) bool {
 		// an unconfirmed player; the session ends and DesktopDisconnected
 		// follows (MEDIA-01, MEDIA-07, DESK-02, ADR 0018, #277, #278).
 		return false
-	case errorName(err) == "" && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled):
-		// Neither an answer from the bus nor a timeout: the call failed on
-		// the connection itself (a failed write), which godbus reports without
-		// closing the connection first. The connection is breaking, so this
-		// is not the bus failing to answer: nothing is published (DESK-02).
+	case failedOnConnection(err):
+		// The call failed on the connection itself (a failed write), which
+		// godbus reports without closing the connection. This is not the bus
+		// failing to answer: nothing is published, and the session ends, so
+		// Run reconnects and the new scan finds the player again (DESK-02,
+		// MEDIA-01).
 		t.b.log.Debug("media player skipped; its owner is unknown", logattr.KeyPlayerBusName, name,
 			logattr.Error(logattr.ErrPlayerUnreadable, err))
+		t.broken = fmt.Errorf("a call failed on the session bus connection: %w", err)
 		return false
 	default:
 		t.b.log.Debug("media player owner check failed; publishing it", logattr.KeyPlayerBusName, name,

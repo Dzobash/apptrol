@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -472,6 +473,25 @@ type fakeConfig struct {
 	// gate: a call with this key (callKey) is answered only once the channel
 	// is closed.
 	gate map[string]chan struct{}
+	// failGetNameOwner: once set, Apptrol's write of a GetNameOwner call fails
+	// while the connection stays open, as a failed write does in godbus
+	// (DESK-02).
+	failGetNameOwner *atomic.Bool
+}
+
+// writeFailer fails the writes of GetNameOwner calls once fail is set, and
+// passes everything else through, so the connection itself stays open
+// (DESK-02).
+type writeFailer struct {
+	net.Conn
+	fail *atomic.Bool
+}
+
+func (w writeFailer) Write(p []byte) (int, error) {
+	if w.fail.Load() && bytes.Contains(p, []byte("GetNameOwner")) {
+		return 0, errors.New("example write failure")
+	}
+	return w.Conn.Write(p)
 }
 
 // callKey is how fakeConfig names a call: "<member>", "<member> <first
@@ -603,7 +623,11 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	var sendMu sync.Mutex
 	t.Cleanup(func() { _ = apptrol.Close(); _ = bus.Close() })
 	queue := newSignalQueue()
-	conn, err := dbus.NewConn(apptrol, dbus.WithSignalHandler(queue))
+	client := apptrol
+	if cfg.failGetNameOwner != nil {
+		client = writeFailer{Conn: apptrol, fail: cfg.failGetNameOwner}
+	}
+	conn, err := dbus.NewConn(client, dbus.WithSignalHandler(queue))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1512,6 +1536,60 @@ func TestDESK02_AClosedConnectionPublishesNoPlayer(t *testing.T) {
 		}
 		if strings.Contains(log.String(), "media player owner check failed; publishing it") {
 			t.Errorf("fail-open on a closed connection:\n%s", log.String())
+		}
+	})
+
+	t.Run("a failed write ends the session", func(t *testing.T) {
+		log := &syncBuffer{}
+		fail := &atomic.Bool{}
+		tr, f, _ := scannedWith(t, log, fakeConfig{failGetNameOwner: fail})
+		fail.Store(true) // the scan is done; the owner check's write fails, the connection stays open
+		out := make(chan mixer.Event, 8)
+		ended := make(chan error, 1)
+		go func() { ended <- tr.follow(t.Context(), f.conn.Context().Done(), f.queue, out) }()
+		f.emit(ownerSignal(x, "", a))
+		select {
+		case err := <-ended:
+			if err == nil || errors.Is(err, context.Canceled) {
+				t.Errorf("follow ended with %v, want the connection's failure", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the session did not end after a call failed on the connection")
+		}
+		select {
+		case ev := <-out:
+			t.Errorf("event from a failed owner check = %v, want none", ev)
+		default:
+		}
+		if !f.conn.Connected() {
+			t.Error("the connection closed; this case needs it open, as after a failed write")
+		}
+	})
+
+	t.Run("a waiting event is dropped when the connection closes", func(t *testing.T) {
+		// Nobody reads out, as when the event channel is full. Whether the
+		// close comes before the send starts or while it waits, nothing is
+		// sent and the send reports failure; a send that waited only on the
+		// session's context would block here for good (DESK-02).
+		for _, early := range []bool{true, false} {
+			out := make(chan mixer.Event)
+			closed := make(chan struct{})
+			if early {
+				close(closed)
+			}
+			result := make(chan bool, 1)
+			go func() { result <- sendLive(t.Context(), closed, out, mixer.PlayerAdded{Player: found(x, a)}) }()
+			if !early {
+				close(closed)
+			}
+			select {
+			case ok := <-result:
+				if ok {
+					t.Errorf("closed before the send = %v: sent, want dropped", early)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("closed before the send = %v: the send kept waiting after the connection closed", early)
+			}
 		}
 	})
 

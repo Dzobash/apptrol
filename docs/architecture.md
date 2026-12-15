@@ -754,8 +754,13 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
     emitted during shutdown or from a closed connection before `DesktopDisconnected`
     (DESK-02);
   - the call failed on the connection itself (an error that is neither the bus's answer
-    nor a timeout, such as a failed write): the player is not published; the connection
-    is breaking (debug `media player skipped; its owner is unknown`);
+    nor a timeout, such as a failed write, which godbus reports without closing the
+    connection): the player is not published (debug `media player skipped; its owner is
+    unknown`) and the session ends, so Apptrol reconnects and its new scan finds the
+    player again (DESK-02). A failed owner question during the startup scan ends the
+    session the same way. Player events still waiting for room in the event channel are
+    dropped when the connection closes, so none from a closed connection reaches the
+    mixer before `DesktopDisconnected`;
   - an error the bus answered, or no answer within `confirmTimeout` (250 ms), while the
     session is alive: the player is published (fail-open; debug `media player owner check
     failed; publishing it`). Because confirmation creates its own fresh 250 ms context
