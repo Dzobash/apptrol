@@ -44,14 +44,15 @@ const callTimeout = 2 * time.Second
 // fresh context created right before the call is sent. On a healthy session
 // bus the bus daemon itself answers GetNameOwner in well under a millisecond,
 // so 250 ms leaves wide headroom against scheduling jitter while keeping the
-// worst-case reply-wait budget of one publish (property reads plus confirm) to
+// combined reply-wait budget of one publish (property reads plus confirm) to
 // callTimeout + confirmTimeout (2.25 s) instead of ~4 s (two full
 // callTimeouts). Because property reads keep their full callTimeout and
 // confirm starts fresh right before sending, neither a slow player nor
-// descheduling during the read can starve or skip confirmation; fail-open
-// remains only when the bus daemon itself fails or does not answer
-// GetNameOwner within confirmTimeout (MEDIA-01, MEDIA-07, ADR 0018, #277,
-// #278).
+// descheduling during the read can starve or skip confirmation; shutdown
+// (t.ctx canceled) skips publishing rather than failing open, so fail-open
+// remains only when the session is alive and the bus daemon itself fails or
+// does not answer GetNameOwner within confirmTimeout (MEDIA-01, MEDIA-07,
+// ADR 0018, #277, #278).
 const confirmTimeout = 250 * time.Millisecond
 
 // notReadyRetry is how long Apptrol waits before each new read of a player
@@ -238,27 +239,24 @@ func SessionBusAddress() (string, error) {
 // connection breaks, it clears stale players via mixer.DesktopDisconnected,
 // logs it and reconnects (DESK-02). It returns ctx's error.
 func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
-	connect := b.connect
-	if connect == nil {
-		connect = func(ctx context.Context, addr string) (*dbus.Conn, error) {
-			// Signals in the order they arrive, also when the session's
-			// channel is full: godbus's default handler then delivers from
-			// goroutines, and a newer status could come before an older one
-			// (MEDIA-01, ADR 0018, #254).
-			return dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
-		}
-	}
 	runSession := b.runSession
-	if runSession == nil {
-		runSession = b.session
-	}
 	wait := b.retryMin
 	failed := false // the last attempt failed; don't repeat the error log
 	for {
 		addr, err := b.busAddress()
 		var conn *dbus.Conn
+		var signals *signalQueue
 		if err == nil {
-			conn, err = connect(ctx, addr)
+			if b.connect != nil {
+				conn, err = b.connect(ctx, addr)
+			} else {
+				// Signals in the order they arrive, without blocking godbus's
+				// reader goroutine or introducing a delivery-goroutine lag
+				// between a signal and a later call reply (MEDIA-01, MEDIA-07,
+				// ADR 0018, #254, #277, #278).
+				signals = newSignalQueue()
+				conn, err = dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
+			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -276,7 +274,11 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 			wait = b.retryMin
 			b.log.Info("connected to the session bus", logattr.KeyBusAddress, addr)
 			b.startSession(conn)
-			err = runSession(ctx, conn, out)
+			if runSession != nil {
+				err = runSession(ctx, conn, out)
+			} else {
+				err = b.session(ctx, conn, signals, out)
+			}
 			b.endSession()
 			if conn != nil {
 				_ = conn.Close()
@@ -299,12 +301,74 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 	}
 }
 
-// session follows the players on one connection until it breaks or ctx ends.
-func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Event) error {
-	signals := make(chan *dbus.Signal, 64)
-	conn.Signal(signals)
-	defer conn.RemoveSignal(signals)
+// signalQueue is a dbus.SignalHandler that queues signals in exact arrival
+// order without ever blocking godbus's reader goroutine (inWorker).
+//
+// Unlike dbus.NewSequentialSignalHandler(), which copies signals into the
+// caller's channel from a second goroutine, DeliverSignal appends directly
+// under q.mu on inWorker before inWorker reads the next wire message or
+// delivers any later call reply to Call.Done. By Go's memory model, once any
+// call with ResponseSequence R returns, every signal with Sequence < R is
+// already visible in q.snapshot() with no goroutine scheduling gap (MEDIA-01,
+// MEDIA-07, ADR 0018, #254, #277, #278).
+type signalQueue struct {
+	mu    sync.Mutex
+	buf   []*dbus.Signal
+	head  int
+	ready chan struct{} // buffered 1; signaled whenever head < len(buf)
+}
 
+func newSignalQueue() *signalQueue {
+	return &signalQueue{ready: make(chan struct{}, 1)}
+}
+
+// DeliverSignal implements dbus.SignalHandler.
+func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
+	q.mu.Lock()
+	q.buf = append(q.buf, sig)
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+	q.mu.Unlock()
+}
+
+// pop removes and returns the oldest queued signal, or (nil, false) if empty.
+func (q *signalQueue) pop() (*dbus.Signal, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.head >= len(q.buf) {
+		return nil, false
+	}
+	sig := q.buf[q.head]
+	q.buf[q.head] = nil
+	q.head++
+	if q.head == len(q.buf) {
+		q.buf = nil
+		q.head = 0
+	} else if q.head >= 64 && q.head*2 >= len(q.buf) {
+		q.buf = append([]*dbus.Signal(nil), q.buf[q.head:]...)
+		q.head = 0
+	}
+	if q.head < len(q.buf) {
+		select {
+		case q.ready <- struct{}{}:
+		default:
+		}
+	}
+	return sig, true
+}
+
+// snapshot returns a shallow copy of the signals currently queued, in arrival
+// order, without removing them or blocking.
+func (q *signalQueue) snapshot() []*dbus.Signal {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.buf[q.head:])
+}
+
+// session follows the players on one connection until it breaks or ctx ends.
+func (b *Bus) session(ctx context.Context, conn *dbus.Conn, signals *signalQueue, out chan<- mixer.Event) error {
 	// Subscribe before listing, so nothing that happens in between is missed.
 	if err := conn.AddMatchSignalContext(ctx,
 		dbus.WithMatchSender(busName), dbus.WithMatchInterface(busName), dbus.WithMatchMember("NameOwnerChanged"),
@@ -318,7 +382,7 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 	}
 
 	t := newTracker(ctx, b, conn)
-	snapshot, err := t.list()
+	snapshot, err := t.list(signals)
 	if err != nil {
 		return err
 	}
@@ -340,20 +404,21 @@ func (b *Bus) session(ctx context.Context, conn *dbus.Conn, out chan<- mixer.Eve
 // handled, never held behind reads that come after it. Within a handover's
 // turn, the old owner's PlayerRemoved goes out before the new owner is read,
 // so R cannot reach the old owner through a name it has lost while that read
-// and its owner check wait up to callTimeout + confirmTimeout (2.25 s). When a
-// signal and a retry are both ready, Go's select takes either; before
-// publishing a player, confirm asks the bus for its owner on its own fresh
-// confirmTimeout (250 ms) context created right before the call is sent, so
-// neither a slow player nor descheduling during the read can starve or skip
-// confirmation, and a retry taken before a queued handover of its name does
-// not publish the former owner unless the bus itself fails or stalls
-// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+// and its owner check wait up to their combined reply-wait budget of
+// callTimeout + confirmTimeout (2.25 s). When a signal and a retry are both
+// ready, Go's select takes either; before publishing a player, confirm asks
+// the bus for its owner on its own fresh confirmTimeout (250 ms) context
+// created right before the call is sent, so neither a slow player nor
+// descheduling during the read can starve or skip confirmation, and a retry
+// taken before a queued handover of its name does not publish the former owner
+// unless the bus itself fails or stalls (MEDIA-01, MEDIA-07, ADR 0018, #277,
+// #278).
 //
 //	queued: x released by A,  y "" → B (B slow to answer)
 //	turn 1: x released → PlayerRemoved x sent      turn 2: y read from B
 //	queued: z A → B (B slow to answer)
 //	turn 3: PlayerRemoved z sent, then z read from B → PlayerAdded z sent
-func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals <-chan *dbus.Signal, out chan<- mixer.Event) error {
+func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals *signalQueue, out chan<- mixer.Event) error {
 	retry := time.NewTimer(time.Hour)
 	retry.Stop()
 	defer retry.Stop()
@@ -378,9 +443,10 @@ func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals <-
 			return ctx.Err()
 		case <-closed:
 			return errors.New("the session bus closed the connection")
-		case sig, ok := <-signals:
+		case <-signals.ready:
+			sig, ok := signals.pop()
 			if !ok {
-				return errors.New("the session bus closed the connection")
+				continue
 			}
 			sent = t.signal(sig, emit)
 		case <-due:
@@ -498,12 +564,12 @@ func (t *tracker) nextRetry() (string, time.Time, bool) {
 
 // retry reads a waiting player again, one per turn of the session loop: a
 // ready player's event goes out before the next read starts, and the reads
-// that are due are not done in one batch. An Identity read that times out
-// still holds the loop for one callTimeout (2 s), and a publish whose optional
-// reads and owner check both stall holds it for up to
+// that are due are not done in one batch. An Identity read that times out has
+// a callTimeout (2 s) reply-wait budget, and a publish whose optional reads
+// and owner check both stall has a combined reply-wait budget of
 // callTimeout + confirmTimeout (2.25 s), as a first read does, so while
-// several waiting players hang, a signal or a later player waits for each of
-// them (MEDIA-01, MEDIA-07, ADR 0018, #254, #277, #278).
+// several waiting players hang, a signal or a later player waits behind each
+// of them (MEDIA-01, MEDIA-07, ADR 0018, #254, #277, #278).
 //
 // A wait whose owner is no longer the name's known owner ends without a read:
 // that owner has handed the name on, and publishing it would rewind the name.
@@ -541,27 +607,35 @@ func (t *tracker) timeout(parent context.Context, limit time.Duration) (context.
 //
 // The answers' arrival numbers become the fences of the queued changes
 // (tracker): every name gets the ListNames answer's, and a name whose owner
-// the bus answered, also NameHasNoOwner, its GetNameOwner answer's (MEDIA-01,
-// MEDIA-07, ADR 0018, #277, #278).
-func (t *tracker) list() ([]mixer.Player, error) {
+// the bus answered, also NameHasNoOwner, its GetNameOwner answer's. Before
+// returning the snapshot, pruneSnapshot drops any scanned player whose name
+// already moved or was released in a queued NameOwnerChanged while later
+// players were scanned (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+func (t *tracker) list(signals *signalQueue) ([]mixer.Player, error) {
 	var names []string
 	ctx, cancel := t.timeout(t.ctx, callTimeout)
-	defer cancel()
 	call := t.conn.BusObject().CallWithContext(ctx, busName+".ListNames", 0)
-	if err := call.Store(&names); err != nil {
+	err := call.Store(&names)
+	cancel()
+	if err != nil {
 		return nil, fmt.Errorf("list bus names: %w", err)
 	}
 	t.scanSeq = call.ResponseSequence
 	sort.Strings(names)
-	var out []mixer.Player
 	for _, name := range names {
 		if !strings.HasPrefix(name, mprisPrefix) {
 			continue
+		}
+		if t.ctx.Err() != nil {
+			return nil, t.ctx.Err()
 		}
 		octx, ocancel := t.timeout(t.ctx, callTimeout)
 		owner, seq, err := t.owner(octx, name)
 		ocancel()
 		if err != nil {
+			if t.ctx.Err() != nil {
+				return nil, t.ctx.Err()
+			}
 			if errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" && seq != dbus.NoSequence {
 				// Gone in the meantime: no owner from this answer on, so its
 				// queued acquisition and release are both skipped (#277, #278).
@@ -577,11 +651,64 @@ func (t *tracker) list() ([]mixer.Player, error) {
 		// change from before this answer cannot rewind the name (#277, #278).
 		t.nameOwner[name] = owner
 		t.nameSeq[name] = seq
-		if p, ok := t.add(name, owner, 0); ok {
-			out = append(out, p)
-		}
+		t.add(name, owner, 0)
+	}
+	if t.ctx.Err() != nil {
+		return nil, t.ctx.Err()
+	}
+	t.pruneSnapshot(signals)
+	var out []mixer.Player
+	for _, name := range slices.Sorted(maps.Keys(t.players)) {
+		out = append(out, t.players[name])
 	}
 	return out, nil
+}
+
+// pruneSnapshot drops any scanned player whose name has already moved or been
+// released in a NameOwnerChanged queued while the scan read later players.
+//
+// Ordering argument (MEDIA-01, MEDIA-07, ADR 0018, #277, #278):
+// The session bus serializes requests and broadcasts in wire order, and
+// godbus's reader goroutine (inWorker) assigns Signal.Sequence and
+// Call.ResponseSequence from one monotonic per-connection counter. Because
+// signalQueue.DeliverSignal appends synchronously on inWorker before inWorker
+// reads the next message or delivers any later reply to Call.Done, every
+// NameOwnerChanged the bus sent before the scan's last reply (as well as any
+// signal that arrived while a slow final read timed out) is already visible in
+// signals.snapshot() by the time list finishes.
+//
+// For each queued bus-sent NameOwnerChanged that passes follows (seq >= the
+// name's fence and oldOwner == t.nameOwner[name]), the earlier-confirmed
+// player is no longer the owner: it is removed from t.players and t.owners so
+// PlayerSnapshot never publishes a former owner. t.nameOwner[name],
+// t.nameSeq[name], and the signal itself stay untouched in signals so follow
+// processes the handover or release in order right after the snapshot —
+// emitting no spurious PlayerRemoved (the player was never in the snapshot)
+// and reading the new owner without delaying startup or opening a new read
+// window during snapshot construction.
+func (t *tracker) pruneSnapshot(signals *signalQueue) {
+	if signals == nil || len(t.players) == 0 {
+		return
+	}
+	for _, sig := range signals.snapshot() {
+		if sig.Name != busName+".NameOwnerChanged" || sig.Sender != busName {
+			continue
+		}
+		var name, oldOwner, newOwner string
+		if dbus.Store(sig.Body, &name, &oldOwner, &newOwner) != nil || !strings.HasPrefix(name, mprisPrefix) {
+			continue
+		}
+		if _, listed := t.players[name]; !listed {
+			continue
+		}
+		if !t.follows(name, oldOwner, sig.Sequence) {
+			continue
+		}
+		delete(t.players, name)
+		t.untrack(name)
+		t.b.log.Debug("media player not published; its name has another owner now", logattr.KeyPlayerBusName, name,
+			logattr.KeyPlayerOwnerKnown, oldOwner, logattr.KeyPlayerOwnerNew, newOwner)
+	}
 }
 
 // owner asks the bus which connection owns name under ctx, and returns the
@@ -605,13 +732,13 @@ func (t *tracker) owner(ctx context.Context, name string) (string, dbus.Sequence
 // (2 s) on their own context, and confirm then sends GetNameOwner on its own
 // fresh confirmTimeout (250 ms) context created right before the call is sent,
 // so neither a slow player nor descheduling during the read can starve or skip
-// confirmation while the worst-case reply-wait budget of one publish stays at
+// confirmation while keeping the combined reply-wait budget of one publish at
 // callTimeout + confirmTimeout (2.25 s) instead of ~4 s. If Identity itself
-// times out, confirm is skipped and the call costs callTimeout (2 s). The
-// deadlines bound the wait for replies; a socket write blocked because the bus
-// daemon stops reading is not bounded by godbus's context (in that case the
-// whole session bus is stalled) (confirm; MEDIA-01, MEDIA-07, ADR 0018, #277,
-// #278).
+// times out, confirm is skipped and the read's reply-wait budget is
+// callTimeout (2 s). The deadlines bound the reply waits of one publish;
+// process descheduling, a blocked event send to the mixer, or a socket write
+// blocked because the bus daemon stops reading can extend how long a queued
+// signal waits (confirm; MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	delete(t.pending, name)
 	p := mixer.Player{BusName: name, Connection: owner, BusSession: t.session}
@@ -673,12 +800,13 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 // confirm asks the bus, after a player's read, whether owner still owns name,
 // on its own fresh confirmTimeout (250 ms) context created right before the
 // call is sent. Neither a slow player nor descheduling during the read can
-// starve or skip confirmation, and the worst-case reply-wait budget of one
+// starve or skip confirmation, and the combined reply-wait budget of one
 // publish (property reads plus confirm) is callTimeout + confirmTimeout
-// (2.25 s) instead of ~4 s. The deadlines bound the wait for replies; a socket
-// write blocked because the bus daemon stops reading is not bounded by
-// godbus's context. The bus handles one request at a time and sends its
-// messages in that order, so a change of name it handled before this answer
+// (2.25 s) instead of ~4 s. The deadlines bound the reply waits of one
+// publish; process descheduling, a blocked event send to the mixer, or a
+// socket write blocked because the bus daemon stops reading can extend how
+// long a queued signal waits. The bus handles one request at a time and sends
+// its messages in that order, so a change of name it handled before this answer
 // reached Apptrol first, with a lower arrival number, and waits in the signal
 // queue behind the turn that reads (MEDIA-01, MEDIA-07, ADR 0018, #277, #278):
 //
@@ -688,16 +816,19 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //   - Another owner, or NameHasNoOwner: name is not published. The known
 //     owner and the fence stay, so the queued change from that owner still
 //     applies next, and reads the new owner or ends the name.
-//   - No answer within confirmTimeout (250 ms), or any other error: name is
-//     published (fail-open), so player discovery does not die when the bus
-//     daemon itself fails or stalls. Because confirm creates its own fresh
-//     context right before sending GetNameOwner, neither a slow player nor
-//     descheduling during the read can trigger this path on a healthy bus;
-//     fail-open remains only when the bus daemon fails or does not answer
-//     within confirmTimeout. When that happens with a handover A → B already
-//     queued (e.g. a retry or earlier acquisition reading A first), A is
-//     published briefly and removed as soon as the queued handover is
-//     processed, and an R press in that window goes to A's connection.
+//   - Session shutting down (t.ctx canceled): name is not published, so an
+//     unconfirmed player is never emitted during shutdown.
+//   - No answer within confirmTimeout (250 ms), or any other error while the
+//     session is still alive: name is published (fail-open), so player
+//     discovery does not die when the bus daemon itself fails or stalls.
+//     Because confirm creates its own fresh context right before sending
+//     GetNameOwner, neither a slow player nor descheduling during the read can
+//     trigger this path on a healthy bus; fail-open remains only when the bus
+//     daemon fails or does not answer within confirmTimeout. When that happens
+//     with a handover A → B already queued (e.g. a retry or earlier
+//     acquisition reading A first), A is published briefly and removed as soon
+//     as the queued handover is processed, and an R press in that window goes
+//     to A's connection.
 //
 // A change the bus handles after its answer cannot be known yet; it applies
 // when its signal arrives, as any change on its way.
@@ -718,6 +849,10 @@ func (t *tracker) confirm(name, owner string) bool {
 	case err == nil, errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" && seq != dbus.NoSequence:
 		t.b.log.Debug("media player not published; its name has another owner now", logattr.KeyPlayerBusName, name,
 			logattr.KeyPlayerOwnerKnown, owner, logattr.KeyPlayerOwnerNew, current)
+		return false
+	case t.ctx.Err() != nil:
+		// Shutting down: do not fail-open and publish an unconfirmed player
+		// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 		return false
 	default:
 		t.b.log.Debug("media player owner check failed; publishing it", logattr.KeyPlayerBusName, name,
@@ -836,8 +971,8 @@ func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool 
 			// so long sessions with per-process names do not grow nameSeq
 			// without bound. No ordering the fence still needs is lost: godbus
 			// numbers every signal and reply from one monotonic per-connection
-			// counter and NewSequentialSignalHandler delivers signals in
-			// arrival order, and follows already proved sig.Sequence >= fence.
+			// counter and signalQueue delivers signals in arrival order, and
+			// follows already proved sig.Sequence >= fence.
 			// Every signal older than the scan or confirm reply that set
 			// nameSeq[name] therefore arrived and was skipped before this
 			// release, and every later signal has a sequence strictly above

@@ -672,7 +672,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   connection can own several player names on the same object: the adapter keeps every
   name per connection, so a change reaches all of them and one name going leaves the
   others followed. Signals reach the session in the order they arrive, also when it
-  falls behind (godbus's sequential signal handler) (MEDIA-01, ADR 0018, #254).
+  falls behind: the adapter uses its own ordered `dbus.SignalHandler` (`signalQueue`)
+  that appends directly on godbus's reader goroutine (`inWorker`) without blocking it
+  and without a second delivery goroutine, so every signal received before a scan reply
+  is immediately visible before the startup snapshot is built (MEDIA-01, MEDIA-07,
+  ADR 0018, #254, #277, #278).
 
   ```
   connection :1.7 owns  org.mpris.MediaPlayer2.a  and  org.mpris.MediaPlayer2.b
@@ -686,7 +690,7 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   2-second timeout (`callTimeout`), and once `Identity` answers, the post-read
   `GetNameOwner` confirmation runs on its own fresh 250 ms timeout (`confirmTimeout`),
   so a player whose `Identity` does not answer is left out (a warning) after 2 seconds
-  without using up the time of the players after it, and one publish's worst-case
+  without using up the time of the players after it, and one publish's combined
   reply-wait budget is 2.25 seconds (`callTimeout + confirmTimeout`) (MEDIA-01, #119).
   The read goes to the owner's unique name, not the player name, so a name that moved
   to another program before the read cannot bring that program's status (MEDIA-01,
@@ -724,14 +728,15 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   call is sent (the bus daemon itself answers `GetNameOwner` in well under a millisecond
   on a healthy bus). Because confirmation starts fresh right before sending, neither a
   slow player nor process descheduling during the property read can starve or skip
-  `GetNameOwner`, while the worst-case reply-wait budget of one publish — and thus the
-  worst case a queued signal waits behind one publish — stays at 2.25 seconds
-  (`callTimeout + confirmTimeout`) instead of ~4 seconds (two full 2-second timeouts).
-  These deadlines (2 seconds for reads, 250 ms for confirmation; 2.25 seconds combined)
-  bound the wait for replies; godbus sends messages synchronously under its output lock,
-  so a socket write blocked because the bus daemon stops reading the socket is not
-  bounded by the context — in that case the whole session bus is stalled and every D-Bus
-  client is affected. The bus handles one request at a time and sends its messages in
+  `GetNameOwner`, while keeping the combined reply-wait budget of one publish at 2.25
+  seconds (`callTimeout + confirmTimeout`) instead of ~4 seconds (two full 2-second
+  timeouts). These deadlines (2 seconds for reads, 250 ms for confirmation; 2.25
+  seconds combined) bound the reply waits of one publish — not the total time a queued
+  signal can wait, because process descheduling, a blocked send of an event to the
+  mixer, or a socket write blocked because the bus daemon stops reading the socket
+  (godbus sends messages synchronously under its output lock, so in that case the whole
+  session bus is stalled and every D-Bus client is affected) can extend how long a
+  queued signal waits. The bus handles one request at a time and sends its messages in
   that order, so a change it handled before this answer is already queued, with a lower
   number:
   - the same owner: the player is published, and the answer becomes the name's fence,
@@ -743,13 +748,28 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
     player not published; its name has another owner now`); the known owner and the
     fence stay, so the queued change from that owner still applies next and reads the
     new owner, or ends the name;
-  - no answer within `confirmTimeout` (250 ms) or any other error: the player is
-    published (fail-open; debug `media player owner check failed; publishing it`).
-    Because confirmation creates its own fresh 250 ms context right before sending
-    `GetNameOwner`, neither a slow player nor descheduling during the read can force
-    fail-open on a healthy bus; fail-open remains only when the bus daemon itself fails
-    or does not answer `GetNameOwner` within 250 ms, so player discovery does not die
-    when the bus answers badly.
+  - session shutting down (the tracker's lifetime context is cancelled): the player is
+    not published, so an unconfirmed player is never emitted during shutdown;
+  - no answer within `confirmTimeout` (250 ms) or any other error while the session is
+    still alive: the player is published (fail-open; debug `media player owner check
+    failed; publishing it`). Because confirmation creates its own fresh 250 ms context
+    right before sending `GetNameOwner`, neither a slow player nor descheduling during
+    the read can force fail-open on a healthy bus; fail-open remains only when the
+    session is alive and the bus daemon itself fails or does not answer `GetNameOwner`
+    within 250 ms, so player discovery does not die when the bus answers badly.
+
+  Before publishing the startup `PlayerSnapshot`, the scan also inspects the signals
+  already queued in `signalQueue` without blocking or removing them. Because
+  `signalQueue` appends synchronously on `inWorker` before later replies reach
+  `Call.Done`, every `NameOwnerChanged` the bus sent before the scan's last reply (as
+  well as any that arrived while a slow final read timed out) is already queued. Any
+  earlier-confirmed player whose queued bus-sent `NameOwnerChanged` passes `follows` is
+  dropped from the snapshot (debug `media player not published; its name has another
+  owner now`) while its known owner, fence, and queued signal remain untouched; the
+  session loop immediately processes the signal after the snapshot, emitting no
+  spurious `PlayerRemoved` and reading the new owner without delaying startup or
+  opening a new read window during snapshot construction (MEDIA-01, MEDIA-07, ADR 0018,
+  #277, #278).
 
   ```text
   bus:      "" → A,  A → B  (both queued)    scan: GetNameOwner(x) = B → x on B, fence after them
@@ -779,29 +799,32 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
     by that answer is published, and until the change's signal is handled R's command
     goes to that owner's connection; the change applies when its signal arrives. Nothing
     on the client side can know a change the bus has not made yet.
-  - **Confirmation failure (fail-open):** if the bus daemon itself fails `GetNameOwner`
-    (any error other than `NameHasNoOwner`) or does not answer within its 250 ms timeout
-    (`confirmTimeout`) — which the session bus daemon normally never does, and neither a
-    slow player read nor descheduling during the read can cause on a healthy bus — the
+  - **Confirmation failure (fail-open):** when the session is still alive and the bus
+    daemon itself fails `GetNameOwner` (any error other than `NameHasNoOwner`) or does
+    not answer within its 250 ms timeout (`confirmTimeout`) — which the session bus
+    daemon normally never does, and neither a slow player read nor descheduling during
+    the read can cause on a healthy bus (and shutdown skips publishing instead) — the
     adapter still publishes the player so discovery never breaks. With a handover
     `A → B` (or release) already queued (for example when a retry or earlier acquisition
     reads `A` first), `A` is published briefly and removed as soon as the queued handover
     is processed; an R press in that brief window goes to `A`'s connection.
-  - **Blocked socket write on a stalled bus daemon:** godbus sends D-Bus calls
-    synchronously under its output lock, so the context deadlines (2 seconds for reads,
-    250 ms for confirmation; 2.25 seconds combined) bound the wait for replies, not a
-    write blocked because the bus daemon stopped reading the socket; in that case the
-    whole session bus is stalled and every D-Bus client is affected.
+  - **Blocked socket write, mixer send, or descheduling:** the context deadlines (2
+    seconds for reads, 250 ms for confirmation; 2.25 seconds combined) bound only the
+    reply waits of one publish. Process descheduling, a blocked send of an event to the
+    mixer, or a socket write blocked because the bus daemon stopped reading the socket
+    (godbus sends D-Bus calls synchronously under its output lock; in that case the whole
+    session bus is stalled and every D-Bus client is affected) can extend how long a
+    queued signal waits.
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it
   is given up with the usual warning. The reads run on the session's own loop, between
   signals, driven by one timer, so a read and a signal never overlap; one waiting player
   per turn, so a ready player's event goes out before the next read starts. An
-  `Identity` read that times out still holds the loop for its full 2 seconds
-  (`callTimeout`, skipping confirmation), and a publish whose optional reads and owner
-  check both stall holds it for up to 2.25 seconds (`callTimeout + confirmTimeout`), as
-  a first read does.
+  `Identity` read that times out has a 2-second reply-wait budget (`callTimeout`,
+  skipping confirmation), and a publish whose optional reads and owner check both stall
+  has a combined 2.25-second reply-wait budget (`callTimeout + confirmTimeout`), as a
+  first read does.
   A name that goes or changes owner meanwhile ends its wait quietly (MEDIA-01,
   ADR 0018, #254).
 

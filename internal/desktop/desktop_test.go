@@ -496,8 +496,9 @@ type fake struct {
 	// before its answer, so a test that drains it after a tracker method has
 	// returned sees every call it made.
 	calls <-chan string
-	// signals has every signal conn received, with godbus's arrival number.
-	signals <-chan *dbus.Signal
+	// queue has every signal conn received, with godbus's arrival number, in
+	// exact arrival order via the same signalQueue used in production.
+	queue *signalQueue
 	// emit sends a signal as the bus would, with sig.Sender as its sender
 	// header; only while no call is being answered. A NameOwnerChanged sent
 	// as the bus changes the owner GetNameOwner answers.
@@ -601,13 +602,12 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	var wg sync.WaitGroup
 	var sendMu sync.Mutex
 	t.Cleanup(func() { _ = apptrol.Close(); _ = bus.Close() })
-	conn, err := dbus.NewConn(apptrol)
+	queue := newSignalQueue()
+	conn, err := dbus.NewConn(apptrol, dbus.WithSignalHandler(queue))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	signals := make(chan *dbus.Signal, 64)
-	conn.Signal(signals)
 	replies, err := dbus.NewConn(bus) // sends only; the reader below decodes the calls
 	if err != nil {
 		t.Fatal(err)
@@ -729,7 +729,7 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal("0")}); err != nil {
 		t.Fatal(err)
 	}
-	f.conn, f.calls, f.signals = conn, calls, signals
+	f.conn, f.calls, f.queue = conn, calls, queue
 	f.emit = func(sig *dbus.Signal) {
 		sendMu.Lock()
 		defer sendMu.Unlock()
@@ -750,12 +750,30 @@ func noTimeout(parent context.Context, _ time.Duration) (context.Context, contex
 // received returns the next signal conn received, with its arrival number.
 func received(t *testing.T, f *fake) *dbus.Signal {
 	t.Helper()
-	select {
-	case sig := <-f.signals:
-		return sig
-	case <-time.After(2 * time.Second):
-		t.Fatal("no signal received")
-		return nil
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for {
+		if sig, ok := f.queue.pop(); ok {
+			return sig
+		}
+		select {
+		case <-f.queue.ready:
+		case <-timer.C:
+			t.Fatal("no signal received")
+			return nil
+		}
+	}
+}
+
+// waitQueued waits until f.queue holds at least n signals without removing them.
+func waitQueued(t *testing.T, f *fake, n int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(f.queue.snapshot()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d signals queued, want at least %d", len(f.queue.snapshot()), n)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -800,12 +818,16 @@ func live(t *testing.T, tr *tracker, f *fake, sig *dbus.Signal) []mixer.Event {
 }
 
 // scannedWith returns a tracker on a fake bus as cfg says after its startup
-// scan, the bus, and the scan's snapshot (#277, #278).
+// scan, the bus, and the scan's snapshot. It installs noTimeout so ordering
+// tests never depend on wall-clock call or confirm deadlines; virtual-clock
+// tests override tr.withTimeout afterwards (MEDIA-01, MEDIA-07, ADR 0018,
+// #277, #278).
 func scannedWith(t *testing.T, log *syncBuffer, cfg fakeConfig) (*tracker, *fake, []mixer.Player) {
 	t.Helper()
 	f := fakeBus(t, cfg)
 	tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
-	snapshot, err := tr.list()
+	tr.withTimeout = noTimeout
+	snapshot, err := tr.list(f.queue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1111,9 +1133,6 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 				errs:   map[string]string{c: "org.freedesktop.DBus.Error.NoSuchObject"},
 				gate:   map[string]chan struct{}{"Get " + d: gate},
 			})
-			tr.withTimeout = noTimeout
-			f.setOwner(x, "")
-			f.setOwner(z, d)
 			w, waits := tr.pending[y]
 			if !waits {
 				t.Fatal("y does not wait after the scan")
@@ -1124,7 +1143,7 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 			}
 			tr.pending[y] = w
 
-			signals := make(chan *dbus.Signal, 2)
+			signals := newSignalQueue()
 			var retryGate chan struct{}
 			retryGateOpen := false
 			if retryFirst {
@@ -1132,10 +1151,13 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 				retryGateOpen = true
 				f.setGate("Get "+c, retryGate)
 			} else {
-				// Prefill both signals before the loop starts so a loop that
-				// drained queued signals before emitting would hang on z.
-				signals <- ownerSignal(x, a, "")
-				signals <- ownerSignal(z, "", d)
+				// Prefill both signals through the fake bus before the loop
+				// starts so a loop that drained queued signals before emitting
+				// would hang on z.
+				f.emit(ownerSignal(x, a, ""))
+				f.emit(ownerSignal(z, "", d))
+				signals.DeliverSignal("", "", received(t, f))
+				signals.DeliverSignal("", "", received(t, f))
 			}
 
 			out := make(chan mixer.Event, 8)
@@ -1168,8 +1190,10 @@ func TestMEDIA07_AReleaseIsNotHeldBehindASlowRead(t *testing.T) {
 				}
 				// Hold y's retry reply until both signals are queued so the
 				// next turn sees both signals already waiting.
-				signals <- ownerSignal(x, a, "")
-				signals <- ownerSignal(z, "", d)
+				f.emit(ownerSignal(x, a, ""))
+				f.emit(ownerSignal(z, "", d))
+				signals.DeliverSignal("", "", received(t, f))
+				signals.DeliverSignal("", "", received(t, f))
 				close(retryGate)
 				retryGateOpen = false
 			}
@@ -1373,10 +1397,48 @@ func TestMEDIA01_AFailedOwnerCheckStillPublishesThePlayer(t *testing.T) {
 	})
 
 	t.Run("no answer", func(t *testing.T) {
-		f := fakeBus(t, fakeConfig{gate: map[string]chan struct{}{"GetNameOwner " + x: make(chan struct{})}})
+		log := &syncBuffer{}
+		confirmGate := make(chan struct{})
+		defer close(confirmGate)
+		f := fakeBus(t, fakeConfig{gate: map[string]chan struct{}{"GetNameOwner " + x: confirmGate}})
+		tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+		clock := &fakeClock{}
+		tr.withTimeout = clock.withTimeout
+		f.emit(ownerSignal(x, "", a))
+		sig := received(t, f)
+		result := make(chan []mixer.Event, 1)
+		go func() { result <- events(tr, sig) }()
+		for call := ""; call != "GetNameOwner "+busName; {
+			select {
+			case call = <-f.calls:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the owner check never reached the bus")
+			}
+		}
+		if got := clock.advance(confirmTimeout); got != 1 {
+			t.Fatalf("timers expired at confirmTimeout = %d, want 1", got)
+		}
+		select {
+		case evs := <-result:
+			if !slices.Equal(evs, want) {
+				t.Errorf("acquisition = %v, want %v", evs, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the acquisition did not end after confirmTimeout expired")
+		}
+		if !strings.Contains(log.String(), "media player owner check failed; publishing it") {
+			t.Errorf("no debug log for the timed-out check:\n%s", log.String())
+		}
+	})
+
+	t.Run("shutdown", func(t *testing.T) {
+		log := &syncBuffer{}
+		confirmGate := make(chan struct{})
+		defer close(confirmGate)
+		f := fakeBus(t, fakeConfig{gate: map[string]chan struct{}{"GetNameOwner " + x: confirmGate}})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		tr := newTracker(ctx, New(slog.New(slog.DiscardHandler), ""), f.conn)
+		tr := newTracker(ctx, New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
 		tr.withTimeout = noTimeout
 		f.emit(ownerSignal(x, "", a))
 		sig := received(t, f)
@@ -1389,14 +1451,20 @@ func TestMEDIA01_AFailedOwnerCheckStillPublishesThePlayer(t *testing.T) {
 				t.Fatal("the owner check never reached the bus")
 			}
 		}
-		cancel() // the check's context ends without an answer
+		cancel() // lifetime context canceled (shutdown): must not fail-open
 		select {
 		case evs := <-result:
-			if !slices.Equal(evs, want) {
-				t.Errorf("acquisition = %v, want %v", evs, want)
+			if len(evs) != 0 {
+				t.Errorf("acquisition during shutdown = %v, want no event", evs)
 			}
 		case <-time.After(2 * time.Second):
-			t.Fatal("the acquisition did not end after the check's context ended")
+			t.Fatal("the acquisition did not end after shutdown")
+		}
+		if _, added := tr.players[x]; added {
+			t.Errorf("unconfirmed player tracked during shutdown: %+v", tr.players[x])
+		}
+		if strings.Contains(log.String(), "media player owner check failed; publishing it") {
+			t.Errorf("unexpected fail-open log during shutdown:\n%s", log.String())
 		}
 	})
 }
@@ -1413,10 +1481,9 @@ func TestMEDIA07_AHandoverRemovesTheFormerOwnerBeforeTheNewOwnerIsRead(t *testin
 		owners: map[string]string{x: a},
 		gate:   map[string]chan struct{}{"Get " + b: gate},
 	})
-	tr.withTimeout = noTimeout
-	f.setOwner(x, b)
-	signals := make(chan *dbus.Signal, 1)
-	signals <- ownerSignal(x, a, b)
+	f.emit(ownerSignal(x, a, b))
+	signals := newSignalQueue()
+	signals.DeliverSignal("", "", received(t, f))
 	out := make(chan mixer.Event, 4)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -1642,14 +1709,17 @@ func TestMEDIA07_ReadAndConfirmUseSeparateBoundedTimeouts(t *testing.T) {
 				owners: map[string]string{x: a},
 				gate:   gates,
 			})
-			f.setOwner(z, d)
 
 			clock := &fakeClock{}
 			tr.withTimeout = clock.withTimeout
 
-			signals := make(chan *dbus.Signal, 2)
-			signals <- ownerSignal(z, "", d)
-			signals <- ownerSignal(x, a, "")
+			// Send both signals through the fake bus so they share its
+			// monotonic sequence counter and keep its owner table consistent.
+			f.emit(ownerSignal(z, "", d))
+			f.emit(ownerSignal(x, a, ""))
+			signals := newSignalQueue()
+			signals.DeliverSignal("", "", received(t, f))
+			signals.DeliverSignal("", "", received(t, f))
 			out := make(chan mixer.Event, 4)
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
@@ -1946,9 +2016,10 @@ func TestMEDIA01_ProductionTimeoutsGiveFullReadAndShortConfirmBudgets(t *testing
 	var records []callRecord
 	tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 		before := time.Now()
-		ctx, cancel := context.WithTimeout(parent, limit)
+		realCtx, realCancel := context.WithTimeout(parent, limit)
 		after := time.Now()
-		d, ok := ctx.Deadline()
+		d, ok := realCtx.Deadline()
+		realCancel()
 		records = append(records, callRecord{
 			parent:      parent,
 			limit:       limit,
@@ -1957,7 +2028,7 @@ func TestMEDIA01_ProductionTimeoutsGiveFullReadAndShortConfirmBudgets(t *testing
 			deadline:    d,
 			hasDeadline: ok,
 		})
-		return ctx, cancel
+		return noTimeout(parent, limit)
 	}
 
 	want := []mixer.Event{mixer.PlayerAdded{Player: found(x, a)}}
@@ -1985,4 +2056,275 @@ func TestMEDIA01_ProductionTimeoutsGiveFullReadAndShortConfirmBudgets(t *testing
 				i, rec.deadline, rec.before.Add(wantLimit), rec.after.Add(wantLimit))
 		}
 	}
+}
+
+// During the startup scan, x can be confirmed on A and then move to B (or be
+// released) while the scan is still reading a later player y. That handover
+// signal is already queued before the snapshot is published: pruneSnapshot
+// must drop x on A from the snapshot so R can never pause A in the window
+// before follow processes the queue, and follow then publishes B (or finishes
+// the release) without a spurious PlayerRemoved. Pre-fence replays and forged
+// signals keep A in the snapshot, and a handover queued while a later player's
+// read times out (no reply sequence) is caught too (MEDIA-01, MEDIA-07,
+// ADR 0018, #277, #278).
+func TestMEDIA07_StartupSnapshotNeverPublishesAFormerOwnerMovedDuringTheScan(t *testing.T) {
+	const a, b, c, forger = ":1.7", ":1.8", ":1.9", ":1.66"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+
+	waitCall := func(t *testing.T, calls <-chan string, want string) {
+		t.Helper()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case got := <-calls:
+				if got == want {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("timed out waiting for bus call %q", want)
+			}
+		}
+	}
+
+	t.Run("handover during later player's read", func(t *testing.T) {
+		log := &syncBuffer{}
+		yGate := make(chan struct{})
+		yGateOpen := true
+		defer func() {
+			if yGateOpen {
+				close(yGate)
+			}
+		}()
+		f := fakeBus(t, fakeConfig{
+			owners: map[string]string{x: a, y: c},
+			gate:   map[string]chan struct{}{"Get " + c: yGate},
+		})
+		tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+		tr.withTimeout = noTimeout
+
+		type scanResult struct {
+			players []mixer.Player
+			err     error
+		}
+		doneScan := make(chan scanResult, 1)
+		go func() {
+			players, err := tr.list(f.queue)
+			doneScan <- scanResult{players: players, err: err}
+		}()
+
+		// Wait until x is already confirmed on A and the scan is reading y.
+		waitCall(t, f.calls, "Get "+c)
+		// Hand x from A to B through the fake bus (real monotonic sequence)
+		// before releasing y's read gate.
+		f.emit(ownerSignal(x, a, b))
+		close(yGate)
+		yGateOpen = false
+
+		var res scanResult
+		select {
+		case res = <-doneScan:
+		case <-time.After(2 * time.Second):
+			t.Fatal("startup scan did not finish")
+		}
+		if res.err != nil {
+			t.Fatalf("startup scan failed: %v", res.err)
+		}
+		if want := []mixer.Player{found(y, c)}; !slices.Equal(res.players, want) {
+			t.Fatalf("snapshot = %v, want %v (must never contain x on former owner %s)", res.players, want, a)
+		}
+		if _, listed := tr.players[x]; listed {
+			t.Errorf("x is still tracked in players: %+v", tr.players[x])
+		}
+		if len(tr.owners[a]) != 0 {
+			t.Errorf("former owner %s still tracks names: %v", a, tr.owners[a])
+		}
+		if tr.nameOwner[x] != a {
+			t.Errorf("nameOwner[x] = %q, want %s so the queued handover applies", tr.nameOwner[x], a)
+		}
+		if !strings.Contains(log.String(), "media player not published; its name has another owner now") {
+			t.Errorf("no debug log for dropping former owner from snapshot:\n%s", log.String())
+		}
+
+		// follow processes the queued handover and publishes B with no spurious
+		// PlayerRemoved (x was never in the snapshot).
+		out := make(chan mixer.Event, 4)
+		ctx, cancel := context.WithCancel(t.Context())
+		doneFollow := make(chan struct{})
+		go func() { _ = tr.follow(ctx, nil, f.queue, out); close(doneFollow) }()
+		defer func() { cancel(); <-doneFollow }()
+
+		select {
+		case ev := <-out:
+			if want := (mixer.PlayerAdded{Player: found(x, b)}); ev != mixer.Event(want) {
+				t.Fatalf("first event after snapshot = %v, want %v", ev, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("follow did not publish x's new owner B")
+		}
+	})
+
+	t.Run("release during later player's read", func(t *testing.T) {
+		yGate := make(chan struct{})
+		yGateOpen := true
+		defer func() {
+			if yGateOpen {
+				close(yGate)
+			}
+		}()
+		f := fakeBus(t, fakeConfig{
+			owners: map[string]string{x: a, y: c},
+			gate:   map[string]chan struct{}{"Get " + c: yGate},
+		})
+		tr := newTracker(t.Context(), New(slog.New(slog.DiscardHandler), ""), f.conn)
+		tr.withTimeout = noTimeout
+
+		type scanResult struct {
+			players []mixer.Player
+			err     error
+		}
+		doneScan := make(chan scanResult, 1)
+		go func() {
+			players, err := tr.list(f.queue)
+			doneScan <- scanResult{players: players, err: err}
+		}()
+
+		waitCall(t, f.calls, "Get "+c)
+		f.emit(ownerSignal(x, a, ""))
+		close(yGate)
+		yGateOpen = false
+
+		var res scanResult
+		select {
+		case res = <-doneScan:
+		case <-time.After(2 * time.Second):
+			t.Fatal("startup scan did not finish")
+		}
+		if res.err != nil {
+			t.Fatalf("startup scan failed: %v", res.err)
+		}
+		if want := []mixer.Player{found(y, c)}; !slices.Equal(res.players, want) {
+			t.Fatalf("snapshot = %v, want %v (must never contain released x)", res.players, want)
+		}
+		// Processing the queued release emits no spurious PlayerRemoved and
+		// clears x's owner and fence.
+		if evs := events(tr, received(t, f)); len(evs) != 0 {
+			t.Errorf("queued release after pruned snapshot = %v, want no event", evs)
+		}
+		if _, known := tr.nameOwner[x]; known {
+			t.Errorf("nameOwner still holds %s after release", x)
+		}
+		if _, fenced := tr.nameSeq[x]; fenced {
+			t.Errorf("nameSeq still holds %s after release", x)
+		}
+	})
+
+	t.Run("pre-fence replay and forged signal keep owner in snapshot", func(t *testing.T) {
+		yGate := make(chan struct{})
+		yGateOpen := true
+		defer func() {
+			if yGateOpen {
+				close(yGate)
+			}
+		}()
+		f := fakeBus(t, fakeConfig{
+			owners: map[string]string{x: a, y: c},
+			before: map[string][]*dbus.Signal{
+				"GetNameOwner " + x: {ownerSignal(x, a, b), ownerSignal(x, b, a)},
+			},
+			gate: map[string]chan struct{}{"Get " + c: yGate},
+		})
+		tr := newTracker(t.Context(), New(slog.New(slog.DiscardHandler), ""), f.conn)
+		tr.withTimeout = noTimeout
+
+		type scanResult struct {
+			players []mixer.Player
+			err     error
+		}
+		doneScan := make(chan scanResult, 1)
+		go func() {
+			players, err := tr.list(f.queue)
+			doneScan <- scanResult{players: players, err: err}
+		}()
+
+		waitCall(t, f.calls, "Get "+c)
+		forged := ownerSignal(x, a, forger)
+		forged.Sender = forger
+		f.emit(forged)
+		close(yGate)
+		yGateOpen = false
+
+		var res scanResult
+		select {
+		case res = <-doneScan:
+		case <-time.After(2 * time.Second):
+			t.Fatal("startup scan did not finish")
+		}
+		if res.err != nil {
+			t.Fatalf("startup scan failed: %v", res.err)
+		}
+		want := []mixer.Player{found(x, a), found(y, c)}
+		if !slices.Equal(res.players, want) {
+			t.Errorf("snapshot = %v, want %v (pre-fence replay and forged signal must not drop x)", res.players, want)
+		}
+	})
+
+	t.Run("handover during timed-out later player read", func(t *testing.T) {
+		yGate := make(chan struct{})
+		defer close(yGate)
+		f := fakeBus(t, fakeConfig{
+			owners: map[string]string{x: a, y: c},
+			gate:   map[string]chan struct{}{"Get " + c: yGate},
+		})
+		tr := newTracker(t.Context(), New(slog.New(slog.DiscardHandler), ""), f.conn)
+		clock := &fakeClock{}
+		tr.withTimeout = clock.withTimeout
+
+		type scanResult struct {
+			players []mixer.Player
+			err     error
+		}
+		doneScan := make(chan scanResult, 1)
+		go func() {
+			players, err := tr.list(f.queue)
+			doneScan <- scanResult{players: players, err: err}
+		}()
+
+		waitCall(t, f.calls, "Get "+c)
+		f.emit(ownerSignal(x, a, b))
+		waitQueued(t, f, 1)
+		// Expire y's read without any reply sequence from y; x's queued
+		// handover must still prune x on A from the snapshot.
+		if got := clock.advance(callTimeout); got != 1 {
+			t.Fatalf("timers expired at callTimeout = %d, want 1", got)
+		}
+
+		var res scanResult
+		select {
+		case res = <-doneScan:
+		case <-time.After(2 * time.Second):
+			t.Fatal("startup scan did not finish after y timed out")
+		}
+		if res.err != nil {
+			t.Fatalf("startup scan failed: %v", res.err)
+		}
+		if len(res.players) != 0 {
+			t.Fatalf("snapshot = %v, want empty (must never contain x on former owner %s)", res.players, a)
+		}
+
+		out := make(chan mixer.Event, 4)
+		ctx, cancel := context.WithCancel(t.Context())
+		doneFollow := make(chan struct{})
+		go func() { _ = tr.follow(ctx, nil, f.queue, out); close(doneFollow) }()
+		defer func() { cancel(); <-doneFollow }()
+
+		select {
+		case ev := <-out:
+			if want := (mixer.PlayerAdded{Player: found(x, b)}); ev != mixer.Event(want) {
+				t.Fatalf("first event after snapshot = %v, want %v", ev, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("follow did not publish x's new owner B")
+		}
+	})
 }
