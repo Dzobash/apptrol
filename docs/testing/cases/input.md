@@ -135,9 +135,10 @@ Was: H-13, H-36, H-37, H-38, H-39, H-40
 - [ ] Look at column 8, press M8, and check the desktop's microphone mute state; press M8
   again to unmute
 - [ ] Hold S8 while watching the desktop's microphone mute state (cough), then release
-- [ ] Set `m8 = { mode = "hold_to_talk" }`, save; check muted state, hold M8 to open the
-  mic, then try unmuting the mic in the desktop's volume applet while M8 is released
-- [ ] Set `m8 = { mode = "mute" }` and keep `s8 = { mode = "cough" }`, save; press M8 (mic
+- [ ] Set `m8 = { mode = "hold_to_talk" }` and `s8 = { mode = "off" }` (`cough` is rejected
+  with `hold_to_talk`), save; check muted state, hold M8 to open the mic, then try unmuting
+  the mic in the desktop's volume applet while M8 is released
+- [ ] Set `m8 = { mode = "mute" }` and `s8 = { mode = "cough" }`, save; press M8 (mic
   muted), then hold and release S8 (cough)
 - [ ] Set `s8 = { mode = "talk_over" }`, save. Move slider 1 (tone A) to about 80 %, leaving
   knob 2 (tone B) unmoved: hold S8; while holding, move slider 1 to the middle; release

@@ -211,8 +211,9 @@ reason outside Apptrol.
   music app on slider 2 (e.g. `[apps.music]` with `match = ["vlc", "elisa", "spotify"]`
   and `slider2 = "music"`) and set `[log] level = "debug"`, then save
 - [ ] Play music in the music app, then a video in the browser. Press ▶, ▶ again, then ▶▶
-- [ ] Set `[media] player = "<music app's player name>"` in the fixture's configuration,
-  save; with the browser video playing last, press ▶; then close the music app and press ▶
+- [ ] Set `[media] player = "music"` (the `[apps.music]` id added above) in the fixture's
+  configuration, save; with the browser video playing last, press ▶; then close the music
+  app and press ▶
 - [ ] Press ■ while VLC plays, then ▶
 - [ ] With the music app playing on slider 2, press R2, then R2 again, then pause the music
   app in its own window

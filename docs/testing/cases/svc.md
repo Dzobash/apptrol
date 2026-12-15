@@ -30,7 +30,7 @@ systemctl --user status apptrol
 - [ ] Remove the line again, save, wait two seconds and run `systemctl --user status apptrol` → `Status:` is `"<version> · controller connected · 2 controls assigned"`
 - [ ] Run `systemctl --user stop apptrol`, then `apptrol --log-level debug` in a terminal → the log has `status line not sent; Apptrol was not started by systemd` once and no ERROR; Ctrl+C stops it
 - [ ] Run `systemctl --user start apptrol`, note the time, then *Switch user* and log in as the second user, then *Switch user* and log in as yourself again *(when following [journeys.md](../journeys.md) Pass 4, skip this separate switch and verify the `status line sent` lines during the combined Switch-User pass in `TC-SVC-004`)*
-- [ ] Run `journalctl --user -u apptrol --since <noted time> | grep "status line sent"` → in this order, `apptrol.status` ends with `controller released (another user in front)`, `controller not found`, `controller connected · 2 controls assigned`
+- [ ] Run `journalctl --user -u apptrol --since <noted time> | grep "status line sent"` → in this order, `apptrol.status` ends with `controller released (another user in front)`, `controller not found`, `controller connected · 2 controls assigned` *(or `1 controls assigned` when run with `minimal` inside `TC-SVC-004` in Pass 4)*
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -119,13 +119,15 @@ in a single second-user round-trip (plus one quick cancel-back check for
 - [ ] Apply `docs/testing/apply-fixture.sh minimal --tone a` in your own session (keeps
   default `at_login_screen = "keep"` and default `r1 = play_pause`), add
   `record = { app = "<desktop ID>" }` under `[layouts.default.buttons]` and save
-- [ ] Play music in a media player (e.g. a browser tab) so ▶ is lit
+- [ ] Play music in a media player (e.g. a browser tab) so ▶ is lit, and press M1 once so
+  M1 stays lit as a visible LED across the session switches
 
 **Do**
 - [ ] Run `docs/testing/release-helper.sh mark` and note the time
 - [ ] Choose *Switch user* to reach the login screen. **Before logging in as the second
-  user**, do the `keep` / `TC-MEDIA-001` checks at the login screen: move slider 1, press
-  M1 twice, press ● a few times, press ▶, press ■ and press R1
+  user**, do the `keep` / `TC-MEDIA-001` checks at the login screen: verify M1 stays lit,
+  move slider 1, press M1 twice (toggling it off and back on so M1 stays lit), press ● a
+  few times, press ▶, press ■ and press R1
 - [ ] From that same login screen, log in as the second user; press M1 and move slider 1;
   then *Switch user* back to the login screen and log in as yourself again; press ▶
 - [ ] Set `[controller] at_login_screen = "release"`, save; *Switch user* to the login
