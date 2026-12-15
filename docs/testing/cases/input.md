@@ -1,9 +1,10 @@
 # Input test cases
 
-Following the server's default microphone (INPUT-09,
+The microphone column: its LEDs, M, cough (held S), hold-to-talk (held M), talk-over
+(held S with `talk_over`) and unplug safety ([INPUT-02 to INPUT-07](../../requirements.md#414-input-column-buttons-phase-15),
+LED-04, CTRL-05, CFG-16), and following the server's default microphone (INPUT-09,
 [ADR 0038](../../adr/0038-default-output-follows-the-server.md)). Use silent virtual
 microphones so changing a default never makes a real microphone live unexpectedly.
-Microphone buttons are also covered by the [hardware checklist](../../testing.md#manual-hardware-checklist).
 
 ### TC-INPUT-001 — Default microphone, saved mute, cough and ownership
 
@@ -86,8 +87,10 @@ M release + fresh press ─────────────────► A
 ```
 
 **Setup**
-- [ ] Repeat TC-INPUT-001's setup with `input-default-hold` instead → B default,
-  A available, both silent; M8 dark
+- [ ] Repeat TC-INPUT-001's setup with `input-default-hold` instead, but apply the fixture
+  with a tone: `docs/testing/apply-fixture.sh input-default-hold --tone a` → B default,
+  A available, both silent; M8 dark; tone A (slider 1) plays — the fixture is silent by
+  default, so the tone must be requested explicitly
 - [ ] Move slider1 to the middle → tone A plays at that position
 
 **Steps**
@@ -110,6 +113,54 @@ Automated: `TestINPUT09_SwitchEndsHeldStatesAndAllowsFreshPress` and
 `TestIntegration_INPUT09_DefaultInputFollowsASwitch`. Real late restores are covered
 by the deterministic adapter tests listed in TC-INPUT-001; a reported restore is
 imitated by `TestIntegration_INPUT09_NewDefaultDefendsReportedRestores`.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-INPUT-003 — Microphone column LEDs, mute, cough, hold-to-talk, talk-over and unplug safety
+
+Covers: CTRL-05, LED-04, INPUT-02, INPUT-03, INPUT-04, INPUT-05, INPUT-06, INPUT-07, CFG-16 · Phase 1.5
+Config: full-layout
+Type: Manual
+Scope: release
+Was: H-13, H-36, H-37, H-38, H-39, H-40
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone a` (tone A on slider 1; the
+  virtual microphone `apptrol-test-mic` is on slider 8)
+- [ ] Look at column 8, press M8, and speak into the microphone (watch the desktop's
+  microphone level or a recording)
+- [ ] Hold S8 while speaking, then release
+- [ ] In the fixture's configuration set `m8 = { mode = "hold_to_talk" }`, save; speak, then
+  hold M8 and speak; then unmute the mic in the desktop's volume applet
+- [ ] Set `m8 = { mode = "mute" }` (the default), save; press M8, then hold and release S8
+  (cough)
+- [ ] Set `s8 = { mode = "talk_over" }`, save. With tone A at about 80 %: hold S8; while
+  holding, move slider 1 to the middle; release. Repeat with an app whose slider has not
+  been moved since it was assigned
+- [ ] Set `m8 = { mode = "hold_to_talk", talk_over = true }`, save; hold M8, unplug the
+  controller, plug it back in, then stop Apptrol
+
+**See & Hear**
+- [ ] Column 8 shows S8, M8 and R8 lit (the input column is recognisable); M8 turns off and
+  the mic is muted when M8 is pressed
+- [ ] Held S8: the mic is muted only while S8 is held; M8 is off while held and lit after;
+  S8 and R8 stay lit
+- [ ] `hold_to_talk`: muted (M8 off) until M8 is held; live (M8 lit) while held; the
+  applet's unmute is undone
+- [ ] Cough in mode `mute`: the mic stays muted throughout and after
+- [ ] `talk_over` while held: the apps drop to 25 % in the desktop's volume settings;
+  slider 1's move has no effect until release, then tone A is at its new position; an app
+  whose slider was never moved is muted while held, and the log says why
+- [ ] Hold M8, unplug: the mic is muted and the music back, and the log says the held state
+  ended (`controller_disconnected`); after plugging in and stopping Apptrol, the mic is
+  still muted
+
+**Auto-check**
+- [ ] `release-helper.sh mark`, do one held step, then
+  `release-helper.sh check --expect-log 'held state ended|talk-over on|talk-over off' --source apptrol-test-mic --stream apptrol-test-a` →
+  the held-state records name their reason, and the source and stream report their mute
+  and volume
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

@@ -27,11 +27,12 @@ in `packaging/packaging_test.go` verify that the source file `packaging/debian/c
 matches `LICENSE` and parses as DEP-5. CI's Packaging job runs
 `lintian --info --display-info --fail-on error --suppress-tags no-changelog,statically-linked-binary`
 on the built `.deb` (failing on `E:` tags and printing `I:`/`W:` tags), and CI's Build
-job runs `make third-party-licenses`. Follow-up PR 2 (`release-helper.sh preflight --deb`)
-will automate the installed-package checks of `lintian` (zero `I:` and copyright tags),
-`/usr/share/doc/apptrol/copyright` and `THIRD_PARTY_LICENSES`. Only the two KDE Discover
-GUI steps require a human's eyes (the first is informational per #97; the second checks
-the displayed summary and description).
+job runs `make third-party-licenses`. `release-helper.sh preflight --deb <path>` automates
+the installed-package checks at release time: `lintian` (zero `E:`/`I:` and copyright
+tags), `/usr/share/doc/apptrol/copyright` and `THIRD_PARTY_LICENSES` (see
+[journeys.md](../journeys.md) Pass 0). Only the two KDE Discover GUI steps require a
+human's eyes (the first is informational per #97; the second checks the displayed summary
+and description).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

@@ -71,20 +71,27 @@ the smoke set and the cases that check what changed
      | grep -oE '\b[A-Z]+-[0-9]+\b' | sort -u
    ```
 
-2. **Find their cases:** every case whose `Covers:` (in the hardware checklist, the
-   *Req.* column) names one of those IDs.
-3. **Add the smoke set:** H-00, H-01, H-03 and H-08 (every control and LED, starting and
-   connecting, a slider's volume, M's mute).
+2. **Find their cases:** every case whose `Covers:` (the old checklist's *Req.* column)
+   names one of those IDs.
+3. **Add the smoke set:** [TC-HW-001](cases/hw.md), [TC-HW-002](cases/hw.md),
+   [TC-CTRL-001](cases/ctrl.md) and [TC-MUTE-001](cases/mute.md) — every control and LED,
+   starting and connecting, a slider's volume, M's mute (the cases that replaced H-00,
+   H-01, H-03 and H-08; see the [runbook](journeys.md#the-patch-smoke-set)).
 4. **Write the scope** in the run record: the IDs and the cases they gave. You may add
    cases (a change without an ID, a failure that worries you), with the reason; never
-   leave one of the selected cases out.
+   leave one of the selected cases out. `Scope: dev-tooling` cases (in
+   [qa.md](cases/qa.md)) run only when their listed trigger files changed since the last
+   release.
 
 ```text
 v0.2.2:  CFG-06 HW-08 INPUT-03 MEDIA-01 MUTE-07 SVC-11
-           → H-01 H-15 H-20 H-22 H-29 H-37 H-40 H-47  + smoke H-00 H-03 H-08  = 11
+           → their cases (Was: H-01 H-15 H-20 H-22 H-29 H-37 H-40 H-47)  + smoke  = 11 cases
 ```
 
 ## Running a case
+
+Run the cases in the passes of the [release runbook](journeys.md), which batches them so
+you switch fixtures and users as few times as possible.
 
 1. **Apply the fixture** named on its `Config:` line, unless it is `none` or already in place:
 
@@ -97,19 +104,20 @@ v0.2.2:  CFG-06 HW-08 INPUT-03 MEDIA-01 MUTE-07 SVC-11
 
    The first time, it moves your `config.toml` and `state.json` aside; every fixture then
    starts with an empty saved state, a virtual microphone (`apptrol-test-mic`), and no
-   sound unless `--tone` asks for one. You can also run
-   `docs/testing/release-helper.sh preflight [--deb <path>]` before touching the
-   controller, and `mark` / `check` around individual steps.
-2. **Do the setup**, then **each step**: one action, then check what follows the `→`.
+   sound unless `--tone` asks for one. Pass 0 of the runbook runs
+   `docs/testing/release-helper.sh preflight [--deb <path>]` before you touch the
+   controller; around individual steps use `release-helper.sh mark` and
+   `release-helper.sh check …` (the case's `**Auto-check**` block names the exact flags).
+2. **Do the case's `**Do**` steps**, then read its `**See & Hear**` expectations and its
+   `**Auto-check**` output: one action per step, then what follows.
 3. **Write the result** in the run record: `Pass`, `Fail` or `Blocked`
    ([what each means](#what-passed-means)), with a note for anything but a plain pass.
 4. **A failure** gets an issue: what you did, what you expected, what happened, and the
    log lines (`journalctl --user -u apptrol --since "10 min ago"`), with placeholders
    for anything from your system.
 
-Run the cases in the order of the area files: within each file, the cases that could
-leave audio muted or too loud come first. Short on time, run the first case of every
-area before the rest.
+Within an area file, the cases that could leave audio muted or too loud come first. Short
+on time, run the first case of every area before the rest.
 
 ## The exploratory charter
 

@@ -72,3 +72,94 @@ and `TestLAUNCH09_ListAppsWarnsAboutSkippedFilesOnStderr` and
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-LAUNCH-005 — App and command launchers start, survive a service restart, and `if_running = "skip"` skips a running app
+
+Covers: LAUNCH-01, LAUNCH-04, LAUNCH-05, LAUNCH-06, LAUNCH-07, LAUNCH-08, LAUNCH-09 · Phase 1.5
+Config: full-layout
+Type: Manual
+Scope: release
+Was: H-31, H-32, H-33, H-34, H-43
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh full-layout` (its `record` button runs
+  `notify-send`)
+- [ ] Find an installed app's desktop ID with `apptrol list apps <name>`; set
+  `record = { app = "<desktop ID>" }` in the fixture's configuration, save, press ●
+- [ ] With that app open: `systemctl --user restart apptrol`
+- [ ] Set `if_running = "skip"` on the launcher; with the app open from the menu, press ●;
+  then close it, start it from a terminal, press ● again; press ● a few more times in a
+  row with the app closed
+- [ ] Put a Steam game's desktop ID on a launcher, as `apptrol list apps` shows it (Steam
+  games are listed under their own name, not as `steam_app_<number>`), with
+  `if_running = "skip"`; press it twice while the game runs; quit the game, leave Steam
+  open, press it again
+- [ ] Set `marker_prev = { command = ["konsole", "-e", "htop"] }` (or another terminal) and
+  press Marker ◀
+
+**See & Hear**
+- [ ] ● starts the app; the Record LED flashes briefly
+- [ ] After the service restart the app keeps running
+- [ ] With `if_running = "skip"`: the app is not started a second time, whether it was found
+  as a `unit` or as a `process`; presses in a row all work
+- [ ] Steam does not start the game twice; after quitting the game (Steam still running),
+  pressing the launcher starts it again
+- [ ] Marker ◀ runs the command in a new window
+
+**Auto-check**
+- [ ] `release-helper.sh mark`, press the launchers, then
+  `release-helper.sh check --expect-log 'starting app' --forbid-log 'ERROR'` → each press
+  logs the unit or process it found (or that it was skipped)
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-LAUNCH-006 — The lock screen blocks normal launchers and allows `when_locked = true`
+
+Covers: LAUNCH-13, LAUNCH-14, LAUNCH-15 · Phase 1.5
+Config: full-layout
+Type: Manual
+Scope: release
+Was: H-45, H-46
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh full-layout`; set
+  `record = { app = "<desktop ID>" }` (find it with `apptrol list apps <name>`)
+- [ ] Lock the screen (Meta+L), press ●, M1 and S1, move slider 1; unlock and read the log
+- [ ] Set `record = { command = ["notify-send", "Apptrol", "started while locked"], when_locked = true }`,
+  save; lock the screen, press ●, unlock
+
+**See & Hear**
+- [ ] While locked: nothing starts, the Record LED does not flash; M1 and S1 still work
+  (M1 lights)
+- [ ] After unlocking: ● starts the app
+- [ ] With `when_locked = true`: the configuration load warns about `when_locked`; after
+  unlocking, the notification is there
+
+**Auto-check**
+- [ ] `release-helper.sh mark`, lock and press, unlock, then
+  `release-helper.sh check --expect-log 'launchers blocked: the screen is not known to be unlocked|launcher pressed while the screen is locked; nothing started|launcher pressed while the screen is locked; started \(when_locked\)|button pressed while the screen is locked|launchers allowed: the screen is unlocked'` →
+  one `nothing started` warning for ●, one `button pressed while the screen is locked`
+  each for M1 and S1, none for the slider, and the `when_locked` start line
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-LAUNCH-007 — A launcher for a missing desktop ID warns in `apptrol check` and at startup
+
+Covers: LAUNCH-10 · Phase 1.5
+Config: none (Go test)
+Type: Automated
+Scope: release
+Was: H-35
+
+Test: `TestLAUNCH10_LaunchersOfMissingAppsAreWarnedAbout` in
+`internal/service/service_test.go` (the startup warning, with the rest of the
+configuration still valid); `TestLAUNCH10_MissingLaunchers` in
+`internal/launcher/launcher_test.go`; `TestLAUNCH10_CheckWarnsAboutSkippedFilesOnStderr`
+and `TestCFG11_Check` in `cmd/apptrol/main_test.go` (the `apptrol check` warning:
+`warning: layouts.default.buttons.record: desktop ID "<id>" is not installed`, exit
+status 0 while the rest is valid).
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
