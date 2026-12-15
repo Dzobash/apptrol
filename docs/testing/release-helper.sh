@@ -199,10 +199,10 @@ preflight() {
 				fail lintian "lintian failed (exit $lintian_rc): ${err_line:-no output}"
 			elif [[ -n $hits ]]; then
 				fail lintian "$hits"
-			elif ((lintian_rc != 0)) && ! grep -Eq '^[EWIPOX]: ' <<<"$lintian_out"; then
+			elif ((lintian_rc != 0)); then
 				local err_line
 				err_line=$(awk 'NR>1{printf "; "} {printf "%s", $0}' <<<"$lintian_out")
-				fail lintian "lintian exited $lintian_rc without tags: ${err_line:-no output}"
+				fail lintian "lintian exited $lintian_rc: ${err_line:-no output}"
 			elif [[ -z $lintian_out ]]; then
 				pass lintian "no tags for $deb"
 			elif grep -Eq '^[EWIPOX]: ' <<<"$lintian_out"; then
@@ -210,7 +210,7 @@ preflight() {
 			else
 				local err_line
 				err_line=$(awk 'NR>1{printf "; "} {printf "%s", $0}' <<<"$lintian_out")
-				fail lintian "unexpected lintian output without tags: $err_line"
+				fail lintian "unexpected lintian output without tags: ${err_line:-no output}"
 			fi
 		else
 			skip lintian "lintian is not installed"

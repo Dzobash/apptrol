@@ -1024,6 +1024,10 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 				!strings.Contains(out, "FAIL lintian: E: apptrol: no-copyright-file; W: apptrol: copyright-without-copyright-notice\n") {
 				t.Errorf("multiline lintian hits were not collapsed cleanly with '; ':\n%s", out)
 			}
+			if tc.name == "lintian fatal error exit 2 fails instead of false-passing" &&
+				!strings.Contains(out, "FAIL lintian: lintian failed (exit 2): Can't open corrupt.deb") {
+				t.Errorf("lintian exit-2 failure did not report the expected message:\n%s", out)
+			}
 			if !strings.Contains(out, "SUMMARY: ") {
 				t.Errorf("no summary line:\n%s", out)
 			}
@@ -1114,8 +1118,8 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 			code:    1,
 		},
 		{
-			name:    "an INFO line quoting ': ERROR ' or 'level=error' is not counted as an Apptrol error",
-			journal: "2026-12-15T10:00:02Z host apptrol[4242]: INFO command output detail=\"tool: ERROR ignored\" note=\"level=error\"\n",
+			name:    "an INFO line containing ': ERROR ' or unquoted 'level=error' is not counted as an Apptrol error",
+			journal: "2026-12-15T10:00:02Z host apptrol[4242]: INFO level=error seen in config detail=\"tool: ERROR ignored\"\n",
 			args:    []string{"--since", "cursor-1"},
 			want:    []string{"PASS errors: no ERROR lines"},
 		},
