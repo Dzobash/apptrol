@@ -37,12 +37,14 @@ summary() {
 die() { printf 'release-helper: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-	echo "usage: $0 preflight [--deb <path>] [--no-service] [--skip-check]"
-	echo "       $0 mark"
-	echo "       $0 check [--since <cursor>] [--expect-log <regex>]..."
-	echo "              [--forbid-log <regex>]... [--allow-errors]"
-	echo "              [--stream <name>]... [--sink <name>]... [--source <name>]..."
-	echo "              [--status]"
+	{
+		echo "usage: $0 preflight [--deb <path>] [--no-service] [--skip-check]"
+		echo "       $0 mark"
+		echo "       $0 check [--since <cursor>] [--expect-log <regex>]..."
+		echo "              [--forbid-log <regex>]... [--allow-errors]"
+		echo "              [--stream <name>]... [--sink <name>]... [--source <name>]..."
+		echo "              [--status]"
+	} >&2
 	exit 2
 }
 
@@ -119,7 +121,7 @@ preflight() {
 				fail service-active "the service is not active"
 			fi
 			local shown
-			shown=$(sed -n 's/^[[:space:]]*Status: "//; s/"[[:space:]]*$//p' <<<"$status_text" | head -n 1)
+			shown=$(sed -n 's/^[[:space:]]*Status: "\(.*\)"[[:space:]]*$/\1/p; T; q' <<<"$status_text")
 			if [[ -n $shown ]]; then
 				if [[ -n $installed_version && $shown == "$installed_version "* ]]; then
 					pass service-status "Status: $shown"
@@ -143,7 +145,7 @@ preflight() {
 	local metainfo=${APPTROL_METAINFO_PATH:-/usr/share/metainfo/io.github.dzobash.apptrol.metainfo.xml}
 	if [[ -e $metainfo ]]; then
 		local appstream_summary
-		appstream_summary=$(sed -n 's/^[[:space:]]*<summary>\(.*\)<\/summary>[[:space:]]*$/\1/p' "$metainfo" | head -n 1)
+		appstream_summary=$(sed -n 's/^[[:space:]]*<summary>\(.*\)<\/summary>[[:space:]]*$/\1/p; T; q' "$metainfo")
 		if [[ -z $description ]]; then
 			skip appstream-summary "no unit Description to compare against"
 		elif [[ -z $appstream_summary ]]; then
@@ -169,11 +171,11 @@ preflight() {
 	else
 		skip copyright "$doc_dir/copyright is not installed (source build?)"
 	fi
-	if [[ -s $doc_dir/THIRD_PARTY_LICENSES ]]; then
-		if grep -q 'License:' "$doc_dir/THIRD_PARTY_LICENSES"; then
+	if [[ -e $doc_dir/THIRD_PARTY_LICENSES ]]; then
+		if [[ -s $doc_dir/THIRD_PARTY_LICENSES ]] && grep -q 'License:' "$doc_dir/THIRD_PARTY_LICENSES"; then
 			pass third-party-licenses "present and names licenses"
 		else
-			fail third-party-licenses "$doc_dir/THIRD_PARTY_LICENSES names no license"
+			fail third-party-licenses "$doc_dir/THIRD_PARTY_LICENSES is empty or names no license"
 		fi
 	else
 		skip third-party-licenses "$doc_dir/THIRD_PARTY_LICENSES is not installed (source build?)"
@@ -181,22 +183,22 @@ preflight() {
 
 	# The package itself, when a .deb is at hand. E: is an error and I: an
 	# info tag worth reading; a missing or malformed copyright file would be
-	# a licensing hole (NFR-09), so its tags fail the pre-flight too.
+	# a licensing hole (NFR-09), so its tags fail the pre-flight too. Suppress
+	# the two tags CI suppresses (ci.yml) and inspect output regardless of
+	# lintian's exit code (lintian exits 0 on I:/W: and in newer versions E:).
 	if [[ -n $deb ]]; then
 		if [[ ! -e $deb ]]; then
 			fail lintian "$deb does not exist"
 		elif command -v lintian >/dev/null; then
-			local lintian_out
-			if lintian_out=$(lintian --info --display-info "$deb" 2>&1); then
+			local lintian_out hits
+			lintian_out=$(lintian --info --display-info --suppress-tags no-changelog,statically-linked-binary "$deb" 2>&1) || true
+			hits=$(grep -E '^(E:|I:)|^[EWIPOX]: [^:]+: (no-copyright-file|[^ ]*-dep5-copyright|copyright-)' <<<"$lintian_out" | tr '\n' '; ' | sed 's/; $//' || true)
+			if [[ -n $hits ]]; then
+				fail lintian "$hits"
+			elif [[ -z $lintian_out ]]; then
 				pass lintian "no tags for $deb"
 			else
-				local hits
-				hits=$(grep -E '^(E:|I:)|no-copyright-file|-dep5-copyright|copyright-' <<<"$lintian_out" || true)
-				if [[ -n $hits ]]; then
-					fail lintian "$hits"
-				else
-					pass lintian "only tags the pre-flight does not gate on"
-				fi
+				pass lintian "only non-gating tags for $deb"
 			fi
 		else
 			skip lintian "lintian is not installed"
@@ -278,48 +280,62 @@ check() {
 		cursor=$(<"$cursor_file")
 	fi
 
-	local journal
+	local journal journal_ok=0
 	journal=$(mktemp)
 	trap 'rm -f "$journal"' EXIT
 	if journalctl --user -u apptrol --after-cursor "$cursor" >"$journal" 2>/dev/null; then
 		pass journal "read the journal after the marked cursor"
+		journal_ok=1
 	else
 		fail journal "journalctl could not read after the cursor"
 	fi
 
 	# An ERROR line in the step's window is a bug in that step, unless the
-	# step is out to provoke one (--allow-errors).
-	local errors
-	errors=$(grep -c ': ERROR ' "$journal" || true)
-	if ((allow_errors)); then
-		skip errors "ERROR lines allowed for this step"
-	elif [[ $errors -eq 0 ]]; then
-		pass errors "no ERROR lines"
+	# step is out to provoke one (--allow-errors). Match Apptrol's own
+	# journald prefix in both default text ("ERROR ") and logfmt ("level=error").
+	if ((journal_ok)); then
+		local errors
+		errors=$(grep -Ec 'apptrol(\[[0-9]+\])?: (ERROR |.*level=error( |$))' "$journal" || true)
+		if ((allow_errors)); then
+			skip errors "ERROR lines allowed for this step"
+		elif [[ $errors -eq 0 ]]; then
+			pass errors "no ERROR lines"
+		else
+			fail errors "$errors ERROR line(s) in the window"
+		fi
+
+		local re
+		for re in "${expect_logs[@]}"; do
+			if grep -Eq -- "$re" "$journal"; then
+				pass "expect-log" "matched: $re"
+			else
+				fail "expect-log" "not in the journal: $re"
+			fi
+		done
+		for re in "${forbid_logs[@]}"; do
+			if grep -Eq -- "$re" "$journal"; then
+				fail "forbid-log" "in the journal: $re"
+			else
+				pass "forbid-log" "not in the journal: $re"
+			fi
+		done
 	else
-		fail errors "$errors ERROR line(s) in the window"
+		skip errors "journal was not read"
+		local re
+		for re in "${expect_logs[@]}"; do
+			skip "expect-log" "journal was not read: $re"
+		done
+		for re in "${forbid_logs[@]}"; do
+			skip "forbid-log" "journal was not read: $re"
+		done
 	fi
 
-	local re
-	for re in "${expect_logs[@]}"; do
-		if grep -Eq -- "$re" "$journal"; then
-			pass "expect-log" "matched: $re"
-		else
-			fail "expect-log" "not in the journal: $re"
-		fi
-	done
-	for re in "${forbid_logs[@]}"; do
-		if grep -Eq -- "$re" "$journal"; then
-			fail "forbid-log" "in the journal: $re"
-		else
-			pass "forbid-log" "not in the journal: $re"
-		fi
-	done
-
 	# One named test stream: its volume, mute and corked state, and nothing
-	# of the tester's other streams.
+	# of the tester's other streams. Force C messages so pactl's labels stay
+	# in English under localized desktops.
 	local name out block line
 	for name in "${streams[@]}"; do
-		if ! out=$(pactl list sink-inputs 2>/dev/null); then
+		if ! out=$(LC_MESSAGES=C pactl list sink-inputs 2>/dev/null); then
 			fail "stream $name" "pactl could not list sink inputs"
 			continue
 		fi
@@ -347,7 +363,7 @@ check() {
 	done
 
 	# A sink (or source): its volume and mute, and whether it is the default.
-	local kind path
+	local kind
 	for kind in sink source; do
 		local names
 		case $kind in
@@ -356,16 +372,18 @@ check() {
 		esac
 		for name in "${names[@]}"; do
 			local volume mute default detail
-			if ! volume=$(pactl "get-$kind-volume" "$name" 2>/dev/null); then
+			if ! volume=$(LC_MESSAGES=C pactl "get-$kind-volume" "$name" 2>/dev/null); then
 				fail "$kind $name" "pactl get-$kind-volume failed"
 				continue
 			fi
-			if ! mute=$(pactl "get-$kind-mute" "$name" 2>/dev/null); then
+			volume=$(tr '\n' ' ' <<<"$volume" | sed 's/[[:space:]]\+/ /g; s/ $//')
+			if ! mute=$(LC_MESSAGES=C pactl "get-$kind-mute" "$name" 2>/dev/null); then
 				fail "$kind $name" "pactl get-$kind-mute failed"
 				continue
 			fi
+			mute=$(tr '\n' ' ' <<<"$mute" | sed 's/[[:space:]]\+/ /g; s/ $//')
 			detail="volume: $volume; mute: $mute"
-			if default=$(pactl "get-default-$kind" 2>/dev/null) && [[ $default == "$name" ]]; then
+			if default=$(LC_MESSAGES=C pactl "get-default-$kind" 2>/dev/null) && [[ $default == "$name" ]]; then
 				detail+="; it is the default $kind"
 			fi
 			pass "$kind $name" "$detail"
@@ -377,7 +395,7 @@ check() {
 		if text=$(systemctl --user show -p StatusText --value apptrol 2>/dev/null) && [[ -n $text ]]; then
 			pass status "$text"
 		elif text=$(systemctl --user status apptrol 2>/dev/null); then
-			text=$(sed -n 's/^[[:space:]]*Status: "//; s/"[[:space:]]*$//p' <<<"$text" | head -n 1)
+			text=$(sed -n 's/^[[:space:]]*Status: "\(.*\)"[[:space:]]*$/\1/p; T; q' <<<"$text")
 			if [[ -n $text ]]; then
 				pass status "$text"
 			else

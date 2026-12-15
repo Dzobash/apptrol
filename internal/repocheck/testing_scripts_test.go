@@ -114,7 +114,7 @@ load-module)
 	*) echo 42 ;;
 	esac
 	;;
-get-sink-volume) echo "Volume: front-left: 65536 / 100%" ;;
+get-sink-volume) printf 'Volume: front-left: 65536 / 100%%\n        balance 0.00\n' ;;
 get-sink-mute) echo "Mute: no" ;;
 get-source-volume) echo "Volume: mono: 32768 / 50%" ;;
 get-source-mute) echo "Mute: yes" ;;
@@ -148,7 +148,10 @@ case " $* " in
 	echo 'one journal line'
 	echo "-- cursor: ${APPTROL_TEST_CURSOR:-test-cursor-1}"
 	;;
-*--after-cursor*) cat "${APPTROL_TEST_JOURNAL_FILE:?}" ;;
+*--after-cursor*)
+	if [ "${APPTROL_TEST_JOURNAL_FAIL:-0}" = 1 ]; then exit 1; fi
+	cat "${APPTROL_TEST_JOURNAL_FILE:?}"
+	;;
 esac
 `
 
@@ -179,10 +182,20 @@ list | 'list outputs' | 'list inputs' | 'list playing')
 esac
 `
 
+// stubLintian checks that the two CI-suppressed tags are passed and prints
+// APPTROL_TEST_LINTIAN_FILE. By default it exits 0 even with tags, matching
+// modern lintian --info --display-info without --fail-on.
 const stubLintian = `#!/bin/sh
+case " $* " in
+*" --suppress-tags no-changelog,statically-linked-binary "*) ;;
+*)
+	echo "stubLintian: missing --suppress-tags no-changelog,statically-linked-binary: $*" >&2
+	exit 2
+	;;
+esac
 if [ -s "${APPTROL_TEST_LINTIAN_FILE:-/dev/null}" ]; then
 	cat "${APPTROL_TEST_LINTIAN_FILE}"
-	exit 1
+	exit "${APPTROL_TEST_LINTIAN_EXIT:-0}"
 fi
 exit 0
 `
@@ -380,7 +393,12 @@ func (e *scriptEnv) spawn(t *testing.T, name string, args ...string) int {
 func (e *scriptEnv) cleanup() {
 	for _, name := range []string{toneA, toneB} {
 		if pid, ok := e.tonePID(name); ok {
-			_ = syscall.Kill(pid, syscall.SIGKILL) // the process is going away either way
+			// Verify the process is still our stub tone before killing it,
+			// so PID reuse can never hit an unrelated host process.
+			if cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil &&
+				strings.Contains(string(cmdline), "--audio-client-name="+name) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
 		}
 	}
 	for _, cmd := range e.procs {
@@ -809,7 +827,7 @@ func TestApplyFixtureRestorePutsTheTesterBack(t *testing.T) {
 	if !strings.Contains(out, "skipped") {
 		t.Errorf("the skipped symlink was not reported:\n%s", out)
 	}
-	if lines := strings.Fields(e.read(t, e.systemctlLog)); lines[len(lines)-1] != "apptrol" || lines[len(lines)-2] != "start" {
+	if lines := strings.Fields(e.read(t, e.systemctlLog)); len(lines) < 2 || lines[len(lines)-1] != "apptrol" || lines[len(lines)-2] != "start" {
 		t.Errorf("Apptrol was not started last:\n%s", e.read(t, e.systemctlLog))
 	}
 }
@@ -866,6 +884,15 @@ func TestReleaseHelperPreflightPassesAConsistentPackage(t *testing.T) {
 		t.Errorf("preflight --deb with a clean package failed (exit %d):\n%s", code, out)
 	}
 
+	// Non-gating W: warning plus N: info prose mentioning "copyright-" must not
+	// false-fail lintian.
+	e.write(t, e.lintianFile, "W: apptrol: no-manual-page [usr/bin/apptrol]\nN:   See copyright-format for details.\n", 0o644)
+	out, code = e.run(t, "release-helper.sh", "preflight", "--deb", deb)
+	if code != 0 || !strings.Contains(out, "PASS lintian: only non-gating tags") {
+		t.Errorf("preflight --deb false-failed on W:/N: prose (exit %d):\n%s", code, out)
+	}
+	e.write(t, e.lintianFile, "", 0o644)
+
 	out, code = e.run(t, "release-helper.sh", "preflight", "--no-service")
 	if code != 0 {
 		t.Fatalf("preflight --no-service exited %d:\n%s", code, out)
@@ -921,7 +948,21 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 			check: "service-status",
 		},
 		{
-			name: "lintian info tag",
+			name: "missing Status line with trailing quoted journal line",
+			tweak: func(t *testing.T, e *scriptEnv) {
+				e.write(t, e.serviceStatus, "● apptrol.service\n   Active: active (running)\nDec 15 10:00:00 host apptrol[42]: INFO output matched apptrol.device.description=\"USB Headset\"\n", 0o644)
+			},
+			check: "service-status",
+		},
+		{
+			name: "empty installed THIRD_PARTY_LICENSES fails rather than skips",
+			tweak: func(t *testing.T, e *scriptEnv) {
+				e.write(t, filepath.Join(e.docDir, "THIRD_PARTY_LICENSES"), "", 0o644)
+			},
+			check: "third-party-licenses",
+		},
+		{
+			name: "lintian info tag even when lintian exits 0",
 			tweak: func(t *testing.T, e *scriptEnv) {
 				e.write(t, e.lintianFile, "I: apptrol: spelling-error-in-description testor tester\n", 0o644)
 			},
@@ -929,9 +970,9 @@ func TestReleaseHelperPreflightCatchesProblems(t *testing.T) {
 			check: "lintian",
 		},
 		{
-			name: "lintian copyright tag",
+			name: "lintian copyright tag on exit 0 and multiline collapsed",
 			tweak: func(t *testing.T, e *scriptEnv) {
-				e.write(t, e.lintianFile, "E: apptrol: no-copyright-file\n", 0o644)
+				e.write(t, e.lintianFile, "E: apptrol: no-copyright-file\nW: apptrol: copyright-without-copyright-notice\n", 0o644)
 			},
 			args:  []string{"--deb", "apptrol.deb"},
 			check: "lintian",
@@ -1047,14 +1088,27 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 		},
 		{
 			name:    "an ERROR line fails the step",
-			journal: "2026-12-15T10:00:02Z apptrol[4242]: mixer: ERROR the controller vanished\n",
+			journal: "2026-12-15T10:00:02Z host apptrol[4242]: ERROR the controller vanished apptrol.component=mixer\n",
 			args:    []string{"--since", "cursor-1"},
 			want:    []string{"FAIL errors: 1 ERROR line(s) in the window"},
 			code:    1,
 		},
 		{
+			name:    "a logfmt error line also fails the step",
+			journal: "2026-12-15T10:00:02Z host apptrol[4242]: time=2026-12-15T10:00:02Z level=error msg=\"bus lost\"\n",
+			args:    []string{"--since", "cursor-1"},
+			want:    []string{"FAIL errors: 1 ERROR line(s) in the window"},
+			code:    1,
+		},
+		{
+			name:    "an INFO line quoting ': ERROR ' is not counted as an Apptrol error",
+			journal: "2026-12-15T10:00:02Z host apptrol[4242]: INFO command output detail=\"tool: ERROR ignored\"\n",
+			args:    []string{"--since", "cursor-1"},
+			want:    []string{"PASS errors: no ERROR lines"},
+		},
+		{
 			name:    "an ERROR line is allowed when asked",
-			journal: "2026-12-15T10:00:02Z apptrol[4242]: mixer: ERROR provoked on purpose\n",
+			journal: "2026-12-15T10:00:02Z host apptrol[4242]: ERROR provoked on purpose apptrol.component=mixer\n",
 			args:    []string{"--since", "cursor-1", "--allow-errors"},
 			want:    []string{"SKIP errors: ERROR lines allowed for this step"},
 		},
@@ -1069,7 +1123,7 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 				"--sink", "apptrol-test-mic-sink", "--source", "apptrol-test-mic", "--status"},
 			want: []string{
 				"PASS stream apptrol-test-a: Volume: front-left: 65536 / 100%; Mute: no; Corked: no",
-				"PASS sink apptrol-test-mic-sink: volume: Volume: front-left: 65536 / 100%; mute: Mute: no; it is the default sink",
+				"PASS sink apptrol-test-mic-sink: volume: Volume: front-left: 65536 / 100% balance 0.00; mute: Mute: no; it is the default sink",
 				"PASS source apptrol-test-mic: volume: Volume: mono: 32768 / 50%; mute: Mute: yes; it is the default source",
 				"PASS status: v9.9.9-test · 2 apps, 1 input, 1 controller",
 			},
@@ -1172,5 +1226,77 @@ func TestApplyFixtureRequiresOnlyTheToolsItUses(t *testing.T) {
 	}
 	if calls := e.mpvCalls(t); len(calls) != 0 {
 		t.Errorf("mpv was still called: %v", calls)
+	}
+}
+
+// TestReleaseHelperUsage checks missing flag values and unknown subcommands:
+// exit 2 and visible usage text on stderr (never swallowed inside $()).
+func TestReleaseHelperUsage(t *testing.T) {
+	e := newScriptEnv(t)
+	for _, args := range [][]string{
+		{},
+		{"unknown"},
+		{"preflight", "--deb"},
+		{"preflight", "--unknown"},
+		{"mark", "extra"},
+		{"check", "--since"},
+		{"check", "--expect-log"},
+		{"check", "--forbid-log"},
+		{"check", "--stream"},
+		{"check", "--sink"},
+		{"check", "--source"},
+	} {
+		out, code := e.run(t, "release-helper.sh", args...)
+		if code != 2 {
+			t.Errorf("release-helper.sh %s exited %d, want 2:\n%s", strings.Join(args, " "), code, out)
+		}
+		if !strings.Contains(out, "usage:") {
+			t.Errorf("release-helper.sh %s printed no usage text:\n%s", strings.Join(args, " "), out)
+		}
+	}
+}
+
+// TestReleaseHelperCheckJournalFailureAndMissingStatus guards two subtle failure
+// modes: journalctl failure skips journal-dependent checks instead of falsely
+// passing them, and a trailing quoted journal line never masquerades as Status:.
+func TestReleaseHelperCheckJournalFailureAndMissingStatus(t *testing.T) {
+	e := newScriptEnv(t)
+	e.set("APPTROL_TEST_JOURNAL_FAIL", "1")
+	e.write(t, e.statusText, "", 0o644)
+	e.write(t, e.serviceStatus, "● apptrol.service\n   Active: active (running)\nDec 15 10:00:00 host apptrol[42]: INFO output matched apptrol.device.description=\"USB Headset\"\n", 0o644)
+
+	out, code := e.run(t, "release-helper.sh", "check", "--since", "cursor-1",
+		"--expect-log", "anything", "--forbid-log", "bad", "--status")
+	if code == 0 {
+		t.Fatalf("expected failure when journalctl fails and Status line is missing:\n%s", out)
+	}
+	for _, want := range []string{
+		"FAIL journal:",
+		"SKIP errors:",
+		"SKIP expect-log:",
+		"SKIP forbid-log:",
+		"FAIL status: the service shows no Status line",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	for _, notWant := range []string{"PASS errors:", "PASS forbid-log:", "PASS status:", "USB Headset"} {
+		if strings.Contains(out, notWant) {
+			t.Errorf("output unexpectedly contains %q:\n%s", notWant, out)
+		}
+	}
+}
+
+// TestApplyFixtureLeadingZeroWaitIsDecimal ensures APPTROL_TEST_TONE_WAIT=08
+// does not fail bash arithmetic as an invalid octal number.
+func TestApplyFixtureLeadingZeroWaitIsDecimal(t *testing.T) {
+	e := newScriptEnv(t)
+	e.installOwnSetup(t)
+	e.set("APPTROL_TEST_TONE_WAIT", "08")
+
+	out, code := e.run(t, "apply-fixture.sh", "two-apps", "--tone", "a")
+	if code != 0 {
+		t.Fatalf("apply-fixture.sh with APPTROL_TEST_TONE_WAIT=08 exited %d:\n%s", code, out)
 	}
 }

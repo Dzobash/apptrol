@@ -78,9 +78,9 @@ is_our_mpv() {
 	local pid=$1 name=$2 args
 	[[ $pid =~ ^[0-9]+$ ]] || return 1
 	[[ $(ps -p "$pid" -o comm= 2>/dev/null) == mpv ]] || return 1
-	args=$(ps -p "$pid" -o args= 2>/dev/null)
+	args=$(ps -p "$pid" -o args= 2>/dev/null) || return 1
 	case $args in
-	*"--audio-client-name=$name" | *"--audio-client-name=$name "*) return 0 ;;
+	*" --audio-client-name=$name" | *" --audio-client-name=$name "*) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -116,7 +116,7 @@ start_tone() {
 	# mpv can need a moment before it is visible to ps; poll briefly instead of
 	# sleeping a fixed second, so a dead tone is noticed at once (and tests
 	# stay fast). APPTROL_TEST_TONE_WAIT shortens the wait; it is a number.
-	local waited=$((tone_wait * 10))
+	local waited=$((10#$tone_wait * 10))
 	until is_our_mpv "$!" "$name"; do
 		if ((waited-- == 0)); then
 			kill "$!" 2>/dev/null || true # ours, but not alive as our tone
