@@ -173,7 +173,7 @@ Type: Manual
 
 ### TC-MEDIA-007 — A program with several player names counts as one player
 
-Covers: MEDIA-07, MEDIA-06, MEDIA-09, SOLO-08, MEDIA-02 · Phase 1.7
+Covers: MEDIA-07, MEDIA-04, MEDIA-06, MEDIA-09, SOLO-08, MEDIA-02 · Phase 1.7
 Config: none (Go test)
 Type: Automated
 Test: `TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce`, `TestMEDIA09_RAndPlayDecideFromTheProgramAsAWholeBetweenUpdates`, `TestMEDIA09_OneProgramRunsOnePauseDelayAndSettlesIfFirstNameLeaves`, `TestMEDIA09_SeparateConnectionsAndEmptyConnectionsStayIndependent`, `TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches`, `TestMEDIA07_ACommandCarriesTheConnectionOfTheProgramItWasChosenFor`, `TestMEDIA06_ANewNameTakesItsProgramsStatusUntilItsQueuedChanges`, `TestSOLO08_MEDIA09_SoloFollowsTheProgramNotOneName`, `TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold` (`make check`); `TestIntegration_MEDIA04_ACommandReachesTheConnectionItWasChosenFor` (`make test-desktop`)
