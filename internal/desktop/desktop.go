@@ -311,6 +311,12 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 // call with ResponseSequence R returns, every signal with Sequence < R is
 // already visible in q.snapshot() with no goroutine scheduling gap (MEDIA-01,
 // MEDIA-07, ADR 0018, #254, #277, #278).
+//
+// It does not implement dbus.SignalRegistrar, so conn.Signal and
+// conn.RemoveSignal must not be used on this connection: any other reader of
+// its signals, such as the on-screen display's NotificationClosed and
+// notification-daemon owner changes (ADR 0052), takes them from this queue
+// instead.
 type signalQueue struct {
 	mu    sync.Mutex
 	buf   []*dbus.Signal
@@ -548,6 +554,26 @@ func newTracker(ctx context.Context, b *Bus, conn *dbus.Conn) *tracker {
 		nameSeq: map[string]dbus.Sequence{}, unknown: map[string]bool{}}
 }
 
+// errConnClosed ends a session whose connection closed while the tracker was
+// still working (DESK-02).
+var errConnClosed = errors.New("the session bus connection closed")
+
+// ending reports why the tracker must stop now: the session's context ended
+// (shutdown), or the connection closed. godbus cancels the connection's context
+// in Close before it fails the calls still waiting for an answer, so a call that
+// failed because the connection closed always finds ending set, and no player
+// is published from a closed connection before DesktopDisconnected (MEDIA-01,
+// DESK-02, ADR 0017, ADR 0018).
+func (t *tracker) ending() error {
+	if err := t.ctx.Err(); err != nil {
+		return err
+	}
+	if t.conn.Context().Err() != nil {
+		return errConnClosed
+	}
+	return nil
+}
+
 // nextRetry returns the waiting player that is read again first, by name
 // when two are due at once, and when; false while none waits (MEDIA-01,
 // ADR 0018, #254).
@@ -626,15 +652,15 @@ func (t *tracker) list(signals *signalQueue) ([]mixer.Player, error) {
 		if !strings.HasPrefix(name, mprisPrefix) {
 			continue
 		}
-		if t.ctx.Err() != nil {
-			return nil, t.ctx.Err()
+		if err := t.ending(); err != nil {
+			return nil, err
 		}
 		octx, ocancel := t.timeout(t.ctx, callTimeout)
 		owner, seq, err := t.owner(octx, name)
 		ocancel()
 		if err != nil {
-			if t.ctx.Err() != nil {
-				return nil, t.ctx.Err()
+			if err := t.ending(); err != nil {
+				return nil, err
 			}
 			if errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" && seq != dbus.NoSequence {
 				// Gone in the meantime: no owner from this answer on, so its
@@ -653,8 +679,8 @@ func (t *tracker) list(signals *signalQueue) ([]mixer.Player, error) {
 		t.nameSeq[name] = seq
 		t.add(name, owner, 0)
 	}
-	if t.ctx.Err() != nil {
-		return nil, t.ctx.Err()
+	if err := t.ending(); err != nil {
+		return nil, err
 	}
 	t.pruneSnapshot(signals)
 	var out []mixer.Player
@@ -816,10 +842,14 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 //   - Another owner, or NameHasNoOwner: name is not published. The known
 //     owner and the fence stay, so the queued change from that owner still
 //     applies next, and reads the new owner or ends the name.
-//   - Session shutting down (t.ctx canceled): name is not published, so an
-//     unconfirmed player is never emitted during shutdown.
-//   - No answer within confirmTimeout (250 ms), or any other error while the
-//     session is still alive: name is published (fail-open), so player
+//   - Session ending (shutdown, or the connection closed — see ending): name
+//     is not published, so an unconfirmed player is never emitted during
+//     shutdown or from a closed connection before DesktopDisconnected.
+//   - The call failed on the connection itself (an error that is neither the
+//     bus's answer nor a timeout, e.g. a failed write): name is not
+//     published; the connection is breaking.
+//   - An error the bus answered, or no answer within confirmTimeout (250 ms),
+//     while the session is alive: name is published (fail-open), so player
 //     discovery does not die when the bus daemon itself fails or stalls.
 //     Because confirm creates its own fresh context right before sending
 //     GetNameOwner, neither a slow player nor descheduling during the read can
@@ -850,9 +880,18 @@ func (t *tracker) confirm(name, owner string) bool {
 		t.b.log.Debug("media player not published; its name has another owner now", logattr.KeyPlayerBusName, name,
 			logattr.KeyPlayerOwnerKnown, owner, logattr.KeyPlayerOwnerNew, current)
 		return false
-	case t.ctx.Err() != nil:
-		// Shutting down: do not fail-open and publish an unconfirmed player
-		// (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
+	case t.ending() != nil:
+		// Shutting down, or the connection closed: do not fail-open and publish
+		// an unconfirmed player; the session ends and DesktopDisconnected
+		// follows (MEDIA-01, MEDIA-07, DESK-02, ADR 0018, #277, #278).
+		return false
+	case errorName(err) == "" && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled):
+		// Neither an answer from the bus nor a timeout: the call failed on
+		// the connection itself (a failed write), which godbus reports without
+		// closing the connection first. The connection is breaking, so this
+		// is not the bus failing to answer: nothing is published (DESK-02).
+		t.b.log.Debug("media player skipped; its owner is unknown", logattr.KeyPlayerBusName, name,
+			logattr.Error(logattr.ErrPlayerUnreadable, err))
 		return false
 	default:
 		t.b.log.Debug("media player owner check failed; publishing it", logattr.KeyPlayerBusName, name,

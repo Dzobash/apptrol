@@ -239,10 +239,13 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   ordering the fence still needs; another owner, or `NameHasNoOwner`, is not published
   (debug `media player not published; its name has another owner now`), and the queued
   change from the known owner then applies and reads the new owner; if the session is
-  shutting down (the tracker's lifetime context is cancelled), confirmation skips
-  publishing rather than failing open so an unconfirmed player is not emitted during
-  shutdown; no answer within `confirmTimeout` (250 ms) or any other error while the
-  session is still alive publishes the player (fail-open; debug `media player owner
+  ending — shutting down, or the connection closed (godbus cancels the connection's
+  context before it fails the waiting calls) — confirmation skips publishing rather
+  than failing open, so no unconfirmed player is emitted during shutdown or from a
+  closed connection before `DesktopDisconnected` (DESK-02); a call that failed on the
+  connection itself (neither the bus's answer nor a timeout, e.g. a failed write) is not
+  published either; an error the bus answered, or no answer within `confirmTimeout`
+  (250 ms), while the session is alive publishes the player (fail-open; debug `media player owner
   check failed; publishing it`), so discovery never dies when the bus daemon itself
   fails or stalls (neither a slow player nor descheduling during the read can force
   fail-open on a healthy bus). It costs one short bus call per published player. Before
@@ -272,7 +275,8 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
     bus daemon itself fails `GetNameOwner` (an error other than `NameHasNoOwner`) or
     does not answer within its 250 ms timeout (`confirmTimeout`) — which the session bus
     daemon normally never does, and neither a slow player read nor descheduling during
-    the read can cause on a healthy bus (and shutdown skips publishing instead) — the
+    the read can cause on a healthy bus (and shutdown, a closed connection or a failed
+    write skip publishing instead) — the
     adapter still publishes the player so discovery does not die. If a handover `A → B`
     (or release) is already queued (e.g., a retry or earlier acquisition reading `A`
     first), `A` is published briefly and removed when the queued handover is processed;

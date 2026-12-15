@@ -1469,6 +1469,90 @@ func TestMEDIA01_AFailedOwnerCheckStillPublishesThePlayer(t *testing.T) {
 	})
 }
 
+// The connection closes while the tracker waits for the bus: during the owner
+// check after a player's read, and during the startup scan. godbus fails the
+// waiting call with a transport error, but it cancels the connection's context
+// first, so the tracker sees the session ending. Nothing is published from the
+// closed connection — no PlayerAdded, no snapshot — before the session ends
+// and DesktopDisconnected follows; the session's own context is still alive,
+// so this is not the shutdown case (DESK-02, MEDIA-01, ADR 0017, ADR 0018).
+func TestDESK02_AClosedConnectionPublishesNoPlayer(t *testing.T) {
+	const a = ":1.7"
+	x := mprisPrefix + "example.x"
+
+	t.Run("during the owner check", func(t *testing.T) {
+		log := &syncBuffer{}
+		confirmGate := make(chan struct{})
+		defer close(confirmGate)
+		f := fakeBus(t, fakeConfig{gate: map[string]chan struct{}{"GetNameOwner " + x: confirmGate}})
+		tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+		tr.withTimeout = noTimeout
+		f.emit(ownerSignal(x, "", a))
+		sig := received(t, f)
+		result := make(chan []mixer.Event, 1)
+		go func() { result <- events(tr, sig) }()
+		for call := ""; call != "GetNameOwner "+busName; {
+			select {
+			case call = <-f.calls:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the owner check never reached the bus")
+			}
+		}
+		_ = f.conn.Close() // the connection closes; the session's context stays alive
+		select {
+		case evs := <-result:
+			if len(evs) != 0 {
+				t.Errorf("acquisition on a closed connection = %v, want no event", evs)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the acquisition did not end after the connection closed")
+		}
+		if _, added := tr.players[x]; added {
+			t.Errorf("player tracked from a closed connection: %+v", tr.players[x])
+		}
+		if strings.Contains(log.String(), "media player owner check failed; publishing it") {
+			t.Errorf("fail-open on a closed connection:\n%s", log.String())
+		}
+	})
+
+	t.Run("during the startup scan", func(t *testing.T) {
+		log := &syncBuffer{}
+		scanGate := make(chan struct{})
+		defer close(scanGate)
+		f := fakeBus(t, fakeConfig{
+			owners: map[string]string{x: a},
+			gate:   map[string]chan struct{}{"GetNameOwner " + x: scanGate},
+		})
+		tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+		tr.withTimeout = noTimeout
+		type scan struct {
+			players []mixer.Player
+			err     error
+		}
+		result := make(chan scan, 1)
+		go func() {
+			players, err := tr.list(f.queue)
+			result <- scan{players, err}
+		}()
+		for call := ""; call != "GetNameOwner "+busName; {
+			select {
+			case call = <-f.calls:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the scan's owner question never reached the bus")
+			}
+		}
+		_ = f.conn.Close()
+		select {
+		case got := <-result:
+			if got.err == nil {
+				t.Errorf("scan on a closed connection = %v, nil error; want an error and no snapshot", got.players)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the scan did not end after the connection closed")
+		}
+	})
+}
+
 // A handover A → B of A's only name: A's PlayerRemoved reaches the mixer at
 // once, while B's read is still held, so R cannot reach A through a name it
 // has lost. B's PlayerAdded follows when its read returns (MEDIA-01,

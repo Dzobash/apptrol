@@ -748,10 +748,16 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
     player not published; its name has another owner now`); the known owner and the
     fence stay, so the queued change from that owner still applies next and reads the
     new owner, or ends the name;
-  - session shutting down (the tracker's lifetime context is cancelled): the player is
-    not published, so an unconfirmed player is never emitted during shutdown;
-  - no answer within `confirmTimeout` (250 ms) or any other error while the session is
-    still alive: the player is published (fail-open; debug `media player owner check
+  - session ending — shutting down (the tracker's lifetime context is cancelled) or the
+    connection closed (its context is cancelled, which godbus does before it fails the
+    waiting calls): the player is not published, so an unconfirmed player is never
+    emitted during shutdown or from a closed connection before `DesktopDisconnected`
+    (DESK-02);
+  - the call failed on the connection itself (an error that is neither the bus's answer
+    nor a timeout, such as a failed write): the player is not published; the connection
+    is breaking (debug `media player skipped; its owner is unknown`);
+  - an error the bus answered, or no answer within `confirmTimeout` (250 ms), while the
+    session is alive: the player is published (fail-open; debug `media player owner check
     failed; publishing it`). Because confirmation creates its own fresh 250 ms context
     right before sending `GetNameOwner`, neither a slow player nor descheduling during
     the read can force fail-open on a healthy bus; fail-open remains only when the
