@@ -400,7 +400,9 @@ over 64 KiB with keys before and after it, read errors, the warning and debug lo
 records, startup logging in the service, first-folder-wins over a rejected file, the
 cap's boundary and a last line without a trailing newline (LAUNCH-02, LAUNCH-03).
 [TC-LAUNCH-004](testing/cases/launch.md#tc-launch-004--a-desktop-file-that-cannot-be-read-counts-as-not-installed)
-runs the same rejection on an installed Apptrol.
+lists the automated Go tests covering startup, CLI warnings, first-folder-wins,
+press-time isolation (`TestLAUNCH02_ButtonPressLogsOnlyPressedRejectedDesktopFileAndRecovers`)
+and recovery.
 
 ## Launcher connections
 
@@ -618,8 +620,9 @@ keep, replace, revive or fall back from the file while records are being written
 write is stuck. The package variables `openFile` and `rename` let the tests make the
 file system fail on demand. [TC-LOG-001 and TC-LOG-002](testing/cases/log.md) list the
 tests; [TC-LOG-003](testing/cases/log.md#tc-log-003--a-deleted-log-file-comes-back-without-a-restart)
-deletes the log file on an installed candidate, with the `log-file` fixture, and checks
-that it comes back without a restart or reload.
+lists `TestLOG06_LOG07_DeletedLogFileRecoversWithoutRestart` in
+`internal/service/log_path_test.go`, which exercises rotation and recovery of a deleted
+log file through the running service without a restart or reload.
 [TC-LOG-004](testing/cases/log.md#tc-log-004--file-logging-protects-the-configuration-and-saved-state)
 lists the tests that reject a log path leading to the configuration or saved-state file,
 or a configuration file at one of the log's archive names (#298).

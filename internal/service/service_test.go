@@ -227,6 +227,7 @@ type env struct {
 	desktop      *fakeDesktop // nil: no media players
 	status       *fakeStatus  // nil: no Status line
 	realApps     bool         // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
+	realLauncher bool         // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
 }
 
 // fakeStatus records the Status lines the service sends (SVC-13).
@@ -413,6 +414,9 @@ func (e *env) run() *env {
 	if !e.realApps {
 		// Only Discord is installed in the tests, whatever the machine has.
 		o.InstalledApps = func() launcher.Apps { return launcher.Apps{"discord": {ID: "discord", Name: "Discord"}} }
+	}
+	if e.realLauncher {
+		o.Launcher = launcher.NewStarter(o.Log)
 	}
 	if e.desktop != nil {
 		o.Desktop = e.desktop
@@ -1167,6 +1171,95 @@ record = { app = "ghost" }
 		e.waitLog(want)
 	}
 	e.waitLog("desktop ID not installed") // and the launcher still warns about the missing app (LAUNCH-10)
+}
+
+// TestLAUNCH02_ButtonPressLogsOnlyPressedRejectedDesktopFileAndRecovers:
+// pressing a launcher button whose desktop file is unreadable logs
+// desktop_file_unreadable for that file alone (ignoring unrelated unreadable
+// files) followed by app_start_failed, and replacing the broken link with a
+// regular desktop file lets discovery and a fresh start succeed with no
+// unreadable-file record (LAUNCH-02, ADR 0019).
+func TestLAUNCH02_ButtonPressLogsOnlyPressedRejectedDesktopFileAndRecovers(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "data-home")
+	appsDir := filepath.Join(home, "applications")
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ghostPath := filepath.Join(appsDir, "ghost.desktop")
+	if err := os.Symlink(filepath.Join(appsDir, "gone.desktop"), ghostPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", home)
+	t.Setenv("XDG_DATA_DIRS", filepath.Join(t.TempDir(), "empty-share")) // keep the real system folders out
+
+	cfg := testConfig + `
+[layouts.default.buttons]
+record = { app = "ghost" }
+`
+	e := newEnv(t, cfg)
+	e.realApps = true
+	e.realLauncher = true
+	e.start()
+	e.waitLog("desktop file could not be read; the app counts as not installed")
+	e.waitLog("ghost.desktop")
+
+	// Add an unrelated dangling symlink after startup; pressing Record must
+	// log only ghost.desktop, never stray.desktop (LAUNCH-02, #269).
+	strayPath := filepath.Join(appsDir, "stray.desktop")
+	if err := os.Symlink(filepath.Join(appsDir, "gone.desktop"), strayPath); err != nil {
+		t.Fatal(err)
+	}
+
+	beforePress := len(e.out.String())
+	e.send(mixer.TransportPressed{Button: mixer.Record})
+	e.eventually("app start failure after pressing Record", func() bool {
+		return strings.Contains(e.out.String()[beforePress:], "app could not be started")
+	})
+
+	afterPress := e.out.String()[beforePress:]
+	for _, want := range []string{
+		"desktop file could not be read; the app counts as not installed",
+		"ghost.desktop",
+		"error.type=desktop_file_unreadable",
+		"app could not be started",
+		"error.type=app_start_failed",
+	} {
+		if !strings.Contains(afterPress, want) {
+			t.Errorf("press log lacks %q:\n%s", want, afterPress)
+		}
+	}
+	if strings.Contains(afterPress, "stray.desktop") {
+		t.Errorf("press log mentioned unrelated rejected file stray.desktop:\n%s", afterPress)
+	}
+	if strings.Index(afterPress, "desktop file could not be read") > strings.Index(afterPress, "app could not be started") {
+		t.Errorf("expected unreadable-file warning before app_start_failed:\n%s", afterPress)
+	}
+	e.stop()
+
+	// Replace the dangling symlinks with a regular ghost.desktop: discovery
+	// finds ghost and a fresh service start logs no unreadable desktop file.
+	if err := os.Remove(strayPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ghostPath); err != nil {
+		t.Fatal(err)
+	}
+	const desktop = "[Desktop Entry]\nType=Application\nName=Ghost\nExec=/bin/true\n"
+	if err := os.WriteFile(ghostPath, []byte(desktop), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := launcher.Find(nil, launcher.DataDirs())["ghost"]; !ok {
+		t.Fatal("launcher.Find did not find ghost after replacing the dangling symlink")
+	}
+
+	e2 := newEnv(t, cfg)
+	e2.realApps = true
+	e2.start()
+	for _, unwanted := range []string{"desktop file could not be read", "desktop ID not installed"} {
+		if strings.Contains(e2.out.String(), unwanted) {
+			t.Errorf("fresh start after fixing ghost.desktop logged %q:\n%s", unwanted, e2.out.String())
+		}
+	}
 }
 
 // The old form of an input is logged with its own message and attributes, at
