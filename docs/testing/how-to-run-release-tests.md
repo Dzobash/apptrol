@@ -25,20 +25,26 @@ commit runs/vX.Y.Z-rcN.md
   `service.version`.
 - **The controller:** a Korg nanoKONTROL2 in CC mode, buttons *Momentary*, LED mode
   *External* ([install guide](../install.md)).
-- **Tools:** `mpv` (the test tones), `pactl` (the virtual microphone), `notify-send` (the
-  Record launcher of the `full-layout` fixture).
+- **Tools:** `pactl` (the virtual microphone), `notify-send` (the Record launcher of
+  the `full-layout` fixture), and `mpv` (only for cases that request a test tone with
+  `--tone`).
 - **Hearing safety:** set the system volume to about 20 % and do not wear headphones for
-  the first case. The test tones are quiet sine tones, turned down to 40 % inside mpv,
-  and no general fixture goes above 100 %. Only a case that tests amplification
+  the first case. Fixtures start **silent by default** (#226); only cases that need sound
+  request `--tone a|b|both`:
+  - **Tone A (`apptrol-test-a`):** soft low-passed pink noise (`mpv --volume=65`)
+  - **Tone B (`apptrol-test-b`):** gentle 330 Hz tremolo hum (`mpv --volume=88`)
+
+  No general fixture goes above 100 %. Only a case that tests amplification
   (`max_volume` above 100) uses a fixture that does, and says so in its setup
   ([Hearing safety](../config.md#hearing-safety)).
 
   ```text
-  sine tone ─► mpv --volume=40 ─► stream volume (Apptrol) ─► system volume ~20 % ─► speakers
+  gentle tone (opt-in) ─► mpv internal volume ─► stream volume (Apptrol) ─► system volume ~20 % ─► speakers
   ```
 
-  On the first case, check your desktop's volume settings: `apptrol-test-a` shows the
-  slider's value, not 40 %. If it shows 40 %, note it in the run record.
+  On the first case that starts tone A, check your desktop's volume settings:
+  `apptrol-test-a` shows the slider's value, not mpv's internal 65 %. If it shows 65 %,
+  note it in the run record.
 - **Make a run record:** copy [runs/template.md](runs/template.md) to a file named after
   the tag of the candidate you test, `runs/vX.Y.Z-rcN.md` (e.g. `runs/v0.2.2-rc1.md`),
   and fill in the header. One record per tested candidate: a second candidate gets its
@@ -83,12 +89,17 @@ v0.2.2:  CFG-06 HW-08 INPUT-03 MEDIA-01 MUTE-07 SVC-11
 1. **Apply the fixture** named on its `Config:` line, unless it is `none` or already in place:
 
    ```bash
-   docs/testing/apply-fixture.sh two-apps
+   docs/testing/apply-fixture.sh two-apps               # silent by default (#226)
+   docs/testing/apply-fixture.sh two-apps --tone both   # start tone A and tone B
+   docs/testing/apply-fixture.sh --tone a               # switch tones without resetting state
+   docs/testing/apply-fixture.sh --tone off             # stop tones without touching the fixture
    ```
 
    The first time, it moves your `config.toml` and `state.json` aside; every fixture then
-   starts with an empty saved state, two test tones (`apptrol-test-a` at 440 Hz,
-   `apptrol-test-b` at 660 Hz) and a virtual microphone (`apptrol-test-mic`).
+   starts with an empty saved state, a virtual microphone (`apptrol-test-mic`), and no
+   sound unless `--tone` asks for one. You can also run
+   `docs/testing/release-helper.sh preflight [--deb <path>]` before touching the
+   controller, and `mark` / `check` around individual steps.
 2. **Do the setup**, then **each step**: one action, then check what follows the `→`.
 3. **Write the result** in the run record: `Pass`, `Fail` or `Blocked`
    ([what each means](#what-passed-means)), with a note for anything but a plain pass.
