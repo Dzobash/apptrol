@@ -4,11 +4,19 @@ These developer checks exercise agent permissions and the runner's restrictions
 without changing the installed service. Real systemd checks use the fixture in
 `test/container/valid.toml`.
 
+`Scope:` is optional (default `release`). In this file, `Scope: release` marks cases
+that verify the shipped binary and packages (run per
+[ADR 0032](../../adr/0032-patch-releases-test-what-changed.md): all on MINOR, smoke
+set plus changed requirements on PATCH); `Scope: dev-tooling` marks contributor, CI
+and agent-tooling cases that run only when their listed trigger paths changed since the
+last release.
+
 ### TC-QA-001 — Recipe flags and environment cannot widen container access
 
 Covers: QA-16 · Phase 1.6
 Config: none (developer tool check)
 Type: Automated
+Scope: dev-tooling (triggers: `test/container/`)
 Test: `TestQA16_RecipeMountsEnvironmentAndFlags`, `TestQA16_BadRecipesRefused`, `TestQA16_SymlinkRecipeRefused`, `TestQA16_SharedLockRefusesSymlinks`, `TestQA16_SharedLockRefusesSymlinkSwappedInAfterCheck`
 
 ### TC-QA-002 — Agent configurations block typed container commands
@@ -16,6 +24,7 @@ Test: `TestQA16_RecipeMountsEnvironmentAndFlags`, `TestQA16_BadRecipesRefused`, 
 Covers: QA-15, QA-16 · Phase 1.6
 Config: none (developer tool check)
 Type: Automated
+Scope: dev-tooling (triggers: `.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`, `opencode.jsonc`)
 Test: `TestQA16_ContainerCommandsBlocked`, `TestQA15_DenyParity`, `TestQA15_VibeSharedPolicy`, `TestQA15_OpenCodeSharedPolicy`
 
 ### TC-QA-003 — Rootless systemd reports each Status transition
@@ -23,6 +32,7 @@ Test: `TestQA16_ContainerCommandsBlocked`, `TestQA15_DenyParity`, `TestQA15_Vibe
 Covers: QA-16, SVC-13 · Phase 1.6
 Config: `test/container/valid.toml` (container-only fixture)
 Type: Manual
+Scope: release
 
 **Setup**
 - [ ] Rootless Podman is installed, with delegated memory and pids cgroup controllers
@@ -43,6 +53,7 @@ Covers: QA-16, QA-17, SVC-13 · Phase 1.6
 Config: `test/container/valid.toml` (container-only fixture)
 Type: Manual
 Test: `TestQA17_InstallNeedsBothPackages`, `TestQA17_InstallUsesTheSameSandboxAsStatus`, `TestQA17_InstallPassesTheFullCommit`, `TestQA17_PickPackage`, `TestQA17_StatusPackageChecksBinaryRevision` (runner, package choice and version comparison with fixtures. The install itself needs real Podman.)
+Scope: release
 
 **Setup**
 - [ ] Rootless Podman is installed, with delegated memory and pids cgroup controllers
@@ -65,6 +76,7 @@ Covers: QA-16 · Phase 1.6
 Config: none (CI summary check)
 Type: Manual
 Test: `TestQA16_SystemdSummaryAudit`, `TestQA16_SystemdSummaryWorkflow` (synthetic audits and workflow wiring; the rendered summary needs CI)
+Scope: dev-tooling (triggers: `.github/workflows/ci.yml`, `.github/scripts/systemd-summary.sh`)
 
 **Setup**
 - [ ] Open a PR's CI run and its `Systemd in containers` job
@@ -86,6 +98,7 @@ Covers: QA-16, QA-18 · Phase 1.6
 Config: none (developer tool check)
 Type: Manual
 Test: `TestQA18_CleanRemovesOnlyKeptRunsAndLogs`, `TestQA18_CleanWithNothingKeptStillRecords`, `TestQA18_CleanNeverFollowsLinks`, `TestQA18_CleanRefusesLinkedFolders`, `TestQA18_CleanOneFailureDoesNotStopTheRest`, `TestQA18_CleanAuditLabelIsData`, `TestQA18_CleanWaitsForARunInProgress`, `TestQA18_CleanLooksAgainAfterTheLock`, `TestQA18_CleanLeavesFoldersWithMounts` (names, links, lock, mounts, audit and the Podman calls against a fake Podman; the sub-UID files need real Podman)
+Scope: dev-tooling (triggers: `test/container/`, `Makefile` `test-clean` target)
 
 **Setup**
 - [ ] Rootless Podman is installed, as for TC-QA-003
@@ -121,6 +134,7 @@ Covers: QA-16 · Phase 1.6
 Config: `test/container/valid.toml` (container-only fixture)
 Type: Manual
 Test: `TestQA16_RunsDefaultIsOneRunPerDistro`, `TestQA16_RunsRepeatsEachDistro`, `TestQA16_RunsCeilingIsEight`, `TestQA16_RunsStopAfterTheFirstFailure`, `TestQA16_BadRunsRefused` (count, slots, the ceiling of 8, stop after a failure, refused values and Podman's arguments against a fake Podman; real timing needs real Podman)
+Scope: dev-tooling (triggers: `test/container/`, `Makefile` `test-systemd` target)
 
 **Setup**
 - [ ] Rootless Podman is installed, as for TC-QA-003
@@ -142,6 +156,7 @@ Test: `TestQA16_RunsDefaultIsOneRunPerDistro`, `TestQA16_RunsRepeatsEachDistro`,
 Covers: QA-15 · Phase 1.6
 Config: none (developer tool check)
 Type: Automated
+Scope: dev-tooling (triggers: `.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`, `opencode.jsonc`)
 Test: `TestQA15_AgentCommandListsMatch`, `TestQA15_ChangesOutsideTheCheckoutAsk`, `TestQA15_VibeSharedPolicy`, `TestQA15_RequiredReadersAndSandboxScope`, `TestQA15_NoBranchSwitchBeforeADelete`, `TestQA15_MustAskRejectsBroadAndNarrowAllows`, `TestQA15_ExactT3Grants`, `TestQA15_MalformedVibeConfig`, `TestQA15_OpenCodeSharedPolicy`, `TestQA15_OpenCodeExactT3Grants`, `TestQA15_OpenCodeLastMatchWins`, `TestQA15_MalformedOpenCodeConfig`
 
 File checks only: no GitHub change, container or service runs, and they do not show
@@ -153,6 +168,7 @@ Covers: QA-15, QA-16 · Phase 1.6
 Config: none (developer tool check)
 Type: Manual
 Test: `TestQA15_OpenCodeSharedPolicy`, `TestQA15_OpenCodeExactT3Grants` (the file's rules only; whether the installed OpenCode reads `opencode.jsonc` needs this case)
+Scope: dev-tooling (triggers: `opencode.jsonc`)
 
 Without the file, or with a format it does not read, OpenCode allows everything and
 shows no error, so only these steps show that the rules apply

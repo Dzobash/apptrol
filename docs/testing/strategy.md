@@ -16,6 +16,14 @@ example                "pressing S again ends solo"        "S1 goes dark and bot
 when it fails          before merging                      before releasing
 ```
 
+The line is drawn by who can check the result: the **computer** checks the CLI, the
+packages, PipeWire and the logs — in the automated tests on every push and (once
+follow-up PR 2 lands) in `release-helper.sh` at release time — while the **human** does
+the physical controller actions and judges the LEDs, the sound and the feel. New and
+migrated manual cases use a guided format for this split: `**Do**` for the human,
+`**See & Hear**` for human observables, and `**Auto-check**` naming the read-only check
+for the computer (the [case format](cases/README.md)).
+
 ## What is automated
 
 Everything that can be decided without hardware, a desktop or a person (QA-07, QA-10):
@@ -58,8 +66,11 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 
 1. The automated tests pass (they gate every merge).
 2. A release candidate is installed, and the manual cases are run with
-   [fixtures](fixtures/): fixed configurations, applied by `apply-fixture.sh`, with two
-   quiet test tones from mpv as the sound sources. Every run starts from the same setup.
+   [fixtures](fixtures/): fixed configurations, applied by `apply-fixture.sh`. Every
+   run starts from the same setup. Today `apply-fixture.sh` still starts two 440/660 Hz
+   sine tones; follow-up PR 2 (#226) switches fixtures to silent by default with opt-in
+   `--tone a|b|both` using owner-approved gentle tones (soft low-passed pink noise for
+   A and a 330 Hz soft tremolo hum for B).
 3. One **exploratory charter** per release: a short, open session looking for what no case
    describes.
 4. The results are recorded in `runs/vX.Y.Z-rcN.md`, one record per tested candidate,
@@ -67,6 +78,18 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 
 The steps are in [Running the release tests](how-to-run-release-tests.md); the case
 format is in [Test cases](cases/README.md).
+
+## Scopes: release and dev-tooling
+
+Cases carry an optional `Scope:` line. `Scope: release` (the default when omitted)
+checks the shipped binary and packages: all release cases run on a MINOR release, and
+the smoke set plus changed-requirement cases run on a PATCH release
+([ADR 0032](../adr/0032-patch-releases-test-what-changed.md)). `Scope: dev-tooling`
+checks contributor, CI or agent tooling instead, and runs only when its listed trigger
+paths changed since the last release — `test/container/`, `Makefile` container targets,
+`.github/workflows/`, `.github/scripts/systemd-summary.sh`, or an agent permission
+config (`.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`,
+`opencode.jsonc`). The dev-tooling cases live in [qa.md](cases/qa.md).
 
 ## Keeping the cases current
 
