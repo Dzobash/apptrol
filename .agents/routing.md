@@ -74,7 +74,9 @@ Use confirmed subscription groupings to distribute load. Do not infer remaining 
 
 ## 3. Routing Table
 
-Use the first eligible route. Use alternates for parallel work, unavailability, or maker independence. Apply the selection and isolation rules in Sections 4–6.
+Use the first eligible route. Use alternates for parallel work, unavailability, or maker independence. Apply the selection and isolation rules in Sections 4–6, including the Section 6 data gate before choosing any **Preview** route.
+
+When these writing or research rows overlap, match repetitive docs edits or simple text transforms first, then focused technical writing or bounded technical research, then general docs or research. Risk requirements and hard rules take precedence over task fit.
 
 | Task | First choice | Alternates |
 |---|---|---|
@@ -85,16 +87,16 @@ Use the first eligible route. Use alternates for parallel work, unavailability, 
 | Standard implementation | `sol@high` | `sonnet@high`, `neon@medium` |
 | Bounded implementation, small fixes, scaffolding or scripts | `glm@high` or `glm@low` by complexity | `m5-flash@high`, `large4@high` / `large4@medium`, `deepseek@high` / `deepseek@low`, `hydrogen@medium`, `haiku@high`, `neon@low` for overflow |
 | Bounded tests for existing code | `glm@high` or `glm@low` by complexity | `m5-flash@high`, `hydrogen@medium`, `haiku@high`, `large4@medium` |
-| General docs, README, comments | `large4@medium` for routine work or `large4@high` for focused writing | `terra@medium`, `haiku@high`, `sol@high` |
-| Focused technical writing or bounded technical research | `m5-flash@high` | `large4@high`, `terra@medium` or `haiku@high` for writing, `neon@medium` or `sonnet@high` for research, `sol@high` |
 | Repetitive docs edits or simple text transforms | `m5-nano@low` or `m5-nano@high` by complexity | `large4@medium`, `haiku@high`, `terra@medium` |
+| Focused technical writing or bounded technical research | `m5-flash@high` | `large4@high`, `terra@medium` or `haiku@high` for writing, `neon@medium` or `sonnet@high` for research, `sol@high` |
+| General docs, README, comments | `large4@medium` for routine work or `large4@high` for focused writing | `terra@medium`, `haiku@high`, `sol@high` |
 | Codebase exploration or mapping | `sol@high` | `haiku@medium`, `neon@medium` for larger codebases, `deepseek@high` for a bounded investigation |
 | Focused investigation or isolated fix | `deepseek@high` | `m5-flash@high`, `glm@high`, `sonnet@high`, `sol@high` |
 | General web or documentation research | `sol@high` | `neon@medium`, `sonnet@high`, `large4@high` for bounded research |
 | Tool-heavy automation or long reports | `sol@high` | `neon@medium`, `sonnet@high` |
 | Current news, trends, or X/social information | `grok@medium` | `sol@high` or `hydrogen@medium` with web search for news |
 | Bulk text extraction or classification | `m5-nano@low` or `m5-nano@high` by complexity | `glm-flash@low`, `haiku@medium`, `hydrogen@medium`, `terra@medium` |
-| Visual document inspection | `glm-flash@low` | `glm-flash@high` for demanding bounded analysis, `terra@high`, `opus@high` |
+| Visual document inspection | `glm-flash@low` | `glm-flash@high` for demanding bounded analysis, `haiku@medium`, `hydrogen@medium`, `terra@medium` |
 | Screenshots, UI, diagrams, visual checks | `terra@high` | `opus@high`. For bounded chart or document analysis, `glm-flash@high`. |
 | Browser or computer use | `terra@high` | `opus@high` |
 | Non-English text or translation | `large4@high` for focused work or `large4@medium` for routine work | `sol@high`, `sonnet@high` |
@@ -119,6 +121,7 @@ Use the first eligible route. Use alternates for parallel work, unavailability, 
    Files to read/edit:
    Do not touch: <repository restrictions from AGENTS.md and task-specific boundaries>
    Allowed commands and approval gates: <applicable rules from AGENTS.md and owner instructions>
+   Preview data scope and approval: <permitted scope and any applicable owner approval per Section 6, without sensitive details>
    Commit trailer: Co-Authored-By: <exact string from Section 1>
    How to verify:
    Report: commit SHA, what changed, checks run, checks NOT RUN, missing files or tools
@@ -157,7 +160,12 @@ These apply before tiers, alternates, or retries.
 - **Irreversible or external actions** (pushes, PRs or issues, deploys, payments, emails, production data, deleting unmerged resources) require explicit owner approval under `AGENTS.md` and may be executed only through `opus@high`, `neon@high`, or `sol@xhigh`. Hosted Claude alternatives do not inherit this permission. A coordinator outside these routes must hand off only the authorized action to an approved eligible agent, preserving the exact reviewed SHA and all applicable gates. If none is approved, pause for the owner.
 - **Vibe work stays bounded and immediately verifiable.** Vibe has no long autonomous runs, browser or computer use, or external actions.
 - **Grok is Cursor-only for current or social information.** Use `grok@medium` for that purpose. Grok has no coding, review, browser, or computer-use role.
-- **Data boundaries:** Apply the receiving repository's `AGENTS.md` to every route. Apply its preview data gate to every route tagged **Preview**, including when selecting an alternate or assigning shared context. Keep secrets out of all models and prompts. Permanent personal or customer data may go only to a local model running on the owner's machine and only if the repository permits it.
+- **Data boundaries:** Apply the receiving repository's `AGENTS.md` to every route. Keep secrets out of all models and prompts. Permanent personal or customer data may go only to a local model running on the owner's machine and only if the repository permits it.
+- **Preview data gate:** Routes tagged **Preview** may access only public project material unless the owner explicitly approves the specific route for the short-lived private project material in scope. Public project material must be free of confidentiality restrictions and embargoes and either already published or intended for public release. Establish that status for unpushed work before treating it as public. This default applies even when the receiving repository's `AGENTS.md` has no preview clause. Follow all stricter repository privacy rules. [AGENTS.md §1](../AGENTS.md#1-boundaries)
+  - Before every launch on a Preview route, including first choices, alternates, and retries, the coordinator must establish from permitted evidence that everything reachable meets this gate and the repository's rules. Use verified isolation or access limits, known data scope, or both. A public task, a clean working tree, and zero parent history are insufficient to establish the reachable scope.
+  - Account for prompts, shared context, all accessible checkouts and worktrees, ignored files such as those under `.tmp/`, and all tool access. Worktrees share Git refs, objects, and stashes, including refs to local branches beyond the checked-out branch. Include grants such as Vibe's T3 thread search, thread read, and project read tools, which can expose context from work by other models.
+  - Keep the check within existing boundaries. Do not open restricted files or private threads or scan for secrets to establish eligibility. If the check fails or the reachable scope is uncertain, use an eligible non-preview route or pause if none is eligible. Never broaden access to make a route eligible.
+  - Record the basis for the check, the data class, and any route- and scope-specific owner approval in the plan. Include the permitted data scope and any applicable approval in the Section 4 brief. Keep sensitive details out of both.
 
 ## 7. Periodic Benchmark Reference
 
@@ -173,6 +181,8 @@ Recheck these historical figures periodically. Use Sections 1–6 for day-to-day
 
 ### Mistral 5 preview snapshot checked 2026-12-19
 
+The scores in both benchmarks apply to the tested settings. Use Sections 1–6 to determine route and effort eligibility.
+
 - Mistral 5 Flash and Mistral 5 Nano entered public preview on 2026-12-17. [Mistral release announcement](https://mistral.ai/news/mistral-5/)
 - **Artificial Analysis Intelligence Index.** Rounded scores at `max` were 40 for Flash and 36 for Nano. [Artificial Analysis model results](https://artificialanalysis.ai/articles/mistral-5-flash-and-nano)
-- **Artificial Analysis Coding Agent Index v2.1.** In Vibe, Flash scored 43 at `max`, Large 4 scored 41 at `high`, and Nano scored 31 at `max`. Apply these figures only to the tested settings. [Artificial Analysis Vibe results](https://artificialanalysis.ai/agents/coding-agents/comparisons/opencode-vs-mistral-vibe)
+- **Artificial Analysis Coding Agent Index v2.1.** In Vibe, Flash scored 43 at `max`, Large 4 scored 41 at `high`, and Nano scored 31 at `max`. [Artificial Analysis Vibe results](https://artificialanalysis.ai/agents/coding-agents/comparisons/opencode-vs-mistral-vibe)
