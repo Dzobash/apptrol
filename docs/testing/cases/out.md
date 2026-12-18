@@ -571,3 +571,52 @@ channel behavior with deterministic hooks. Real-server coverage is in
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-OUT-011 — Real speakers and headphones: a listening pass on the output controls
+
+Covers: OUT-01, OUT-02, OUT-03, OUT-05, OUT-06, OUT-07, OUT-10, OUT-13, SOLO-03 · Phase 1.6
+Config: outputs-table (plus your real outputs, matched by hand)
+Type: Manual
+Scope: release
+Was: H-52, H-53, H-54
+
+**Hearing safety:** turn the speakers' own knob or amplifier low first, keep headphones
+off, and put the output's slider at the bottom before saving. In the desktop's sound
+settings, put the headphones' volume low and keep them off your ears until the step says
+so.
+
+**Do**
+- [ ] Put your real speakers on slider 7: add `[outputs.speakers]` with
+  `match` = part of their name from `apptrol list` and `max_volume = 100`, save; play music
+- [ ] Move slider 7 slowly from the bottom up to the middle, then down; with slider 7 in
+  the middle, change the volume with the volume keys
+- [ ] With the speakers on slider 7 and music playing: press M7, press S7, press M7 again;
+  then solo an app on another column with its S
+- [ ] Add `[outputs.main]` with `device = "default"` on slider 6, save; play music on the
+  speakers; move slider 6 to the middle. Choose the headphones in the desktop's sound
+  settings; put them on and listen before touching slider 6; then move slider 6 a little.
+  Press M6, choose the speakers again, press M6
+
+**See & Hear**
+- [ ] The desktop's volume settings show the speakers' volume following slider 7 (about
+  50 % in the middle), and the music gets louder and quieter with it; the apps' own volumes
+  do not move. The volume keys' change stays until slider 7 is moved again. Left/right
+  balance is preserved; the loudest channel follows the control (TC-OUT-010)
+- [ ] M7 lights and the music stops; S7 does nothing and stays dark; the second M7 brings
+  the music back and M7 goes dark. An app solo on another column silences the other apps
+  but not the speakers, and S7 and M7 stay dark
+- [ ] The music moves to the headphones at their own low volume: slider 6's middle is not
+  put on them until slider 6 moves, and then it is. M6 mutes the headphones; after
+  switching back, M6 stays lit and the speakers are muted (the mute moves with the control),
+  and the headphones are unmuted again; the second M6 brings the music back on the
+  speakers at the volume they had before
+
+**Auto-check**
+- [ ] `release-helper.sh mark`, then move slider 7 / press M7 / switch the default, then
+  `release-helper.sh check --expect-log 'output matched|default output changed|default output keeps its volume until the control is moved' --sink <speakers sink>` →
+  the matches and default switches are logged with `apptrol.device.selected_by=match` and
+  `apptrol.device.previous_name`; the sink reports its volume and mute
+
+**Result:** Pass / Fail / Blocked
+**Notes:** Use `<speakers sink>` / `<headphones sink>` placeholders in the run record;
+no real device names.

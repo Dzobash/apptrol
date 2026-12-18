@@ -17,8 +17,8 @@ when it fails          before merging                      before releasing
 ```
 
 The line is drawn by who can check the result: the **computer** checks the CLI, the
-packages, PipeWire and the logs — in the automated tests on every push and (once
-follow-up PR 2 lands) in `release-helper.sh` at release time — while the **human** does
+packages, PipeWire and the logs — in the automated tests on every push and in
+`release-helper.sh` at release time — while the **human** does
 the physical controller actions and judges the LEDs, the sound and the feel. New and
 migrated manual cases use a guided format for this split: `**Do**` for the human,
 `**See & Hear**` for human observables, and `**Auto-check**` naming the read-only check
@@ -65,12 +65,12 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 ## How a release is tested
 
 1. The automated tests pass (they gate every merge).
-2. A release candidate is installed, and the manual cases are run with
-   [fixtures](fixtures/): fixed configurations, applied by `apply-fixture.sh`. Every
-   run starts from the same setup. Today `apply-fixture.sh` still starts two 440/660 Hz
-   sine tones; follow-up PR 2 (#226) switches fixtures to silent by default with opt-in
-   `--tone a|b|both` using owner-approved gentle tones (soft low-passed pink noise for
-   A and a 330 Hz soft tremolo hum for B).
+2. A release candidate is installed, and the manual cases are run in the passes of the
+   [release runbook](journeys.md) with [fixtures](fixtures/): fixed configurations,
+   applied by `apply-fixture.sh <fixture> [--tone a|b|both|off]`. Every run starts from
+   the same setup. Fixtures are silent by default (#226); a case that needs sound requests
+   an owner-approved gentle tone with `--tone` (soft low-passed pink noise for A, a
+   330 Hz soft tremolo hum for B).
 3. One **exploratory charter** per release: a short, open session looking for what no case
    describes.
 4. The results are recorded in `runs/vX.Y.Z-rcN.md`, one record per tested candidate,
