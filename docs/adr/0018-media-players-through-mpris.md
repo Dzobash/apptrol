@@ -245,10 +245,13 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   closed connection before `DesktopDisconnected` (DESK-02), and an event still waiting
   for room in the event channel is dropped when the connection closes (one whose send
   happens at the very moment of the close may still go out, as one sent an instant
-  earlier would, and `DesktopDisconnected` follows it); a call that
+  earlier would, and `DesktopDisconnected` follows it); a call (whether a property
+  read or the owner check) that
   failed on the connection itself (neither the bus's answer nor a timeout, e.g. a
   failed write) is not published either, and it ends the session so the reconnect's
-  scan finds the player again; an error the bus answered, or no answer within `confirmTimeout`
+  scan finds the player again (while a non-connection `PlaybackStatus` read error is
+  logged at debug and still publishes the player without a status until its first
+  `PropertiesChanged`); an error the bus answered, or no answer within `confirmTimeout`
   (250 ms), while the session is alive publishes the player (fail-open; debug `media player owner
   check failed; publishing it`), so discovery never dies when the bus daemon itself
   fails or stalls (neither a slow player nor descheduling during the read can force
@@ -279,7 +282,9 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   name, already counted as playing, and another player started before it would count
   as the last one started for the media keys and R (MEDIA-06, MEDIA-07). During the
   startup scan each name keeps its own read: the other names were read too, before the
-  queued changes as well.
+  queued changes as well. A name the scan left waiting (not ready yet) is published
+  later by a retry, after the scan, and then takes its program's status, as any name
+  added after the scan does.
   Known limits:
   - **Players that start during the startup scan:** the scan reads each player at a
     different moment, after changes that are still queued. A player read as playing
