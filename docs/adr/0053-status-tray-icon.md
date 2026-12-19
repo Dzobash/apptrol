@@ -191,10 +191,12 @@ level or text changes ─▶ NewStatus("…") / NewIcon / NewAttentionIcon / New
   its own to the event loop or the shutdown. **Limit of the shared connection
   (ADR 0017):** a stalled session-bus socket blocks every writer on it — godbus
   serialises sends — so media commands wait behind a blocked tray write just as they
-  already wait behind each other; this exposure is not new. Shutdown stays bounded by
-  the service's existing wait for its goroutines. *Test:* a withheld watcher reply
-  leaves the event loop and a media command running; with a blocked fake send, the
-  shutdown still ends within the service's existing bound.
+  already wait behind each other — the event loop sends media commands inline
+  (ADR 0018), so during such a stall a media press can hold the loop, and shutdown
+  with it, exactly as it can today. This exposure is not new and this record does
+  not fix it. *Test:* a withheld watcher reply leaves the event loop and a media
+  command running; the event loop never waits for a tray reply; a blocked fake send
+  is documented as the known limit (no test promises more).
 - Property calls run on godbus's goroutine and read the snapshot, never mixer state.
 - A tray failure never affects audio, LEDs, players or notifications.
 - **With ADR 0052 (as updated on 2026-12-19, the same day):** closing the LED-12
@@ -214,7 +216,7 @@ All records carry `apptrol.component=desktop`; new attributes get a constant in
 | debug | `no status notifier watcher; tray icon waits` | once per session-bus connection |
 | debug | `tray icon registration failed` | `error.type=tray_register_failed`, `exception.message` (fixed local value, LOG-12) |
 
-### 7. Requirements (proposed, `docs/requirements.md` §4.16)
+### 7. Requirements (`docs/requirements.md` §4.16)
 
 TRAY-01 … TRAY-07, one per point above: the item and no menu (1); the three levels
 and their conditions (2); the text (3); the icons (4); registration and
@@ -230,8 +232,8 @@ re-registration (5); never blocking and never affecting audio (5); logging (6).
    watcher on a private bus (`dbus-run-session`, QA-13): late watcher; an owner that
    appears between the match and `GetNameOwner`; owner change with an old
    registration reply still outstanding; session reconnect; level changes and the
-   grace expiry; no watcher; a failed registration; a withheld watcher reply and a
-   blocked send that leave the event loop running; `GetAll` returning one snapshot.
+   grace expiry; no watcher; a failed registration; a withheld watcher reply that
+   leaves the event loop running; `GetAll` returning one snapshot.
 3. Manual cases in `docs/testing/cases/` and a check on KDE and on GNOME with the
    AppIndicator extension, together with ADR 0052's trials (#116).
 
