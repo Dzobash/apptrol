@@ -78,7 +78,10 @@ There is also a second unplug window: between the physical unplug and the read l
 `ControllerDisconnected` that follows reports the unplug through the existing tray
 condition. (Hedge: the write-side errno is not hardware-verified — it is inferred from
 the same `reason()` classification the read side uses, not from a controlled
-unplug-while-writing trial on real hardware.) The fact comes from frame delivery, not
+unplug-while-writing trial on real hardware.) *Implementation note (not a MUST):*
+`rawmidi.reason()` is unexported and returns a string, so the ENODEV/EOF rule needs an
+exported classifier (e.g. `rawmidi.IsUnplug(error) bool`) that the service can call.
+The fact comes from frame delivery, not
 from raw per-call `SetLED` errors or the controller's per-call `lastWriteErr`. It is
 independent of
 whether any microphone opens; it is never inferred from microphone behaviour. Both
@@ -201,15 +204,19 @@ failing, M keeps its previous state, so the indicator can disagree with the micr
 
 **Owner decision (2026-12-19, after a five-model council): Option A with cough model
 A1.** A deliberate mic open is rejected while the column's "M on" cannot be sent. The
-mic stays muted. Recovery never opens the mic by itself. After a complete frame
-succeeds, the user must act again.
+mic stays muted. Recovery never opens the mic by itself. **The gate is per-press:** the
+open goes ahead exactly when that press's direct M-on write succeeds — the gate is the
+result of that write, not the incident state, so the incident (warning, tray line) can
+stay active while a press whose M-on write succeeded opens the mic. A press whose M-on
+write fails is rejected until an M-on write for that column succeeds.
 
 **Cough model A1 (decided).** When the S release at the end of a cough cannot get M-on,
 the mic is latched muted as a user mute (`m.muted[c] = true`). The release still ends
 the cough (`held[S]` is cleared). The latched mute is saved (STATE-01/03), so it
 survives a restart, which is the safe direction. It ends M talk_over (ADR 0020 §2,
-INPUT-04). One fresh M press after recovery reopens the mic. An M press DURING the
-fault while latched is gated like any other open, so it does not reopen.
+INPUT-04). One fresh M press whose M-on write succeeds reopens the mic. An M press
+while latched is gated like any other open: it reopens only when its own direct M-on
+write succeeds, not because the incident cleared.
 
 **Council rules (rules of the decision):**
 
@@ -222,38 +229,55 @@ fault while latched is gated like any other open, so it does not reopen.
    normally, at most the 100 ms `defaultLEDWriteTimeout`
    (`internal/controller/rawmidi/device.go`). An unrelated LED failure (e.g. S1) cannot
    block M8, because the M-on write does not queue behind other LEDs in `d.order`.
+   *Implementation note (not a MUST):* `Driver.sent` is unexported and nothing outside
+   the driver sets it, so rule 1 needs a small new exported driver method that writes
+   one LED directly and updates the cache; on failure that method forgets M's cache
+   entry (`delete(d.sent, led)`) like `Draw` does (`internal/leds/driver.go`).
 
 2. **Backoff fails fast.** While the driver is in backoff (`retryAt`, up to 3.2 s;
    `internal/leds/driver.go`), a gated open does not wait. It makes the single direct
    M-on attempt from rule 1 — the same direct `SetLED` write, not a frame `Draw()` —
    because rule 1 already bounds the wait to one write and only a direct attempt can
    learn whether M-on can be sent right now; rejecting without any attempt would deny an
-   open that one write could have permitted. It never waits out the backoff.
+   open that one write could have permitted. It never waits out the backoff. This
+   "never waits" means the open is never queued behind recovery (see "What never waits
+   on MIDI" below): a direct attempt costs at most one bounded write — about 102 ms
+   (one 2 ms `defaultLEDGap` plus the 100 ms `defaultLEDWriteTimeout`,
+   `internal/controller/rawmidi/device.go`) — of event-loop time. A direct write's
+   failure does not change the driver's retry schedule (`retryAt`/`retryDelay`,
+   `internal/leds/driver.go`), and its success does not reset the backoff. One direct
+   attempt per human press, so at most about the driver's own first backoff step rate.
 
 3. **Every rejected open is logged** at warning level, as one fixed message with the
-   column, following LOG-12 style: `microphone open rejected; LED output is failing`
-   with the column attribute (LOG-14). This corrects the "no new log messages" wording
-   in sections 1 and 3: exactly one new warning-level message is added (the
-   rejected-open record above), and the one new fixed `apptrol.tray.reason` value is
-   `led_output_failing` (section 3). *Implementation note (not a MUST):* the first
-   rejected press after the popup was dismissed MAY re-show the popup.
+   column: `microphone open rejected; LED output is failing`. The record carries
+   LOG-14's existing attributes (layout, control, app, button) and, as an error record,
+   the existing `error.type=led_failed` (LOG-12) — no new attribute keys. This corrects
+   the "no new log messages" wording in sections 1 and 3: exactly one new warning-level
+   message is added (the rejected-open record above), and the one new fixed
+   `apptrol.tray.reason` value is `led_output_failing` (section 3). *Implementation
+   note (not a MUST):* the first rejected press after the popup was dismissed MAY
+   re-show the popup.
 
 4. **Other open paths are covered.** S held → M press → S release during a fault must
    not open the mic: the S release is gated like any other open, and A1 latches
    (`m.muted[c] = true`). A config reload that would reopen a muted mic is also gated:
-   for example a `hold_to_talk` → `mute` change (which drops the saved M mute,
-   INPUT-03) or a `cough` → `off` change (which ends the held cough, INPUT-07) must not
-   reopen the mic while its M-on cannot be sent; the minimal rule is that any
-   configuration-driven transition that would make the mic live is subject to the same
-   M-on-first gate as a button press.
+   for example a `hold_to_talk` → `mute` change (the held mute ends when the column
+   leaves `hold_to_talk`, and `dropHoldToTalkMutes` already deleted `m.muted[c]` when
+   the column entered `hold_to_talk` per INPUT-03, so no M mute remains) or a
+   `cough` → `off` change (which ends the held cough, INPUT-07) must not reopen the mic
+   while its M-on cannot be sent. A gated reload open latches `m.muted[c] = true` as a
+   saved user mute, the same way A1 latches on the S release. The minimal rule is that
+   any configuration-driven transition that would make the mic live is subject to the
+   same M-on-first gate as a button press.
 
-- **No queued unmute.** After recovery there is no spontaneous unmute — also not while
-  a hold-to-talk hold is still held; the user must act again with a fresh press. For an
+- **No queued unmute.** There is no spontaneous unmute when the incident clears — also
+  not while a hold-to-talk hold is still held; the user must act again with a fresh
+  press whose M-on write succeeds. For an
   M release in `mode = "hold_to_talk"`, letting go cancels any pending open intent:
-  that release always reaches its job (ADR 0051 §11, LED-11: "A button's release always
-  reaches its normal job"), so letting go applies the mute as usual and nothing stays
-  half-open. Under A1 the S release in `mode = "cough"` is gated too: its reopen is
-  withheld during the fault and the mic is latched muted instead (above).
+  that release always reaches its job (ADR 0051 §3 and §11, LED-11: "A button's release
+  always reaches its normal job"), so letting go applies the mute as usual and nothing
+  stays half-open. Under A1 the S release in `mode = "cough"` is gated too: its reopen
+  is withheld when its M-on write fails and the mic is latched muted instead (above).
 - Any in-flight handshake is bound to the current action and is cancelled by: a new
   press, a held release (such as releasing M in `hold_to_talk`), a lost or released
   controller, a configuration change or device switch, audio loss, and shutdown.
@@ -277,8 +301,8 @@ fault while latched is gated like any other open, so it does not reopen.
   caused by a failed write; outside unmutes remain governed by MUTE-07 (`mode = "mute"`)
   and INPUT-03 (`mode = "hold_to_talk"`).
 - *Costs:*
-  - **During a fault:** a deliberate open is rejected — the press does nothing audible
-    until output recovers and the user acts again.
+  - **When the M-on write fails:** a deliberate open is rejected — the press does nothing
+    audible until an M-on write for that column succeeds and the user acts again.
   - **Healthy-path latency (updated for rule 1):** a gated open waits for exactly one
     direct M-on write — about 1–2 ms normally (under 1 ms on USB full-speed plus at most
     one 2 ms `defaultLEDGap`), at most the 100 ms `defaultLEDWriteTimeout`
@@ -352,8 +376,9 @@ Proposed):
   new tray condition, order, and reason; add the LED write-fault incident and desktop
   warning requirement; and update `LED-04`, `LED-11` (ADR 0051 §3/§11 release rule),
   `INPUT-02`, `INPUT-04`, `INPUT-05`, `STATE-01` (whose "set with M, or taken over from
-  outside" wording also changes under A1: a cough S release can now set the saved user
-  mute), and `STATE-03` where the decided Option A with cough model A1 touches them.
+  outside" wording also changes under A1: a cough S release or a gated config-reload
+  open can now set the saved user mute), and `STATE-03` where the decided Option A with
+  cough model A1 touches them.
 
 ## Suggested regression coverage (narrative only; no tests are authored by this record)
 
@@ -366,8 +391,8 @@ Proposed):
 - An unrelated failed LED earlier in the same frame can delay M's write (the driver
   stops the frame at the first failure) — the fault is detected from any LED in the
   frame, not only from M.
-- A rejected press during the outage opens nothing, and at recovery there is no
-  spontaneous unmute — a fresh press is required; releasing a held `hold_to_talk` M
+- A press whose M-on write fails opens nothing, and when the incident clears there is
+  no spontaneous unmute — a fresh press whose M-on write succeeds is required; releasing a held `hold_to_talk` M
   cancels the pending intent. Releasing S in `mode = "cough"` while M is already muted
   is not an open; releasing S while M is not muted is gated and latches the mic muted
   as a user mute (A1, section 4). Mute, `hold_to_talk` re-mute, app/output controls,
