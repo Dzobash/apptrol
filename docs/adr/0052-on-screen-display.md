@@ -8,7 +8,9 @@ hands-on trials (one on KDE hardware, one in a GNOME VM,
 [#116](https://github.com/Dzobash/apptrol/issues/116)). Covers Phase 1.7's on-screen
 feedback, [#31](https://github.com/Dzobash/apptrol/issues/31). The owner decisions of
 2026-12-14 (route option A, OD-1 B, OD-2 A) are recorded under
-[Owner decisions](#owner-decisions-2026-12-14); the record itself stays Proposed until
+[Owner decisions](#owner-decisions-2026-12-14), and those of 2026-12-19 (how long the
+LED-12 warning stays) under
+[LED-12 warning lifetime](#led-12-warning-lifetime-decided-2026-12-19); the record itself stays Proposed until
 the trials and the owner's acceptance. Builds on ADR 0017
 (one session-bus connection, godbus, `internal/desktop`), ADR 0015 (the mixer has
 no clock), ADR 0021 point 4, ADR 0024 (screen states), ADR 0051 (§3.1 microphone
@@ -305,11 +307,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   `Notify(0)` shown by the daemon but unanswered at lock — one redacted copy is sent
   (item 5) and the named one closed when its reply comes (row 4); LED-12 call A
   timed out, retry B stored, B dismissed, then A's reply — row 4 closes A and the
-  warning is sent again (the LED-12 check); LED-12 call A timed out, retry B
-  stored, B dismissed while A has not replied — sent again at once (A no longer
-  counts as in flight); A timed out, retry B errors, then A's reply after its own
-  `NotificationClosed` during the error delay — nothing is sent until the 30 s
-  delay ends; a named update to stored id N times out, a newer name-free update to
+  warning is not sent again (B's dismissal **closed** it for this outage); LED-12
+  call A timed out, retry B stored, B dismissed while A has not replied — nothing
+  is sent, and A's late reply is closed by row 4; A timed out, retry B errors, then
+  A's reply after its own `NotificationClosed` during the error delay — closed:
+  nothing is sent, also after the 30 s delay ends; a named update to stored id N times out, a newer name-free update to
   N is answered, the screen locks, then the named reply comes — N is withdrawn on
   entry, one redacted copy is sent, the named reply is closed (row 3 or 4) and only
   the redacted copy remains; a lock during an outage leaves the LED-12 warning and
@@ -339,54 +341,84 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   due, the `no notification daemon` warning is logged once per outage. Its text names
   no app, target or device (e.g. "Audio server not reachable"), so OD-1 B has nothing
   to redact: it is the same while `locked`/`inactive`/`unknown` and `unlocked`, and a
-  screen-state change neither withdraws, replaces nor re-sends it. The warning
-  follows ADR 0051's outage lifecycle as one state, **due** or not; every reply to
-  one of its calls is handled by the reply table above:
+  screen-state change neither withdraws, replaces nor re-sends it. It is the only
+  notification of this record sent with **urgency critical** (the `urgency` hint,
+  byte 2) and **`expire_timeout = 0`** (never expire): the spec says critical
+  notifications should not expire automatically, Plasma sets a critical
+  notification's timeout to 0, and GNOME Shell gives a critical banner no timeout,
+  and shows it even with the banner setting off or while the desktop is busy or
+  fullscreen (Sources). Volume, mute and launcher
+  feedback keep the default urgency. **The user closing it is not suppression**
+  (owner decision 2026-12-19, [LED-12 warning lifetime](#led-12-warning-lifetime-decided-2026-12-19)):
+  no Apptrol rule drops it, but once the user has closed it — or the daemon expired
+  it anyway — it stays away until the next outage. The warning follows ADR 0051's
+  outage lifecycle as one state, **due** or not, plus one flag, **closed**; every
+  reply to one of its calls is handled by the reply table above:
   - it becomes **due** after the first `AudioLost` and 2 s without an `AudioSnapshot`,
-    and is sent then with `replaces_id = 0`;
-  - while due, it must be on screen. **One check** enforces this, and it is the
-    only place that re-sends the warning. It runs after every event that touches
-    the warning — a reply (any row of the table), a `NotificationClosed` for it, a
-    call error, a call timeout, an owner change, a daemon appearing, or the error
-    delay ending — and sends it with `replaces_id = 0` when **all** of these hold:
+    and is sent then with `replaces_id = 0`; **closed** starts false;
+  - **closed** becomes true when a `NotificationClosed` arrives from the owning
+    unique name for any copy of the warning that Apptrol did not close itself —
+    whatever the reason (1 expired, 2 dismissed, 3 closed by another caller, 4
+    undefined). The copies Apptrol closes itself (row 4 of the reply table, and the
+    withdrawal below) are remembered by id and owner, so their `NotificationClosed` does not set it. Once
+    true it stays true for the rest of the outage — an owner replacement, a daemon
+    appearing, a lock or a session-bus reconnect does not clear it;
+  - while due and not closed, it must be on screen. **One check** enforces this, and
+    it is the only place that re-sends the warning. It runs after every event that
+    touches the warning — a reply (any row of the table), a `NotificationClosed` for
+    it, a call error, a call timeout, an owner change, a daemon appearing, or the
+    error delay ending — and sends it with `replaces_id = 0` when **all** of these
+    hold:
     1. it is due;
-    2. it has no stored id;
-    3. no call for it is **in flight** — a call past its timeout no longer counts
+    2. it is not **closed**;
+    3. it has no stored id;
+    4. no call for it is **in flight** — a call past its timeout no longer counts
        here (its reply is still handled by the table when it comes, and row 4 closes
        that copy if a newer one was sent);
-    4. no **error delay** is running — after a call error the daemon showed
+    5. no **error delay** is running — after a call error the daemon showed
        nothing, and the next send waits 30 s;
-    5. fewer than two calls to the current owner have **timed out in a row** — the
+    6. fewer than two calls to the current owner have **timed out in a row** — the
        count is reset by any reply from that owner — success **or error**, since
        both prove it answers — by a `NotificationClosed` from it, and by a new
        owner; when the limit is reached the `notification not
        sent` line is logged.
-    This covers a close reported before its reply (row 3), a dismissed copy (also
-    while an older call is past its timeout), a copy closed by row 4, an owner
-    replacement and a daemon that appears when none was reachable. Its own initial
-    activation is not a reason to send: its call is still in flight. Residual
-    limit, documented: a daemon that shows the warning but never replies leaves at
-    most two copies on screen, which Apptrol cannot close (they expire or the user
-    dismisses them); a daemon that accepts the call but shows nothing
-    (fact 3) cannot be detected;
-  - it stops being **due** only when an `AudioSnapshot` ends the outage; then it is
+    This covers a copy closed by row 4, an owner replacement (a daemon restart
+    loses its copy: the warning is sent to the new owner, unless it was closed) and
+    a daemon that appears when none was reachable. Its own initial activation is
+    not a reason to send: its call is still in flight. Residual limit, documented:
+    a daemon that shows the warning but never replies leaves at most two copies on
+    screen, which Apptrol cannot close (the user closes them; closing either one
+    closes the warning for this outage); a daemon that accepts the call but shows
+    nothing (fact 3) cannot be detected;
+  - it stops being due only when an `AudioSnapshot` ends the outage; then it is
     withdrawn: `CloseNotification` with its stored id, owner-scoped, and its
     outstanding calls are marked, so a reply that comes later closes its copy
-    (row 4). This is the only withdrawal.
+    (row 4). This is the only withdrawal. **closed** is reset, so the next outage
+    sends a new warning.
+  The lasting signal for the rest of a closed outage is the status tray icon
+  (ADR 0053). This rule does not depend on it: Apptrol cannot tell whether a tray
+  icon is visible (plain GNOME has none), so the warning behaves the same with or
+  without one.
   *Test:* while `locked`, an audio outage on an all-microphone layout still opens the
   notification, with the same text as unlocked; locking and unlocking during an
   outage send nothing for it; with `[osd] enabled = false` and a daemon available it
-  still opens; under queue pressure (slow daemon, full queue) it is still delivered;
-  with no daemon at all it is logged once per outage and sent when one appears; its
-  own `Notify(0)` activating the daemon yields exactly one notification, not two;
-  delivered, then the daemon restarts during the same outage: it is re-sent to the new
-  owner; an `AudioSnapshot` withdraws it; an `AudioSnapshot` arriving before the first
-  reply closes that notification once the reply arrives, also when that first call
-  activated the daemon; a daemon that shows it and sends `NotificationClosed` before
-  its reply gets one re-send (row 3); a daemon that answers with an error gets a
-  re-send every 30 s and ends with one notification once it accepts; a daemon that
-  shows nothing and never answers gets exactly one re-send, then the log line; a
-  daemon that shows it and never answers ends with at most two copies.
+  still opens; it is sent with the `urgency` hint 2 and `expire_timeout` 0, and no
+  other notification of this record is; under queue pressure (slow daemon, full
+  queue) it is still delivered; with no daemon at all it is logged once per outage
+  and sent when one appears; its own `Notify(0)` activating the daemon yields exactly
+  one notification, not two; delivered, then the daemon restarts during the same
+  outage: it is re-sent to the new owner; delivered, dismissed (reason 2), then the
+  daemon restarts during the same outage: nothing is sent; delivered and expired
+  (reason 1): nothing is sent for the rest of the outage; a copy Apptrol closed by
+  row 4 sets nothing, and the warning is still shown; closed, then the outage ends
+  and a new one starts: a new warning is sent; an `AudioSnapshot` withdraws it; an
+  `AudioSnapshot` arriving before the first reply closes that notification once the
+  reply arrives, also when that first call activated the daemon; a daemon that shows
+  it and sends `NotificationClosed` before its reply: closed, no re-send (row 3); a
+  daemon that answers with an error gets a re-send every 30 s and ends with one
+  notification once it accepts; a daemon that shows nothing and never answers gets
+  exactly one re-send, then the log line; a daemon that shows it and never answers
+  ends with at most two copies.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -519,6 +551,40 @@ a safety warning, the only way to learn of an outage when no LED is left for it.
 the screen is `locked`/`inactive`/`unknown` it shows unchanged: its text names no
 app, target or device.
 
+### LED-12 warning lifetime (decided 2026-12-19)
+
+Before this decision the rules kept the LED-12 warning on screen for the whole
+outage: a dismissed copy was sent again at once. The owner decided against a
+warning that keeps coming back:
+
+- **Critical, once per outage.** It is sent as critical with `expire_timeout = 0`, so
+  KDE and GNOME keep it on screen until the user closes it or the outage ends.
+- **Closed means gone until the next outage.** A user dismissal ends it for this
+  outage. So does an expiry by a daemon that ignores the critical urgency: "once is
+  enough", because the status tray icon (ADR 0053) shows the problem for as long as
+  it lasts.
+- **A daemon restart brings it back only if it was not closed.** The old copy dies
+  with the old daemon; the new owner gets one, unless the user had closed it.
+- **Independent of the tray.** Apptrol cannot tell whether a tray icon is visible, so
+  the rule is the same with or without one.
+
+```text
+outage starts ──2 s──▶ warning shown (critical, never expires)
+                          │
+          user closes it  │  daemon restarts, not closed
+       (or daemon expires)│        │
+                          ▼        ▼
+          stays away until     sent again to
+          the outage ends      the new daemon
+                          │
+     AudioSnapshot ───────┴──▶ withdrawn; the next outage shows a new one
+```
+
+- **Re-send after every dismissal (the previous rule, rejected).** Cost: a warning the
+  user cannot get rid of while the outage lasts.
+- **Re-send once after a daemon expiry (rejected).** Cost: more state for a case KDE
+  and GNOME never produce; the tray carries the lasting signal.
+
 **Launcher names (decided 2026-12-14).** Every launcher button gets an optional
 `name`, shown in its feedback instead of the default label (see "Launchers" above):
 
@@ -574,6 +640,7 @@ to fixed text, everything else to one fixed `other D-Bus error`.
 | debug | `notification not sent` | `error.type=notification_send_failed`, `exception.message` (fixed local value) |
 | warn | `no notification daemon` | `error.type=notification_daemon_missing`; once per outage, only when neither owned nor activatable |
 | debug | `notification closed; replaces id forgotten` | `apptrol.osd.notification_id`, `apptrol.osd.close_reason` |
+| info | `problem notification closed; not sent again this outage` | `apptrol.osd.close_reason`; once per outage, when **closed** becomes true |
 
 ## Configuration impact
 
@@ -704,6 +771,9 @@ rendering; what a real look-and-feel draws is the desktop trials.
 7. `ListActivatableNames` lists `org.freedesktop.Notifications` but nothing owns it:
    the first ID-0 `Notify` activates it (one call with the timeout); a bus that lists
    nothing gets the once-per-outage warning.
+8. LED-12 lifetime: stop the audio server on an all-microphone layout — the warning
+   stays on screen (critical) until closed; close it — nothing more during this
+   outage; restart the audio server and stop it again — a new warning.
 
 **GNOME VM (#116):**
 
@@ -727,6 +797,8 @@ rendering; what a real look-and-feel draws is the desktop trials.
    unlocked, untouched by locking or unlocking, and with
    `[osd] enabled = false` a warning still opens while a daemon is available
    (ADR 0051's outage lifecycle); gates unchanged (ADR 0024, ADR 0030).
+7. LED-12 lifetime as KDE item 8: the critical banner stays until closed, a closed
+   one does not come back in the same outage, a new outage shows a new one.
 
 ## Order of work
 
@@ -772,6 +844,7 @@ rendering; what a real look-and-feel draws is the desktop trials.
 - KDE plasma-workspace `v6.2.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.2.0/shell/osd.cpp> (L31 `ExportAllSlots`; volume slots L79–103; mic slot L106–122, cap L121; app slot L124–132, cap L130; disabled OSD L221–223; clamp L275; `showOsd` timer L304–322) and <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.2.0/shell/osd.h> (public slots L32–49; `hideOsd` private L55–56) and <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.2.0/lookandfeel/org.kde.breeze/contents/osd/OsdItem.qml> (additional label L79, percentage number L119); `v6.6.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.6.0/shell/osd.h> (`hideOsd` private L55–56); `v6.7.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.7.0/shell/osd.h> (public `hide()` L50, slots L32–50); two-argument `volumeChanged` already in `v5.20.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v5.20.0/shell/osd.h> (L44–50, two-argument L48); `v5.12.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v5.12.0/lookandfeel/contents/osd/OsdItem.qml> (L52–86); `v5.27.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v5.27.0/shell/osd.cpp> (L44–93; clamp L200; `showOsd` L227–246).
 - GNOME Shell `50.0` <https://raw.githubusercontent.com/GNOME/gnome-shell/50.0/data/dbus-interfaces/org.gnome.Shell.xml> (`ShowOSD`); **40.0** <https://raw.githubusercontent.com/GNOME/gnome-shell/40.0/js/ui/shellDBus.js> (L80–100, no sender check); **47.0** <https://raw.githubusercontent.com/GNOME/gnome-shell/47.0/js/ui/shellDBus.js> (L24–27, L114–116) and <https://raw.githubusercontent.com/GNOME/gnome-shell/47.0/js/ui/unlockDialog.js> (L131–158, lock screen); **49.0** <https://raw.githubusercontent.com/GNOME/gnome-shell/49.0/js/ui/shellDBus.js> (L27–31); `50.0` <https://raw.githubusercontent.com/GNOME/gnome-shell/50.0/js/ui/messageTray.js> (L855–880, L943) and <https://raw.githubusercontent.com/GNOME/gnome-shell/50.0/js/ui/notificationDaemon.js> (no `value` hint).
 - freedesktop Notifications spec <https://specifications.freedesktop.org/notification/latest/protocol.html> (`Notify`, `replaces_id`, `NotificationClosed`) and <https://specifications.freedesktop.org/notification/latest/hints.html> (no `value`; vendor-prefix rule).
+- Critical urgency, checked 2026-12-19: the spec's urgency levels <https://specifications.freedesktop.org/notification/latest/urgency-levels.html> ("Critical notifications should not automatically expire"); Plasma `v6.2.0` <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.2.0/libnotificationmanager/notification.cpp> (`Notification::Private::setUrgency`: critical sets `timeout = 0`); GNOME Shell `50.0` <https://raw.githubusercontent.com/GNOME/gnome-shell/50.0/js/ui/messageTray.js> (`_showNotificationCompleted` sets no timeout for `Urgency.CRITICAL`; `_onNotificationRequestBanner` lets a critical banner past `showBanners` and the queue cap; `_updateState` lets it show while busy or fullscreen; `bannerBlocked` still hides it).
 - mako v1.10.0 <https://raw.githubusercontent.com/emersion/mako/v1.10.0/doc/mako.5.scd> (L194–195) and <https://raw.githubusercontent.com/emersion/mako/v1.10.0/fr.emersion.mako.service.in> (`[D-Bus Service] Name=org.freedesktop.Notifications` — activatable); swaync v0.12.6 <https://raw.githubusercontent.com/ErikReider/SwayNotificationCenter/v0.12.6/src/notiModel/notiModel.vala> (L141–149, L269–272) and <https://raw.githubusercontent.com/ErikReider/SwayNotificationCenter/v0.12.6/src/notification/notification.vala> (L292–294); dunst v1.12.2 <https://raw.githubusercontent.com/dunst-project/dunst/v1.12.2/src/dbus.c> (`value` hint read as INT32) and <https://raw.githubusercontent.com/dunst-project/dunst/v1.12.2/src/draw.c> (`have_progress_bar` L233; bar clamped `MIN(progress, 100)` L879–880).
 
 Not verified: the exact Plasma release that first added the two-argument
