@@ -163,8 +163,8 @@ hold-to-talk needs a fresh press (INPUT-09, CFG-20, #221,
 Split from Phase 1.5 on 2026-10-02, and from output volume on 2026-10-15: the on-screen
 display differs per desktop and needs a trial on GNOME first (#116).
 
-- [ ] Trial: on-screen display on KDE and GNOME, before its decision record
-- [ ] On-screen feedback: KDE volume OSD, notification fallback for other desktops ([#31](https://github.com/Dzobash/apptrol/issues/31))
+- [ ] Trial: on-screen display and tray icon on KDE and GNOME, before the `0.4.0` release ([ADR 0052](adr/0052-on-screen-display.md), accepted 2026-12-19; the tray icon's check from ADR 0053)
+- [ ] On-screen feedback: a desktop notification by default, KDE's native volume OSD as an opt-in ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052](adr/0052-on-screen-display.md))
 - [ ] Config switch to turn on-screen feedback off
 - [ ] Desktop notifications when something needs attention: invalid configuration, controller unplugged ([ADR 0021](adr/0021-no-desktop-gui.md))
 - [ ] Status tray icon: OK, Warning (controller missing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([ADR 0053](adr/0053-status-tray-icon.md))
