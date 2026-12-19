@@ -144,7 +144,9 @@ Flags:
 			err = cmdListApps(stdout, search, appsInstalled(stderr))
 			break
 		}
-		listFn := func() (*pulse.Listing, error) { return pulse.List("") }
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		listFn := func() (*pulse.Listing, error) { return pulse.List(ctx, "") }
 		if section != sectionAll {
 			// One section alone, e.g. `apptrol list outputs` (LAUNCH-16).
 			err = cmdListSection(*configPath, stdout, listFn, section)

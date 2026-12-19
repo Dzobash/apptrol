@@ -160,3 +160,19 @@ in a single second-user round-trip (plus one quick cancel-back check for
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-SVC-005 — Audio server connection setup is bounded and cancellable
+
+Covers: SVC-04, CFG-10 · Phase 1
+Config: none (private TCP and Unix sockets)
+Type: Automated
+
+Test: `TestSVC04_DialCancelsDuringHandshake`, `TestSVC04_DialDeadlineExpiresDuringHandshake`,
+`TestSVC04_DialCancelsMidDialWithoutTryingFallbacks`, `TestSVC04_DialHonorsAlreadyCanceledContext`,
+`TestSVC04_DialFallbackAuthAndOutlivesSetupContext`, `TestSVC04_RunCancelsStalledDial`,
+`TestCFG10_ListCancelsStalledDialAndRequest`, `TestSVC04_ParseServerString`,
+`TestSVC04_ResolveEndpointsEnvOrder`, and `TestSVC04_LoadPulseCookieOrder` in
+`internal/audio/pulse/conn_test.go` (`make check`).
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

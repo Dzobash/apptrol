@@ -1,6 +1,7 @@
 package pulse
 
 import (
+	"context"
 	"fmt"
 	"sort"
 )
@@ -28,29 +29,39 @@ func (l *Listing) OutputDescription(index uint32) string {
 }
 
 // List connects once and reads the playback streams, capture devices and
-// output devices (CFG-10, OUT-12, ADR 0027). Streams are sorted by app name,
-// sources and sinks by description.
-func List(server string) (*Listing, error) {
-	k, err := dial(server)
+// output devices (CFG-10, OUT-12, ADR 0027, ADR 0003). Streams are sorted by
+// app name, sources and sinks by description. Connection setup and listing
+// requests honor ctx cancellation (#338).
+func List(ctx context.Context, server string) (*Listing, error) {
+	k, err := dial(ctx, server)
 	if err != nil {
 		return nil, err
 	}
 	defer k.shutdown()
+	stop := context.AfterFunc(ctx, k.shutdown)
+	defer stop()
+
+	ctxOr := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
 
 	info, err := k.serverInfo()
 	if err != nil {
-		return nil, fmt.Errorf("reading server information: %w", err)
+		return nil, fmt.Errorf("reading server information: %w", ctxOr(err))
 	}
 	l := &Listing{Server: info.PackageName + " " + info.PackageVersion,
 		DefaultSource: info.DefaultSourceName, DefaultSink: info.DefaultSinkName}
 	if l.Streams, err = k.streams(); err != nil {
-		return nil, fmt.Errorf("listing playback streams: %w", err)
+		return nil, fmt.Errorf("listing playback streams: %w", ctxOr(err))
 	}
 	if l.Sources, err = k.sources(); err != nil {
-		return nil, fmt.Errorf("listing capture devices: %w", err)
+		return nil, fmt.Errorf("listing capture devices: %w", ctxOr(err))
 	}
 	if l.Sinks, err = k.sinks(); err != nil {
-		return nil, fmt.Errorf("listing outputs: %w", err)
+		return nil, fmt.Errorf("listing outputs: %w", ctxOr(err))
 	}
 	sort.SliceStable(l.Streams, func(i, j int) bool {
 		a, b := l.Streams[i], l.Streams[j]

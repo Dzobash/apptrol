@@ -20,7 +20,7 @@ func TestSOLO08_AudioLostAtStartupAndWhenAnAttemptEnds(t *testing.T) {
 		defer cancel()
 		out := make(chan mixer.Event, 16)
 		attempt, closed := 0, 0
-		dial := func(string) (*conn, error) {
+		dial := func(context.Context, string) (*conn, error) {
 			attempt++
 			if attempt == 1 || attempt == 4 {
 				return nil, errors.New("test dial failure")
