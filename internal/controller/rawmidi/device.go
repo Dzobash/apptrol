@@ -97,7 +97,12 @@ type Device struct {
 
 	// released is set by Release while another user is in front, and cleared
 	// by Take (SVC-09, ADR 0029); wake tells Run about either at once.
+	// releases counts the Releases. Run compares it with the count it last
+	// saw: a Take can clear released before Run looks, and the release must
+	// still not count as a disconnect, and the Take must still start the
+	// taken_back grace (SVC-09, SVC-11, #337).
 	released atomic.Bool
+	releases atomic.Uint64
 	wake     chan struct{}
 }
 
@@ -131,6 +136,7 @@ func New(log *slog.Logger, port string) *Device {
 // turns its LEDs off before.
 func (d *Device) Release() {
 	d.released.Store(true)
+	d.releases.Add(1) // after released: see Run
 	d.mu.Lock()
 	if d.cur != nil {
 		_ = d.cur.Close() // ends the session's pending Read
@@ -183,7 +189,7 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 	missing := false
 	// taken is when Take ended a Release; zero if there was none.
 	var taken time.Time
-	wasReleased := false
+	seen := d.releases.Load() // the Releases already acted on
 	started := time.Now()
 	// grace says why a failed open may mean "not ready yet": the moment it
 	// follows, or "" once all of them are longer ago than accessGrace.
@@ -199,9 +205,11 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 		return ""
 	}
 	for {
+		// Read before released, which Release sets first: a counted Release
+		// is then either still in force or ended by Take, never half done.
+		n := d.releases.Load()
 		if d.released.Load() {
 			// Another user is in front: not looked for until Take (SVC-09).
-			wasReleased = true
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -209,8 +217,10 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 			continue
 		}
-		if wasReleased {
-			wasReleased, taken, lastProblem = false, time.Now(), ""
+		if n != seen {
+			// Taken back, even if Take came before this loop saw the
+			// release (SVC-11, #337).
+			seen, taken, lastProblem = n, time.Now(), ""
 		}
 		wait := d.poll
 		path, err := d.find()
@@ -253,12 +263,14 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			lastProblem = ""
-			err := d.session(ctx, path, f, out)
+			err := d.session(ctx, path, f, out, seen)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if d.released.Load() {
-				// Let go on purpose; the mixer already ended held states (SVC-09).
+			if d.released.Load() || d.releases.Load() != seen {
+				// Let go on purpose; the mixer already ended held states
+				// (SVC-09). Still so when Take has already come (#337): the
+				// loop then starts the taken_back grace.
 				if !errors.Is(err, errReleased) {
 					d.log.Info("controller released", logattr.KeyMIDIDevice, path)
 				}
@@ -319,11 +331,13 @@ func reason(err error) string {
 }
 
 // session reads one connected controller until it goes away or ctx ends.
-func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event) error {
+// seen is the count of Releases Run has acted on.
+func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event, seen uint64) error {
 	d.mu.Lock()
-	if d.released.Load() {
-		// Release came between opening and now; checked under the lock it
-		// takes, so one of the two always sees the other.
+	if d.released.Load() || d.releases.Load() != seen {
+		// Release came between opening and now, even if Take followed;
+		// checked under the lock it takes, so one of the two always sees the
+		// other.
 		d.mu.Unlock()
 		_ = f.Close()
 		return errReleased

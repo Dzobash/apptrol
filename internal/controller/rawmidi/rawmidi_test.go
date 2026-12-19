@@ -78,6 +78,7 @@ type fakePort struct {
 
 	mu      sync.Mutex
 	written bytes.Buffer
+	onClose func() // run once, on the next Close
 }
 
 func newFakePort() *fakePort {
@@ -91,7 +92,23 @@ func (p *fakePort) Write(b []byte) (int, error) {
 	defer p.mu.Unlock()
 	return p.written.Write(b)
 }
-func (p *fakePort) Close() error { return p.r.Close() }
+func (p *fakePort) Close() error {
+	p.mu.Lock()
+	hook := p.onClose
+	p.onClose = nil
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return p.r.Close()
+}
+
+// whenClosed runs f once, on the port's next Close.
+func (p *fakePort) whenClosed(f func()) {
+	p.mu.Lock()
+	p.onClose = f
+	p.mu.Unlock()
+}
 func (p *fakePort) out() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -750,5 +767,44 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	}
 	if n := h.log.count("no permission"); n != 0 {
 		t.Errorf("permission error logged right after Take:\n%s", h.log.String())
+	}
+}
+
+// releaseTakenBackAtOnce releases the connected controller and takes it back
+// before Run can see the release (#337): Take runs inside the Close that
+// Release makes while it holds d.mu, so it always lands before the session
+// ends and Run looks at the released flag. No timing is involved.
+func releaseTakenBackAtOnce(h *harness) {
+	h.port().whenClosed(h.d.Take)
+	h.d.Release()
+}
+
+func TestSVC09_ReleaseTakenBackAtOnceIsNoDisconnect(t *testing.T) {
+	h := connected(t, 0)
+	releaseTakenBackAtOnce(h)
+	// Connects again as after Take (LED-07); a phantom ControllerDisconnected
+	// would come first and reset held states and LEDs once more.
+	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+		t.Fatalf("got %v, want ControllerConnected; a release is no disconnect (SVC-09):\n%s", ev, h.log.String())
+	}
+	if n := h.log.count("controller disconnected"); n != 0 {
+		t.Errorf("a release was logged as a disconnect:\n%s", h.log.String())
+	}
+	if n := h.log.count("controller released"); n != 1 {
+		t.Errorf("release logged %d times, want once:\n%s", n, h.log.String())
+	}
+}
+
+func TestSVC11_ReleaseTakenBackAtOnceKeepsTheGrace(t *testing.T) {
+	h := connected(t, time.Minute) // grace longer than the test
+	h.set(true, busy)              // the other user's Apptrol still has it
+	releaseTakenBackAtOnce(h)
+	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
+	if !strings.Contains(h.log.String(), "apptrol.controller.grace=taken_back") {
+		t.Errorf("the retry does not follow the Take (SVC-11):\n%s", h.log.String())
+	}
+	h.set(true, nil) // it let go
+	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 	}
 }
