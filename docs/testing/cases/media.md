@@ -178,7 +178,7 @@ Type: Manual
 Covers: MEDIA-07, MEDIA-04, MEDIA-06, MEDIA-09, SOLO-08, MEDIA-02 · Phase 1.7
 Config: none (Go test)
 Type: Automated
-Test: `TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce`, `TestMEDIA09_RAndPlayDecideFromTheProgramAsAWholeBetweenUpdates`, `TestMEDIA09_OneProgramRunsOnePauseDelayAndSettlesIfFirstNameLeaves`, `TestMEDIA09_SeparateConnectionsAndEmptyConnectionsStayIndependent`, `TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches`, `TestMEDIA07_ACommandCarriesTheConnectionOfTheProgramItWasChosenFor`, `TestMEDIA06_ANewNameTakesItsProgramsStatusUntilItsQueuedChanges`, `TestSOLO08_MEDIA09_SoloFollowsTheProgramNotOneName`, `TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold` (`make check`); `TestIntegration_MEDIA04_ACommandReachesTheConnectionItWasChosenFor` (`make test-desktop`)
+Test: `TestMEDIA09_ApptrolPauseOnOneNameDarkensAllNamesOfTheProgramAtOnce`, `TestMEDIA09_RAndPlayDecideFromTheProgramAsAWholeBetweenUpdates`, `TestMEDIA09_OneProgramRunsOnePauseDelayAndSettlesIfFirstNameLeaves`, `TestMEDIA09_SeparateConnectionsAndEmptyConnectionsStayIndependent`, `TestMEDIA09_SecondNameAddedJoinsProgramStateAndHandoverDetaches`, `TestMEDIA07_ACommandCarriesTheConnectionOfTheProgramItWasChosenFor`, `TestMEDIA06_ANewNameTakesItsProgramsStatusUntilItsQueuedChanges`, `TestMEDIA06_ARetriedScanNameTakesItsProgramsStatus`, `TestSOLO08_MEDIA09_SoloFollowsTheProgramNotOneName`, `TestMEDIA02_MEDIA09_IgnoredNamePauseUsesMatchedPlayerForHold` (`make check`); `TestIntegration_MEDIA04_ACommandReachesTheConnectionItWasChosenFor` (`make test-desktop`)
 
 No everyday player is known to own two names on one connection, so a test helper on a
 private session bus stands in for one (#278).
@@ -188,7 +188,7 @@ private session bus stands in for one (#278).
 Covers: MEDIA-01, MEDIA-07, DESK-02 · Phase 1.7
 Config: none (Go test)
 Type: Automated
-Test: `TestMEDIA07_AReplayFromBeforeTheScanNeverRewindsTheName`, `TestMEDIA07_AQueuedAcquisitionAndHandoverNeverPublishTheFormerOwner`, `TestMEDIA07_ARetryIsNotPublishedWhenItsNameMovesDuringTheRead`, `TestMEDIA07_AHandoverAndBackDuringTheReadIsInTheOwnerAnswer`, `TestMEDIA07_AHandoverRemovesTheFormerOwnerBeforeTheNewOwnerIsRead`, `TestMEDIA07_StartupSnapshotNeverPublishesAFormerOwnerMovedDuringTheScan`, `TestDESK02_AClosedConnectionPublishesNoPlayer` (`make check`); `TestIntegration_MEDIA01_PropertiesAreReadFromTheOwnerNamedInTheEvent` (`make test-desktop`)
+Test: `TestMEDIA07_AReplayFromBeforeTheScanNeverRewindsTheName`, `TestMEDIA07_AQueuedAcquisitionAndHandoverNeverPublishTheFormerOwner`, `TestMEDIA07_ARetryIsNotPublishedWhenItsNameMovesDuringTheRead`, `TestMEDIA07_AHandoverAndBackDuringTheReadIsInTheOwnerAnswer`, `TestMEDIA07_AHandoverRemovesTheFormerOwnerBeforeTheNewOwnerIsRead`, `TestMEDIA07_StartupSnapshotNeverPublishesAFormerOwnerMovedDuringTheScan`, `TestDESK02_AClosedConnectionPublishesNoPlayer`, `TestDESK02_AFailedPropertyReadWriteEndsTheSession`, `TestDESK02_PropertyDecodeErrorsDoNotEndTheSession` (`make check`); `TestIntegration_MEDIA01_PropertiesAreReadFromTheOwnerNamedInTheEvent` (`make test-desktop`)
 
 A handover between two real programs takes a few milliseconds and cannot be timed by
 hand, so only Go tests cover it (#277).
