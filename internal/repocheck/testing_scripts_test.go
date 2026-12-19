@@ -1198,6 +1198,167 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 	}
 }
 
+// TestReleaseHelperCaseChecksAnchorTheFullMessage runs the --expect-log
+// patterns the three case files document (#342, ADR 0031) against fake
+// journals. The patterns anchor on the full message field of both journald
+// formats (LOG-04): the text format carries the message between the level
+// and the first attribute, logfmt inside msg="…". An opposite message that
+// only contains the expected words — the "not connected to the audio
+// server" error text, an "unmuted outside Apptrol" (and its solo variant),
+// the "solo on an app that is not playing" warning — must not satisfy them;
+// the unanchored patterns the case files quoted before matched exactly
+// those journals. The patterns stay byte-identical to the ones the case
+// files quote, so a case file that loses its anchor fails here too.
+func TestReleaseHelperCaseChecksAnchorTheFullMessage(t *testing.T) {
+	anchor := func(message string) string {
+		return `apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) ` + message + `( [a-z.]+=|$)|msg="` + message + `"`
+	}
+	connected, muted := anchor("connected to the audio server"), anchor("muted outside Apptrol")
+	unmuted, soloOn := anchor("unmuted outside Apptrol"), anchor("solo on")
+
+	for _, doc := range []struct{ file, pattern string }{
+		{"state.md", connected},
+		{"mute.md", muted},
+		{"mute.md", unmuted},
+		{"solo.md", soloOn},
+	} {
+		if !strings.Contains(string(readRepoFile(t, "docs", "testing", "cases", doc.file)), doc.pattern) {
+			t.Errorf("%s does not quote the anchored pattern %s", doc.file, doc.pattern)
+		}
+	}
+
+	// One journal line as journalctl prints it: the prefix, then the record
+	// in the text format (level, message, attributes) or the logfmt format.
+	textLine := func(level, message, attrs string) string {
+		return "2026-12-15T10:00:02Z host apptrol[4242]: " + level + " " + message + " " + attrs + "\n"
+	}
+	logfmtLine := func(level, message, attrs string) string {
+		return "2026-12-15T10:00:02Z host apptrol[4242]: level=" + level + ` msg="` + message + `" ` + attrs + "\n"
+	}
+	const audioAttrs = `apptrol.component=audio error.type=audio_change_failed exception.message="not connected to the audio server"`
+	const mixerAttrs = "apptrol.component=mixer apptrol.layout=default apptrol.control=slider1 " +
+		"apptrol.app.id=apptrol-test-a apptrol.app.name=apptrol-test-a apptrol.app.type=app"
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		journal string
+		matched bool // whether the documented check may match this window
+	}{
+		// TC-STATE-001's reconnect: the connected record, not the
+		// not-connected error text that contains its words (SVC-04).
+		{
+			name:    "the not-connected error text does not satisfy it (text)",
+			pattern: connected,
+			journal: textLine("DEBUG", "audio change not applied", audioAttrs),
+		},
+		{
+			name:    "the not-connected error text does not satisfy it (logfmt)",
+			pattern: connected,
+			journal: logfmtLine("debug", "audio change not applied", audioAttrs),
+		},
+		{
+			name:    "a reconnect satisfies it (text)",
+			pattern: connected,
+			journal: textLine("INFO", "connected to the audio server", `apptrol.component=audio apptrol.audio.server="pulseaudio 17.0"`),
+			matched: true,
+		},
+		{
+			name:    "a reconnect satisfies it (logfmt)",
+			pattern: connected,
+			journal: logfmtLine("info", "connected to the audio server", `apptrol.component=audio apptrol.audio.server="pulseaudio 17.0"`),
+			matched: true,
+		},
+		// TC-MUTE-001's outside mute: the mute notice, not the unmute that
+		// contains its words (MUTE-07).
+		{
+			name:    "an unmute alone does not satisfy the mute check (text)",
+			pattern: muted,
+			journal: textLine("INFO", "unmuted outside Apptrol", mixerAttrs),
+		},
+		{
+			name:    "an unmute alone does not satisfy the mute check (logfmt)",
+			pattern: muted,
+			journal: logfmtLine("info", "unmuted outside Apptrol", mixerAttrs),
+		},
+		{
+			name:    "an outside mute satisfies it (text)",
+			pattern: muted,
+			journal: textLine("INFO", "muted outside Apptrol", mixerAttrs),
+			matched: true,
+		},
+		{
+			name:    "an outside mute satisfies it (logfmt)",
+			pattern: muted,
+			journal: logfmtLine("info", "muted outside Apptrol", mixerAttrs),
+			matched: true,
+		},
+		// The outside unmute: the plain notice, not the solo variant that
+		// extends it (MUTE-07, SOLO-05).
+		{
+			name:    "the solo variant does not satisfy the unmute check (text)",
+			pattern: unmuted,
+			journal: textLine("INFO", "unmuted outside Apptrol, but solo keeps it silent", mixerAttrs),
+		},
+		{
+			name:    "the solo variant does not satisfy the unmute check (logfmt)",
+			pattern: unmuted,
+			journal: logfmtLine("info", "unmuted outside Apptrol, but solo keeps it silent", mixerAttrs),
+		},
+		{
+			name:    "an outside unmute satisfies it (text)",
+			pattern: unmuted,
+			journal: textLine("INFO", "unmuted outside Apptrol", mixerAttrs),
+			matched: true,
+		},
+		{
+			name:    "an outside unmute satisfies it (logfmt)",
+			pattern: unmuted,
+			journal: logfmtLine("info", "unmuted outside Apptrol", mixerAttrs),
+			matched: true,
+		},
+		// TC-SOLO-001's solo on: the transition, not the inactive-app warning
+		// that starts with the same words (SOLO-08).
+		{
+			name:    "the inactive-app warning does not satisfy it (text)",
+			pattern: soloOn,
+			journal: textLine("INFO", "solo on an app that is not playing; every other app is silent", mixerAttrs+" apptrol.solo.app_state=not_running"),
+		},
+		{
+			name:    "the inactive-app warning does not satisfy it (logfmt)",
+			pattern: soloOn,
+			journal: logfmtLine("info", "solo on an app that is not playing; every other app is silent", mixerAttrs+" apptrol.solo.app_state=not_running"),
+		},
+		{
+			name:    "a solo transition satisfies it (text)",
+			pattern: soloOn,
+			journal: textLine("INFO", "solo on", mixerAttrs+" apptrol.button=S1"),
+			matched: true,
+		},
+		{
+			name:    "a solo transition satisfies it (logfmt)",
+			pattern: soloOn,
+			journal: logfmtLine("info", "solo on", mixerAttrs+" apptrol.button=S1"),
+			matched: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newScriptEnv(t)
+			e.write(t, e.journalFile, tc.journal, 0o644)
+			want, code := "FAIL expect-log: not in the journal: "+tc.pattern, 1
+			if tc.matched {
+				want, code = "PASS expect-log: matched: "+tc.pattern, 0
+			}
+			out, got := e.run(t, "release-helper.sh", "check", "--since", "cursor-1", "--expect-log", tc.pattern)
+			if got != code {
+				t.Errorf("check exited %d, want %d:\n%s", got, code, out)
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf("check output lacks %q:\n%s", want, out)
+			}
+		})
+	}
+}
+
 // TestReleaseHelperCheckNeedsACursor checks check's guard: with no --since and
 // no cursor saved by mark, it refuses instead of reading the whole journal.
 func TestReleaseHelperCheckNeedsACursor(t *testing.T) {

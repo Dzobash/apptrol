@@ -32,8 +32,10 @@ Was: H-08, H-22
 
 **Auto-check**
 - [ ] `docs/testing/release-helper.sh mark`, do the outside mute and unmute, then
-  `docs/testing/release-helper.sh check --expect-log 'muted outside Apptrol' --expect-log 'unmuted outside Apptrol' --stream apptrol-test-a --source apptrol-test-mic` →
-  each outside change is logged once per target and reported by `check`; the change
+  `docs/testing/release-helper.sh check --expect-log 'apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) muted outside Apptrol( [a-z.]+=|$)|msg="muted outside Apptrol"' --expect-log 'apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) unmuted outside Apptrol( [a-z.]+=|$)|msg="unmuted outside Apptrol"' --stream apptrol-test-a --source apptrol-test-mic` →
+  each outside change is logged once per target and reported by `check`; both expected
+  messages are matched on the full log message (in both journal formats), so an
+  `unmuted` record cannot satisfy the mute expectation (#342); the change
   survives a `systemctl --user restart apptrol` (saved mute, STATE-03)
 
 **Result:** Pass / Fail / Blocked

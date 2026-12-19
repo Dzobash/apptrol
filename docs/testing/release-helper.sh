@@ -317,6 +317,13 @@ check() {
 			fail errors "$errors ERROR line(s) in the window"
 		fi
 
+		# --expect-log is a raw regex matched anywhere in the journal line, so
+		# a check for one message must anchor on the full message field, or an
+		# opposite message that contains the expected words (an "unmuted" for
+		# a "muted", the "not connected" error text for a "connected")
+		# false-passes (#342). The two journald formats carry that field as
+		# `apptrol[<pid>]: LEVEL message apptrol.attr=…` (text, LOG-04) and as
+		# `msg="message"` (logfmt), like the error prefix matched above.
 		local re
 		for re in "${expect_logs[@]}"; do
 			if grep -Eq -- "$re" "$journal"; then
