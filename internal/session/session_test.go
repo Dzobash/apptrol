@@ -1,13 +1,16 @@
 package session
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -484,6 +487,637 @@ func TestLAUNCH13_ResetClearsCachedSession(t *testing.T) {
 	}
 }
 
+// ---- fake system bus (wire-level, no dbus-daemon required) -------------------
+
+// signalMessage builds a D-Bus wire message for sig.
+func signalMessage(sig *dbus.Signal) *dbus.Message {
+	dot := strings.LastIndex(sig.Name, ".")
+	headers := map[dbus.HeaderField]dbus.Variant{
+		dbus.FieldPath:      dbus.MakeVariant(sig.Path),
+		dbus.FieldInterface: dbus.MakeVariant(sig.Name[:dot]),
+		dbus.FieldMember:    dbus.MakeVariant(sig.Name[dot+1:]),
+		dbus.FieldSender:    dbus.MakeVariant(sig.Sender),
+	}
+	if len(sig.Body) > 0 {
+		headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(sig.Body...))
+	}
+	return &dbus.Message{Type: dbus.TypeSignal, Body: sig.Body, Headers: headers}
+}
+
+type bufferedConn struct {
+	net.Conn
+	w *bufio.Writer
+}
+
+func (bc *bufferedConn) Write(p []byte) (int, error) { return bc.w.Write(p) }
+
+// fakeSystemBus listens on a Unix socket and answers the minimal D-Bus and
+// logind protocol Watcher uses, allowing deterministic signal bursts while
+// reread() or the mixer receiver is blocked (LED-09, ADR 0023, #340).
+type fakeSystemBus struct {
+	t       *testing.T
+	address string
+	ln      net.Listener
+
+	mu      sync.Mutex
+	sendMu  sync.Mutex
+	conn    net.Conn
+	bufOut  *bufio.Writer
+	replies *dbus.Conn
+	gate    map[string]chan struct{}
+	gateHit map[string]chan struct{}
+	closed  bool
+	wg      sync.WaitGroup
+}
+
+func newFakeSystemBus(t *testing.T) *fakeSystemBus {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "fake-system-bus")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &fakeSystemBus{
+		t:       t,
+		address: "unix:path=" + sock,
+		ln:      ln,
+		gate:    map[string]chan struct{}{},
+		gateHit: map[string]chan struct{}{},
+	}
+	b.wg.Add(1)
+	go b.acceptLoop()
+	t.Cleanup(func() {
+		b.mu.Lock()
+		b.closed = true
+		c := b.conn
+		r := b.replies
+		for _, g := range b.gate {
+			close(g)
+		}
+		clear(b.gate)
+		b.mu.Unlock()
+		_ = ln.Close()
+		if c != nil {
+			_ = c.Close()
+		}
+		if r != nil {
+			_ = r.Close()
+		}
+		b.wg.Wait()
+	})
+	return b
+}
+
+func (b *fakeSystemBus) setGate(propName string) (hit <-chan struct{}, release func()) {
+	gate := make(chan struct{})
+	hitCh := make(chan struct{}, 1)
+	b.mu.Lock()
+	b.gate[propName] = gate
+	b.gateHit[propName] = hitCh
+	b.mu.Unlock()
+	var once sync.Once
+	return hitCh, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if b.gate[propName] == gate {
+				delete(b.gate, propName)
+				delete(b.gateHit, propName)
+				close(gate)
+			}
+			b.mu.Unlock()
+		})
+	}
+}
+
+func (b *fakeSystemBus) emit(sig *dbus.Signal) {
+	b.t.Helper()
+	b.emitBatch(sig)
+}
+
+func (b *fakeSystemBus) emitBatch(sigs ...*dbus.Signal) {
+	b.t.Helper()
+	b.sendMu.Lock()
+	defer b.sendMu.Unlock()
+	b.mu.Lock()
+	r := b.replies
+	bw := b.bufOut
+	b.mu.Unlock()
+	if r == nil || bw == nil {
+		b.t.Fatal("fakeSystemBus.emitBatch called with no active connection")
+	}
+	for _, sig := range sigs {
+		r.Send(signalMessage(sig), nil)
+	}
+	if err := bw.Flush(); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func (b *fakeSystemBus) dropClient() {
+	b.mu.Lock()
+	c := b.conn
+	r := b.replies
+	b.conn = nil
+	b.bufOut = nil
+	b.replies = nil
+	b.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+	if r != nil {
+		_ = r.Close()
+	}
+}
+
+func (b *fakeSystemBus) acceptLoop() {
+	defer b.wg.Done()
+	for {
+		c, err := b.ln.Accept()
+		if err != nil {
+			return
+		}
+		b.wg.Add(1)
+		go b.serveConn(c)
+	}
+}
+
+func (b *fakeSystemBus) serveConn(c net.Conn) {
+	defer b.wg.Done()
+	defer func() { _ = c.Close() }()
+
+	r := bufio.NewReader(c)
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "\x00"))
+		switch {
+		case strings.HasPrefix(line, "AUTH EXTERNAL"):
+			if _, err := c.Write([]byte("OK 0123456789abcdef0123456789abcdef\r\n")); err != nil {
+				return
+			}
+		case strings.HasPrefix(line, "AUTH"):
+			if _, err := c.Write([]byte("REJECTED EXTERNAL\r\n")); err != nil {
+				return
+			}
+		case strings.HasPrefix(line, "NEGOTIATE_UNIX_FD"):
+			if _, err := c.Write([]byte("ERROR\r\n")); err != nil {
+				return
+			}
+		case line == "BEGIN":
+			goto messages
+		}
+	}
+
+messages:
+	bw := bufio.NewWriterSize(c, 64*1024)
+	replies, err := dbus.NewConn(&bufferedConn{Conn: c, w: bw})
+	if err != nil {
+		return
+	}
+	defer func() { _ = replies.Close() }()
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.conn = c
+	b.bufOut = bw
+	b.replies = replies
+	b.mu.Unlock()
+
+	me := uint32(os.Getuid())
+	connDone := make(chan struct{})
+	defer close(connDone)
+
+	sendReply := func(call *dbus.Message, body []any) {
+		b.sendMu.Lock()
+		defer b.sendMu.Unlock()
+		select {
+		case <-connDone:
+			return
+		default:
+		}
+		headers := map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldReplySerial: dbus.MakeVariant(call.Serial()),
+			dbus.FieldSender:      dbus.MakeVariant(":1.0"),
+		}
+		if len(body) > 0 {
+			headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(body...))
+		}
+		replies.Send(&dbus.Message{Type: dbus.TypeMethodReply, Headers: headers, Body: body}, nil)
+		_ = bw.Flush()
+	}
+
+	var replyWG sync.WaitGroup
+	defer replyWG.Wait()
+
+	for {
+		call, err := dbus.DecodeMessage(r)
+		if err != nil {
+			return
+		}
+		if call.Type != dbus.TypeMethodCall {
+			continue
+		}
+		member, _ := call.Headers[dbus.FieldMember].Value().(string)
+		switch member {
+		case "Hello":
+			sendReply(call, []any{":1.1"})
+		case "AddMatch":
+			sendReply(call, nil)
+		case "GetUser":
+			sendReply(call, []any{fakeUser})
+		case "GetSeat":
+			sendReply(call, []any{fakeSeat})
+		case "Get":
+			var iface, propName string
+			_ = dbus.Store(call.Body, &iface, &propName)
+			var val any
+			switch propName {
+			case "Display":
+				val = display{"c1", fakeSession}
+			case "LockedHint":
+				val = false
+			case "Active":
+				val = true
+			case "ActiveSession":
+				val = display{"c1", fakeSession}
+			case "User":
+				val = userRef{me, fakeUser}
+			case "Class":
+				val = "user"
+			}
+			body := []any{dbus.MakeVariant(val)}
+
+			b.mu.Lock()
+			gate := b.gate[propName]
+			hitCh := b.gateHit[propName]
+			b.mu.Unlock()
+			if gate != nil {
+				select {
+				case hitCh <- struct{}{}:
+				default:
+				}
+				replyWG.Add(1)
+				go func(call *dbus.Message, body []any, gate <-chan struct{}) {
+					defer replyWG.Done()
+					select {
+					case <-gate:
+					case <-connDone:
+						return
+					}
+					sendReply(call, body)
+				}(call, body, gate)
+				continue
+			}
+			sendReply(call, body)
+		}
+	}
+}
+
+func TestLED09_BacklogWhileRereadingPreservesSleepWakeOrderAndResends(t *testing.T) {
+	// While session() is blocked in reread(), a backlog exceeding 16 signals
+	// ending in PrepareForSleep(true) followed by PrepareForSleep(false) must
+	// be delivered in exact arrival order so a late PrepareForSleep(true)
+	// cannot clear the delayed LED resend repeats (LED-09, ADR 0023, #340).
+	//
+	// Single-P scheduling makes Go's LIFO runnext slot deterministically run a
+	// newly spawned overflow goroutine for wake ahead of sleep when a raw
+	// buffered channel overflows (godbus's default signal handler).
+	prevProcs := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prevProcs) })
+
+	bus := newFakeSystemBus(t)
+	h := run(t, bus.address, 15*time.Millisecond, 30*time.Millisecond, 45*time.Millisecond)
+	h.waitScreen(mixer.ScreenUnlocked)
+	h.waitSeat(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+
+	const rounds = 4
+	const fillerCount = 16
+	filler := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   dbus.ObjectPath("/org/freedesktop/login1/session/other"),
+		Name:   propsIface + ".PropertiesChanged",
+		Body:   []any{sessionIface, map[string]dbus.Variant{}, []string{}},
+	}
+	propChanged := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   fakeSession,
+		Name:   propsIface + ".PropertiesChanged",
+		Body:   []any{sessionIface, map[string]dbus.Variant{}, []string{}},
+	}
+	sleepSig := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   login1Path,
+		Name:   login1Iface + "." + sleepSignal,
+		Body:   []any{true},
+	}
+	wakeSig := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   login1Path,
+		Name:   login1Iface + "." + sleepSignal,
+		Body:   []any{false},
+	}
+
+	for round := 1; round <= rounds; round++ {
+		logStart := len(h.log.String())
+		hit, release := bus.setGate("LockedHint")
+		bus.emit(propChanged)
+		select {
+		case <-hit:
+		case <-time.After(2 * time.Second):
+			release()
+			t.Fatalf("round %d: reread did not reach LockedHint gate", round)
+		}
+
+		// All signals are written on the wire in one batch before the gated
+		// Get reply, so godbus's reader goroutine delivers every one of them
+		// back-to-back while session() is still blocked in reread(). With an
+		// unordered overflow channel (cap 16), the trailing wake races ahead
+		// of the preceding sleep and the late PrepareForSleep(true) clears
+		// resend before the repeats run (LED-09, ADR 0023, #340).
+		batch := make([]*dbus.Signal, 0, fillerCount+2)
+		for range fillerCount {
+			batch = append(batch, filler)
+		}
+		batch = append(batch, sleepSig, wakeSig)
+		bus.emitBatch(batch...)
+		// Let godbus's reader goroutine process the batch while session() is
+		// still parked on the LockedHint gate, before sending the reply.
+		time.Sleep(5 * time.Millisecond)
+		release()
+
+		h.waitLog("system resumed; sending LEDs again", round)
+		if got := h.count(200 * time.Millisecond); got != 4 {
+			t.Fatalf("round %d: got %d SystemResumed events, want 4 (1 immediate + 3 repeats):\n%s",
+				round, got, h.log.String()[logStart:])
+		}
+		roundLog := h.log.String()[logStart:]
+		if got := strings.Count(roundLog, "system going to sleep"); got != 1 {
+			t.Fatalf("round %d: got %d sleep logs, want 1:\n%s", round, got, roundLog)
+		}
+		sleepIdx := strings.Index(roundLog, "system going to sleep")
+		wakeIdx := strings.Index(roundLog, "system resumed; sending LEDs again")
+		if sleepIdx < 0 || wakeIdx < 0 || sleepIdx > wakeIdx {
+			t.Fatalf("round %d: sleep/wake reordered (sleepIdx=%d, wakeIdx=%d):\n%s",
+				round, sleepIdx, wakeIdx, roundLog)
+		}
+		for _, want := range []string{
+			"apptrol.session.resend=1",
+			"apptrol.session.resend=2",
+			"apptrol.session.resend=3",
+		} {
+			if !strings.Contains(roundLog, want) {
+				t.Fatalf("round %d: missing delayed resend %q:\n%s", round, want, roundLog)
+			}
+		}
+	}
+}
+
+func TestLED09_SignalQueuePreservesOrderAndCompacts(t *testing.T) {
+	// signalQueue must preserve FIFO arrival order across large backlogs,
+	// compact its backing slice when head advances past the threshold, and
+	// handle concurrent DeliverSignal/pop calls cleanly (LED-09, ADR 0023, #340).
+	q := newSignalQueue()
+	if sig, ok := q.pop(); ok || sig != nil {
+		t.Fatalf("empty pop = (%v, %v), want (nil, false)", sig, ok)
+	}
+	select {
+	case <-q.ready:
+		t.Fatal("empty queue signaled ready")
+	default:
+	}
+
+	const total = 150
+	for i := range total {
+		q.DeliverSignal("", "", &dbus.Signal{Sequence: dbus.Sequence(i + 1)})
+	}
+	// Pop 75 (< total, >= 64, 75*2 >= 150) to trigger compaction, then pop the
+	// rest to hit full drain.
+	for i := range 75 {
+		select {
+		case <-q.ready:
+		default:
+			t.Fatalf("signal %d: ready not signaled while queue non-empty", i)
+		}
+		sig, ok := q.pop()
+		if !ok || sig == nil || sig.Sequence != dbus.Sequence(i+1) {
+			t.Fatalf("pop %d = (%+v, %v), want Sequence=%d", i, sig, ok, i+1)
+		}
+	}
+	if q.head != 0 || len(q.buf) != 75 {
+		t.Fatalf("after compaction: head=%d len(buf)=%d, want 0/75", q.head, len(q.buf))
+	}
+	for i := 75; i < total; i++ {
+		select {
+		case <-q.ready:
+		default:
+			t.Fatalf("signal %d: ready not signaled while queue non-empty", i)
+		}
+		sig, ok := q.pop()
+		if !ok || sig == nil || sig.Sequence != dbus.Sequence(i+1) {
+			t.Fatalf("pop %d = (%+v, %v), want Sequence=%d", i, sig, ok, i+1)
+		}
+	}
+	if q.head != 0 || q.buf != nil {
+		t.Fatalf("after full drain: head=%d len(buf)=%d, want 0/nil", q.head, len(q.buf))
+	}
+	if sig, ok := q.pop(); ok || sig != nil {
+		t.Fatalf("drained pop = (%v, %v), want (nil, false)", sig, ok)
+	}
+
+	// Concurrent producer and consumer must preserve exact arrival order.
+	const n = 200
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range n {
+			q.DeliverSignal("", "", &dbus.Signal{Sequence: dbus.Sequence(i + 1)})
+		}
+	}()
+	for i := range n {
+		<-q.ready
+		sig, ok := q.pop()
+		if !ok || sig == nil || sig.Sequence != dbus.Sequence(i+1) {
+			t.Fatalf("concurrent pop %d = (%+v, %v), want Sequence=%d", i, sig, ok, i+1)
+		}
+	}
+	<-done
+}
+
+func TestLED09_BacklogWhileReceiverBlockedPreservesSleepWakeOrderAndResends(t *testing.T) {
+	// While session() is blocked sending an event to a stalled mixer receiver,
+	// a backlog exceeding 16 signals ending in PrepareForSleep(true) followed
+	// by PrepareForSleep(false) must still arrive in wire order so the delayed
+	// LED resend repeats run after the receiver drains (LED-09, ADR 0023, #340).
+	prevProcs := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prevProcs) })
+
+	bus := newFakeSystemBus(t)
+	logBuf := &syncBuffer{}
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), bus.address)
+	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+	w.resend = []time.Duration{15 * time.Millisecond, 30 * time.Millisecond, 45 * time.Millisecond}
+
+	// Unbuffered out channel so the test controls when send() blocks/unblocks.
+	events := make(chan mixer.Event)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = w.Run(ctx, events); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	h := &harness{t: t, events: events, log: logBuf}
+	h.waitScreen(mixer.ScreenUnlocked)
+	h.waitSeat(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+
+	filler := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   dbus.ObjectPath("/org/freedesktop/login1/session/other"),
+		Name:   propsIface + ".PropertiesChanged",
+		Body:   []any{sessionIface, map[string]dbus.Variant{}, []string{}},
+	}
+	sleepSig := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   login1Path,
+		Name:   login1Iface + "." + sleepSignal,
+		Body:   []any{true},
+	}
+	wakeSig := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   login1Path,
+		Name:   login1Iface + "." + sleepSignal,
+		Body:   []any{false},
+	}
+
+	const rounds = 4
+	for round := 1; round <= rounds; round++ {
+		// Trigger a resume and do not read from events yet: session() logs the
+		// resume and blocks inside send(ctx, out, mixer.SystemResumed{}).
+		bus.emit(wakeSig)
+		h.waitLog("system resumed; sending LEDs again", 2*round-1)
+		afterFirstWake := len(h.log.String())
+
+		batch := make([]*dbus.Signal, 0, 18)
+		for range 16 {
+			batch = append(batch, filler)
+		}
+		batch = append(batch, sleepSig, wakeSig)
+		bus.emitBatch(batch...)
+		time.Sleep(5 * time.Millisecond)
+
+		// Unblock the receiver and collect the initial blocked resume plus the
+		// queued wake's immediate resume and 3 delayed repeats (5 total).
+		if got := h.count(200 * time.Millisecond); got != 5 {
+			t.Fatalf("round %d: got %d SystemResumed events, want 5 (1 blocked + 1 immediate + 3 repeats):\n%s",
+				round, got, h.log.String()[afterFirstWake:])
+		}
+		tail := h.log.String()[afterFirstWake:]
+		sleepIdx := strings.Index(tail, "system going to sleep")
+		wakeIdx := strings.Index(tail, "system resumed; sending LEDs again")
+		if sleepIdx < 0 || wakeIdx < 0 || sleepIdx > wakeIdx {
+			t.Fatalf("round %d: sleep/wake reordered while receiver was blocked (sleepIdx=%d, wakeIdx=%d):\n%s",
+				round, sleepIdx, wakeIdx, tail)
+		}
+		for _, want := range []string{
+			"apptrol.session.resend=1",
+			"apptrol.session.resend=2",
+			"apptrol.session.resend=3",
+		} {
+			if !strings.Contains(tail, want) {
+				t.Fatalf("round %d: missing delayed resend %q after blocked receiver:\n%s", round, want, tail)
+			}
+		}
+	}
+}
+
+func TestLED09_ReconnectAndCancelWithOrderedQueue(t *testing.T) {
+	// Reconnecting creates a fresh ordered queue and restores sleep/wake +
+	// screen/seat handling; canceling ctx exits cleanly even with queued
+	// signals waiting while reread() is blocked (LED-09, ADR 0023, #340).
+	bus := newFakeSystemBus(t)
+	logBuf := &syncBuffer{}
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), bus.address)
+	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+	w.resend = []time.Duration{15 * time.Millisecond, 30 * time.Millisecond, 45 * time.Millisecond}
+
+	events := make(chan mixer.Event, 64)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = w.Run(ctx, events)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Watcher.Run did not stop on cleanup")
+		}
+	})
+
+	h := &harness{t: t, events: events, log: logBuf}
+	h.waitScreen(mixer.ScreenUnlocked)
+	h.waitSeat(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+
+	// Drop the connection; Watcher must report unknown states and reconnect.
+	bus.dropClient()
+	h.waitScreen(mixer.ScreenUnknown)
+	h.waitSeat(mixer.SeatChanged{Front: mixer.FrontUnknown})
+	h.waitScreen(mixer.ScreenUnlocked)
+	h.waitSeat(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+	if !strings.Contains(h.log.String(), "lost the connection to the system bus; reconnecting") {
+		t.Fatalf("missing reconnect warning:\n%s", h.log.String())
+	}
+
+	// Sleep/wake delivery and repeats still work after reconnecting.
+	sleepSig := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   login1Path,
+		Name:   login1Iface + "." + sleepSignal,
+		Body:   []any{true},
+	}
+	wakeSig := &dbus.Signal{
+		Sender: ":1.0",
+		Path:   login1Path,
+		Name:   login1Iface + "." + sleepSignal,
+		Body:   []any{false},
+	}
+	bus.emitBatch(sleepSig, wakeSig)
+	if got := h.count(200 * time.Millisecond); got != 4 {
+		t.Fatalf("got %d SystemResumed after reconnect, want 4:\n%s", got, h.log.String())
+	}
+
+	// Cancel while reread() is gated and signals are queued; Run returns ctx.Err().
+	hit, release := bus.setGate("LockedHint")
+	defer release()
+	bus.emit(&dbus.Signal{
+		Sender: ":1.0",
+		Path:   fakeSession,
+		Name:   propsIface + ".PropertiesChanged",
+		Body:   []any{sessionIface, map[string]dbus.Variant{}, []string{}},
+	})
+	select {
+	case <-hit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reread did not reach LockedHint gate before cancel")
+	}
+	bus.emitBatch(sleepSig, wakeSig)
+	cancel()
+	select {
+	case <-done:
+		if !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("Watcher.Run returned %v, want context.Canceled", runErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watcher.Run did not exit promptly after context cancel")
+	}
+}
+
 // ---- wake-ups, against a private bus -------------------------------------------
 
 func TestIntegration_LED09_WakeUpIsReportedAndRepeated(t *testing.T) {
@@ -525,6 +1159,67 @@ func TestIntegration_LED09_SleepingAgainStopsTheRepeats(t *testing.T) {
 	}
 	if strings.Contains(h.log.String(), "LEDs sent again after waking up") {
 		t.Errorf("a repeat was logged although none ran:\n%s", h.log.String())
+	}
+}
+
+func TestIntegration_LED09_BacklogPreservesSleepWakeOrderAndResends(t *testing.T) {
+	// Against a private dbus-daemon, a burst exceeding 16 signals while the
+	// mixer event receiver is stalled must keep PrepareForSleep(true) before
+	// PrepareForSleep(false) so all delayed LED resend repeats fire (LED-09,
+	// ADR 0023, #340).
+	addr := requireBus(t)
+	logind := newLogind(t, addr, true)
+
+	logBuf := &syncBuffer{}
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), addr)
+	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+	w.resend = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond}
+
+	events := make(chan mixer.Event)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = w.Run(ctx, events); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	h := &harness{t: t, events: events, log: logBuf}
+	h.waitScreen(mixer.ScreenUnlocked)
+	h.waitSeat(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+
+	// Park session() inside send(ctx, out, mixer.SystemResumed{}) by not
+	// reading events yet, then queue >16 signals ending in sleep then wake.
+	logind.prepareForSleep(false)
+	h.waitLog("system resumed; sending LEDs again", 1)
+	afterFirstWake := len(h.log.String())
+
+	for range 20 {
+		if err := logind.conn.Emit(dbus.ObjectPath("/org/freedesktop/login1/session/other"),
+			propsIface+".PropertiesChanged", sessionIface, map[string]dbus.Variant{}, []string{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logind.prepareForSleep(true)
+	logind.prepareForSleep(false)
+	time.Sleep(20 * time.Millisecond)
+
+	if got := h.count(300 * time.Millisecond); got != 5 {
+		t.Fatalf("got %d SystemResumed events, want 5 (1 blocked + 1 immediate + 3 repeats):\n%s",
+			got, h.log.String()[afterFirstWake:])
+	}
+	tail := h.log.String()[afterFirstWake:]
+	sleepIdx := strings.Index(tail, "system going to sleep")
+	wakeIdx := strings.Index(tail, "system resumed; sending LEDs again")
+	if sleepIdx < 0 || wakeIdx < 0 || sleepIdx > wakeIdx {
+		t.Fatalf("sleep/wake reordered on private bus (sleepIdx=%d, wakeIdx=%d):\n%s",
+			sleepIdx, wakeIdx, tail)
+	}
+	for _, want := range []string{
+		"apptrol.session.resend=1",
+		"apptrol.session.resend=2",
+		"apptrol.session.resend=3",
+	} {
+		if !strings.Contains(tail, want) {
+			t.Fatalf("missing delayed resend %q on private bus:\n%s", want, tail)
+		}
 	}
 }
 
