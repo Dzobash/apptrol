@@ -187,8 +187,8 @@ level or text changes ─▶ NewStatus("…") / NewIcon / NewAttentionIcon / New
 - **Off the event loop.** The service only swaps an immutable snapshot of the level
   and text and wakes the tray with a one-slot channel (latest wins — at most one
   pending update). One tray goroutine in `internal/desktop` does every tray call and
-  signal, so a slow reply stalls only that goroutine, and the tray adds no wait of
-  its own to the event loop or the shutdown. **Limit of the shared connection
+  signal, so a slow reply stalls only that goroutine; the event loop never runs
+  tray work and never waits for a tray reply. **Limit of the shared connection
   (ADR 0017):** a stalled session-bus socket blocks every writer on it — godbus
   serialises sends — so media commands wait behind a blocked tray write just as they
   already wait behind each other — the event loop sends media commands inline
@@ -220,7 +220,7 @@ All records carry `apptrol.component=desktop`; new attributes get a constant in
 
 TRAY-01 … TRAY-07, one per point above: the item and no menu (1); the three levels
 and their conditions (2); the text (3); the icons (4); registration and
-re-registration (5); never blocking and never affecting audio (5); logging (6).
+re-registration (5); tray work off the event loop, with the shared-connection limit, and never affecting audio (5); logging (6).
 
 ### 8. Order of work
 
