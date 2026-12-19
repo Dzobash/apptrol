@@ -77,7 +77,14 @@ const (
 	ButtonR                   // reserved (BTN-01)
 )
 
-func (b ButtonKind) String() string { return [...]string{"S", "M", "R"}[b] }
+var buttonNames = [...]string{"S", "M", "R"}
+
+func (b ButtonKind) String() string {
+	if b >= 0 && int(b) < len(buttonNames) {
+		return buttonNames[b]
+	}
+	return fmt.Sprintf("button%d", int(b))
+}
 
 // LED identifies one LED: a column button (S/M/R in column 1–8) or a
 // transport button (Transport set, Column 0).
@@ -116,7 +123,7 @@ const (
 var transportNames = [...]string{"none", "track◀", "track▶", "cycle", "marker set", "marker◀", "marker▶", "◀◀", "▶▶", "■", "▶", "●"}
 
 func (t TransportButton) String() string {
-	if int(t) < len(transportNames) {
+	if t >= 0 && int(t) < len(transportNames) {
 		return transportNames[t]
 	}
 	return fmt.Sprintf("transport%d", int(t))
@@ -196,7 +203,7 @@ var modeNames = [...]string{"default", "off", "mute", "hold_to_talk", "cough", "
 
 // String is the name the configuration uses, e.g. "hold_to_talk".
 func (m Mode) String() string {
-	if int(m) < len(modeNames) {
+	if m >= 0 && int(m) < len(modeNames) {
 		return modeNames[m]
 	}
 	return fmt.Sprintf("mode%d", int(m))
