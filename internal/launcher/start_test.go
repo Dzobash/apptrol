@@ -283,7 +283,7 @@ func TestLAUNCH04_OldSystemdWithoutExitType(t *testing.T) {
 // second try, so the press reports its real failure (LAUNCH-04, ADR 0019).
 func TestLAUNCH04_OnlyTheOldSystemdRefusalRetriesWithoutExitType(t *testing.T) {
 	for name, refusal := range map[string]error{
-		"plain error with systemd's text": errors.New("Cannot set property ExitType, or unknown property."),
+		"plain error with systemd's text": errors.New(errExitTypeUnknown),
 		"invalid argument naming ExitType": dbus.Error{Name: "org.freedesktop.DBus.Error.InvalidArgs",
 			Body: []any{"Invalid value for ExitType"}},
 		"read-only refusal of another property": dbus.Error{Name: "org.freedesktop.DBus.Error.PropertyReadOnly",
