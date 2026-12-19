@@ -8,18 +8,12 @@ import (
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
-// DefaultDelay is the default scheduling delay for coalesced state saves:
-// Request arms the timer immediately and the callback fires after this
-// delay (STATE-02).
+// DefaultDelay is the default delay for coalescing state save requests (STATE-02).
 const DefaultDelay = time.Second
 
-// Saver coalesces background saves. Request replaces the pending snapshot
-// and, when no timer is pending, arms a callback to fire after delay;
-// changes that arrive before it fires only replace the pending state. When
-// it fires, the callback attempts to write the pending snapshot. The timer
-// is cleared before the write runs and Flush cancels it, so a Request that
-// arrives while a write is in progress schedules another one: delay
-// governs scheduling, not the duration or spacing of completed writes.
+// Saver coalesces state changes for background writes. Request replaces
+// the pending snapshot and schedules a delayed callback when no timer
+// is pending. The callback attempts to write the pending snapshot.
 //
 // If a background write fails, no independent retry timer is started. When
 // no newer snapshot is pending, the failed snapshot is restored as pending
