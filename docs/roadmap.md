@@ -175,8 +175,9 @@ display differs per desktop and needs a trial on GNOME first (#116).
 - [x] Media players: every player name of one program is followed, and a player that is ready a moment after taking its name is found (MEDIA-01, [#254](https://github.com/Dzobash/apptrol/issues/254), [ADR 0018](adr/0018-media-players-through-mpris.md), [media cases](testing/cases/media.md))
 
 **Done when:** all Phase 1.7 MUST requirements are met, volume and mute changes show on
-KDE and as a notification on GNOME, the LED language is decided and built, and the
-hardware checklist passes on an installed release candidate.
+KDE and as a notification on GNOME, the tray icon shows its three levels on KDE (and on
+GNOME with the AppIndicator extension, or its limit is recorded), the LED language is
+decided and built, and the hardware checklist passes on an installed release candidate.
 
 ## Phase 1.8 — We'll Do It Live!
 
@@ -275,7 +276,7 @@ release candidate.
 
 *Setup and tray · `0.8.0` · ⚪ Planned*
 
-**Goal:** set up Apptrol without editing a file, and see its status in the tray.
+**Goal:** set up Apptrol without editing a file, and open it from the tray icon's menu.
 
 No desktop GUI ([ADR 0021](adr/0021-no-desktop-gui.md)): the binary stays pure Go, and
 `config.toml` stays the only place settings live.
