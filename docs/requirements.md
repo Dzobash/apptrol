@@ -368,6 +368,22 @@ match. Nonzero snapshot levels supply fresh ratios; an all-zero snapshot MUST us
 equal-channel fallback for the next nonzero write. This is an explicit exception
 to retaining balance through zero for a live device (ADR 0039).
 
+### 4.16 Status tray icon *(Phase 1.7)*
+
+Designed in [ADR 0053](adr/0053-status-tray-icon.md), accepted 2026-12-19
+([#346](https://github.com/Dzobash/apptrol/issues/346)). The menu stays in Phase 3
+(ADR 0021).
+
+| ID | Requirement | Level |
+|---|---|---|
+| TRAY-01 | The service MUST export one item at `/StatusNotifierItem` on the shared session-bus connection (DESK-01) with the interfaces `org.kde.StatusNotifierItem`, `org.freedesktop.DBus.Properties` (`Get`, `GetAll`) and `org.freedesktop.DBus.Introspectable`; `ItemIsMenu = false`, `Menu = "/NO_DBUSMENU"` with no object there, and `Activate`, `SecondaryActivate`, `ContextMenu` and `Scroll` MUST do nothing. | MUST |
+| TRAY-02 | The icon MUST show one of three levels: **Problem** (`NeedsAttention`) while the audio outage is due (the same moment as LED-12) or no valid configuration is loaded; otherwise **Warning** (`Active`) while the controller is not connected and no controller grace runs, or after a failed reload while the previous valid configuration runs, until a reload succeeds; otherwise **OK** (`Active`). The service MUST run a 5 s controller grace after start and after taking the controller back, ending early only on a real `ControllerConnected` (not `Resync`, not while released) and cancelled by a release, and MUST evaluate the level again when it expires. The rejected-reload condition MUST be raised only while a valid configuration runs. A released controller (SVC-09) MUST NOT count as a warning. | MUST |
+| TRAY-03 | `ToolTip` MUST carry every current ADR 0053 line, Problem lines first, joined with `\n` (or `Running`); `Title`, `IconAccessibleDesc` and `AttentionAccessibleDesc` MUST be `Apptrol`, or `Apptrol: <first line>` when not OK. No app, device or player names. The tray and the Status line (SVC-13, unchanged) MUST be built by the service from the same read-only facts (ADR 0015). | MUST |
+| TRAY-04 | Icons MUST be built into the binary and sent as straight ARGB32 `IconPixmap` / `AttentionIconPixmap` (16, 24 and 32 px; `IconName` and `AttentionIconName` empty); in Problem both carry the problem image. Warning and Problem badges MUST differ by shape, not only by colour. The embedded PNGs MUST match `docs/assets/brand/png/` (a `make check` test). | MUST |
+| TRAY-05 | The item MUST be exported before it registers with `org.kde.StatusNotifierWatcher`. The owner-change match MUST be added before `GetNameOwner`, ordered by the connection's sequence numbers; registration MUST go to the observed unique owner with `NO_AUTO_START`, again on every new owner and after every session-bus reconnect (DESK-02), and a reply from an old owner or connection MUST be discarded. An unowned watcher MUST NOT be called (DESK-03). | MUST |
+| TRAY-06 | All tray calls, replies and signals MUST run on one tray goroutine fed by a one-slot, latest-wins channel; the event loop MUST only swap the snapshot and wake that goroutine, and MUST NOT wait for a tray reply. Property reads MUST use an immutable snapshot, never mixer state. A tray failure MUST NOT affect audio, LEDs, players or notifications. Known limit (ADR 0017, ADR 0018): a stalled session-bus socket blocks every writer on the shared connection, so a media command sent from the event loop — and a shutdown waiting for that loop — can wait behind a blocked tray write, as it already can behind any other D-Bus write. | MUST |
+| TRAY-07 | Level changes, registration and failures MUST be logged as in ADR 0053's logging table. | MUST |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Level | Phase |
@@ -429,6 +445,7 @@ Sway setups) need one line in their config so started apps can open windows;
 ### Phase 1.7 — On-screen display and LEDs
 - On-screen feedback when a volume or mute changes: KDE's native volume OSD when available, a desktop notification elsewhere (e.g. GNOME).
 - A desktop notification when something needs attention, e.g. an invalid configuration or the controller unplugged (ADR 0021).
+- A status tray icon with three levels (OK, Warning, Problem) and no menu (ADR 0053, §4.16).
 - An LED language beyond on and off: steady, blinking by itself, blinking on request, per screen state; used for problems, solo on a silent app, the media keys' column and a service menu (#100, #101, #103, #108).
 
 ### Phase 1.8 — OBS *(#216)*
@@ -456,8 +473,8 @@ Sway setups) need one line in their config so started apps can open windows;
 ### Phase 3 — Setup and tray *(ADR 0021; no desktop GUI)*
 - `apptrol setup`: a terminal interface in the same binary that shows the layout as the controller's columns and lets you assign apps (picked from what is playing now) and set the buttons.
 - Every change is checked like `apptrol check` and saved to `config.toml`, keeping its comments and layout; the file stays the only place settings live (Q-6), and the service reloads it.
-- A tray icon in the service, showing status only: running and fine, or needing attention (the tooltip names the problem); no icon means Apptrol is not running. A small menu opens the configuration file, the log, or `apptrol setup` in a terminal.
-- The tray icon appears wherever the desktop has a tray (StatusNotifierItem); desktops with only an XEmbed tray (e.g. i3bar) and GNOME without the AppIndicator extension show none, and nothing depends on it.
+- A menu for the tray icon (the icon itself ships in Phase 1.7, ADR 0053): it opens the configuration file, the log, or `apptrol setup` in a terminal.
+- The tray menu appears wherever the tray icon does (§4.16, ADR 0053): desktops with only an XEmbed tray (e.g. i3bar) and GNOME without the AppIndicator extension show neither, and nothing depends on them.
 
 ### Later (unscheduled)
 - A man page and shell completions (bash, zsh, fish) in the packages, written without a command-line framework (ADR 0021).

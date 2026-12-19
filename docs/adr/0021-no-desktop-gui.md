@@ -71,3 +71,9 @@ built; this record sets the direction.
 - The tray icon uses the 16 px mark from the brand guide (ADR 0014).
 - Users who never open a terminal get no window. If that turns out to be needed, it is a
   new decision, with the cgo question attached.
+
+## Notes
+
+- 2026-12-19: point 3 amended by [ADR 0053](0053-status-tray-icon.md) (accepted 2026-12-19): the
+  status icon ships in `0.4.0` without a menu, with three levels (OK, Warning,
+  Problem) instead of two; the menu stays in Phase 3.
