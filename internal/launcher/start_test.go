@@ -63,7 +63,9 @@ func (f *fakeSystemd) StartTransientUnitContext(_ context.Context, name, _ strin
 	}
 	for _, p := range props {
 		if p.Name == f.refuse && f.refuse != "" {
-			return 0, errors.New("Cannot set property " + f.refuse + ", or unknown property.")
+			// The reply systemd 245 to 249 sends for a property it does not know (see the old-systemd test).
+			return 0, dbus.Error{Name: "org.freedesktop.DBus.Error.PropertyReadOnly",
+				Body: []any{"Cannot set property " + f.refuse + ", or unknown property."}}
 		}
 	}
 	if f.startWithoutResult != nil {
@@ -271,6 +273,33 @@ func TestLAUNCH04_OldSystemdWithoutExitType(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "could not be started") {
 		t.Errorf("the second try failed:\n%s", log.String())
+	}
+}
+
+// TestLAUNCH04_OnlyTheOldSystemdRefusalRetriesWithoutExitType checks that the
+// second try without ExitType follows only systemd's own refusal of that
+// property: the D-Bus error name and the exact message of systemd 245 to 249
+// (src/core/dbus-unit.c). A refusal that merely mentions ExitType gets no
+// second try, so the press reports its real failure (LAUNCH-04, ADR 0019).
+func TestLAUNCH04_OnlyTheOldSystemdRefusalRetriesWithoutExitType(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"plain error with systemd's text": errors.New("Cannot set property ExitType, or unknown property."),
+		"invalid argument naming ExitType": dbus.Error{Name: "org.freedesktop.DBus.Error.InvalidArgs",
+			Body: []any{"Invalid value for ExitType"}},
+		"read-only refusal of another property": dbus.Error{Name: "org.freedesktop.DBus.Error.PropertyReadOnly",
+			Body: []any{"Cannot set property Description, or unknown property."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sys := &fakeSystemd{callErr: refusal}
+			s, log, _ := newTestStarter(testApps, sys)
+			s.start(launchOf("firefox_firefox"))
+			if len(sys.units) != 1 {
+				t.Errorf("units %v; want no second try", sys.units)
+			}
+			if !strings.Contains(log.String(), "could not be started") {
+				t.Errorf("want the refusal logged as a failed start, got log:\n%s", log.String())
+			}
+		})
 	}
 }
 

@@ -222,12 +222,28 @@ func (s *Starter) startUnit(ctx context.Context, unitName, desc string, argv []s
 	return err
 }
 
+// systemd < 250 answers a transient unit with this D-Bus error when it does not
+// know ExitType: the error name and the exact message of systemd 245 to 249
+// (src/core/dbus-unit.c at those tags).
+const (
+	errPropertyReadOnly = "org.freedesktop.DBus.Error.PropertyReadOnly"
+	errExitTypeUnknown  = "Cannot set property ExitType, or unknown property."
+)
+
+// refusesExitType reports whether systemd refused the request only because it
+// does not know ExitType. A refusal that merely mentions ExitType is another
+// error and gets no second try (LAUNCH-04, ADR 0019).
+func refusesExitType(err error) bool {
+	var dbusErr dbus.Error
+	return errors.As(err, &dbusErr) && dbusErr.Name == errPropertyReadOnly && dbusErr.Error() == errExitTypeUnknown
+}
+
 func startJob(ctx context.Context, sys systemd, unitName, desc string, argv []string) error {
 	done := make(chan string, 1)
 	_, err := sys.StartTransientUnitContext(ctx, unitName, "fail", unitProperties(desc, argv, true), done)
 	// systemd older than 250 rejects ExitType. Retry the request without the
-	// newer properties only when the request itself was rejected (LAUNCH-04, ADR 0019).
-	if err != nil && strings.Contains(err.Error(), "ExitType") && !systemdTransportError(sys, err) {
+	// newer properties only when systemd itself refused that property (LAUNCH-04, ADR 0019).
+	if err != nil && refusesExitType(err) && !systemdTransportError(sys, err) {
 		_, err = sys.StartTransientUnitContext(ctx, unitName, "fail", unitProperties(desc, argv, false), done)
 	}
 	if err != nil {
