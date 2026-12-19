@@ -374,7 +374,10 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     reported before its call's reply. It is set before the check below runs. The ids
     Apptrol closes itself (row 4, the sibling close below and the withdrawal) are
     remembered with their owner until their `NotificationClosed` arrives; an owner
-    replacement or a session-bus reconnect forgets them, with every stored id. Once
+    replacement or a session-bus reconnect forgets them, with every stored id. For
+    such an id only reason 3 (closed by a `CloseNotification` call) counts as
+    Apptrol's own close: a dismissal that wins the race against Apptrol's close
+    arrives with reason 2 (or 1, 4) and is a real close. Once
     true, **closed** stays true for the rest of the outage — an owner replacement, a
     daemon appearing, a lock or a session-bus reconnect does not clear it;
   - when **closed** becomes true, Apptrol also closes the warning's other copies: a
@@ -385,7 +388,10 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     `NotificationClosed` carries only an id and a reason, so closing that copy
     cannot set **closed**, and a `NotificationClosed` for an id Apptrol does not
     know resets nothing;
-  - while due and not closed, it must be on screen. **One check** enforces this, and
+  - while due and not closed, it must be **delivered**: a copy stored with, or a
+    call in flight to, the current daemon. Whether the daemon shows it is desktop
+    policy (Do Not Disturb, banner rules), which Apptrol cannot see. **One check**
+    enforces delivery, and
     it is the only place that re-sends the warning. It runs after every event that
     touches the warning — a reply (any row of the table), a `NotificationClosed` for
     it, a call error, a call timeout, an owner change, a daemon appearing, or the
@@ -402,7 +408,7 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     6. fewer than two calls to the current owner have **timed out in a row** — the
        count is reset by any reply from that owner to a call of this outage —
        success **or error**, since both prove it answers — by a
-       `NotificationClosed` from it for an id Apptrol knows, and by a new owner;
+       `NotificationClosed` from it for an id of this outage, and by a new owner;
        when the limit is reached the `notification not sent` line is logged.
     This covers a copy closed by row 4, an owner replacement (a daemon restart
     loses its copy: the warning is sent to the new owner, unless it was closed), a
@@ -455,7 +461,10 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   (row 4), not stored; an error in outage 1 leaves the 30 s delay running when
   outage 2 becomes due — outage 2's first send goes out at once; a session-bus
   reconnect during an outage with the daemon already owned — the check runs once the
-  owner is read, and the warning is sent unless closed.
+  owner is read, and the warning is sent unless closed; row 4 sends a close for a
+  stored retry and the user dismisses that copy first — reason 2 arrives and sets
+  **closed**, reason 3 would not; outage 2 has two timeouts, then outage 1's
+  withdrawal acknowledgement arrives — the count stays at two.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -632,13 +641,16 @@ outage: a dismissed copy was sent again at once. The owner decided against a
 warning that keeps coming back:
 
 - **Critical, once per outage.** It is sent as critical with `expire_timeout = 0`, so
-  KDE and GNOME keep it on screen until the user closes it or the outage ends.
+  KDE and GNOME keep it until the user closes it or the outage ends (whether it is
+  visible meanwhile is desktop policy, e.g. Do Not Disturb).
 - **Closed means gone until the next outage.** A user dismissal ends it for this
   outage. So does an expiry by a daemon that ignores the critical urgency: "once is
   enough", because the status tray icon (ADR 0053) shows the problem for as long as
   it lasts.
-- **A daemon restart brings it back only if it was not closed.** The old copy dies
-  with the old daemon; the new owner gets one, unless the user had closed it.
+- **A daemon restart brings it back only if it was not closed.** The old copy usually
+  dies with the old daemon; the new owner gets one, unless the user had closed it.
+  (GNOME keeps notifications in the shell, so restarting only its D-Bus side can
+  leave the old copy next to the new one — a documented limit.)
 - **Independent of the tray.** Apptrol cannot tell whether a tray icon is visible, so
   the rule is the same with or without one.
 
