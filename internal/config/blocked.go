@@ -27,7 +27,7 @@ var (
 	forkBomb    = regexp.MustCompile(`(?:^|[\s;&|])([A-Za-z_:][A-Za-z0-9_:]*)\s*\(\s*\)\s*\{\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*\|\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*&`)
 	downloadRun = regexp.MustCompile(`\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+|doas\s+)?(sh|bash|dash|zsh|ksh|fish|python3?|perl)\b`)
 	everything  = map[string]bool{"/": true, "/*": true, "~": true, "~/": true, "~/*": true, "$HOME": true, "${HOME}": true,
-		"$HOME/": true, "$HOME/*": true, "/home": true, "/home/": true, "/home/*": true}
+		"$HOME/": true, "$HOME/*": true, "${HOME}/": true, "${HOME}/*": true, "/home": true, "/home/": true, "/home/*": true}
 	terminalRoot = map[string]bool{"sudo": true, "su": true, "doas": true}
 	// wrapperSpecs lists commands that execute a wrapped program and the flags
 	// they accept before it (LAUNCH-12, ADR 0022). Only flags guaranteed to take
@@ -608,15 +608,31 @@ func hasFlags(args []string, flags ...string) bool {
 	return true
 }
 
-// hasTarget reports whether an argument is the root, the home folder or
-// everything in them.
+// hasTarget reports whether an argument is the root, a home folder
+// (/home/<user> or $HOME), or everything in them (LAUNCH-12, ADR 0022).
 func hasTarget(args []string) bool {
 	for _, a := range args {
-		if everything[strings.Trim(a, `"'`)] {
+		target := strings.Trim(a, `"'`)
+		if everything[target] || isUserHomeTarget(target) {
 			return true
 		}
 	}
 	return false
+}
+
+// isUserHomeTarget reports whether target is /home/<one component> with an
+// optional trailing "/" or "/*" (LAUNCH-12, ADR 0022).
+func isUserHomeTarget(target string) bool {
+	rest, ok := strings.CutPrefix(target, "/home/")
+	if !ok {
+		return false
+	}
+	if trimmed, hadStar := strings.CutSuffix(rest, "/*"); hadStar {
+		rest = trimmed
+	} else {
+		rest = strings.TrimSuffix(rest, "/")
+	}
+	return rest != "" && !strings.Contains(rest, "/")
 }
 
 func hasPrefixed(args []string, prefix string) bool {

@@ -88,6 +88,13 @@ Alternatives considered:
 
    `apptrol check` prints the same line. No new attributes or error types.
 
+### 2026-12-19 — Narrowly widen home targets (issue #341)
+
+- Added `/home/<one path component>` (with optional trailing `/` or `/*`), `${HOME}/`, and
+  `${HOME}/*` to the target set refused for `rm` (`-r` + `-f`) and `chmod -R` / `chown -R`.
+- Deeper descendants such as `~/…`, `${HOME}/…`, and `/home/<user>/…` remain allowed:
+  the check stays a narrow copy-paste accident net, not security.
+
 ## Consequences
 
 - The known catastrophic commands cannot be started by a button, however they were
