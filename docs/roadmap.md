@@ -164,7 +164,7 @@ Split from Phase 1.5 on 2026-10-02, and from output volume on 2026-10-15: the on
 display differs per desktop and needs a trial on GNOME first (#116).
 
 - [ ] Trial: on-screen display on KDE and GNOME, before its decision record
-- [ ] On-screen feedback: KDE volume OSD, notification fallback for other desktops ([#31](https://github.com/Dzobash/apptrol/issues/31))
+- [ ] On-screen feedback: a desktop notification by default, KDE's native volume OSD as an opt-in ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052](adr/0052-on-screen-display.md))
 - [ ] Config switch to turn on-screen feedback off
 - [ ] Desktop notifications when something needs attention: invalid configuration, controller unplugged ([ADR 0021](adr/0021-no-desktop-gui.md))
 - [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (ADR 0020)
