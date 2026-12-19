@@ -13,10 +13,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
-	"path/filepath"
-	"slices"
+	"os/user"
+	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +64,24 @@ type pulseEndpoint struct {
 	addr    string
 }
 
+// readTrackingRW records the first read error seen by proto.Client's readLoop.
+// proto.Client only calls Callback(&ConnectionClosed{}) on io.EOF, so another
+// error such as os.ErrDeadlineExceeded leaves k.closed open even though
+// readLoop has exited and recorded c.err (SVC-04, CFG-10, ADR 0003, #338).
+type readTrackingRW struct {
+	io.ReadWriter
+	readErr atomic.Pointer[error]
+}
+
+func (r *readTrackingRW) Read(p []byte) (int, error) {
+	n, err := r.ReadWriter.Read(p)
+	if err != nil {
+		e := err
+		r.readErr.CompareAndSwap(nil, &e)
+	}
+	return n, err
+}
+
 // dial connects to the server with a bounded deadline that also honors ctx
 // cancellation for both the socket dial and the authentication/setup handshake
 // (SVC-04, CFG-10, ADR 0003, #338). An empty server means the default: the
@@ -82,20 +102,20 @@ func dialWith(ctx context.Context, server string, timeout time.Duration,
 	if dialContext == nil {
 		dialContext = (&net.Dialer{}).DialContext
 	}
-	cookie := loadPulseCookie()
 
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	deadline, hasDeadline := dialCtx.Deadline()
 
 	var lastErr error
 	for _, ep := range endpoints {
-		k, err := dialEndpoint(dialCtx, dialContext, ep, cookie)
+		k, err := dialEndpoint(dialCtx, dialContext, ep)
 		if err == nil {
 			return k, nil
 		}
 		// Netpoll can report os.ErrDeadlineExceeded from nc.SetDeadline
 		// slightly before context.WithTimeout flips dialCtx.Err().
-		if dialCtx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		if dialCtx.Err() != nil || (hasDeadline && !time.Now().Before(deadline)) || errors.Is(err, os.ErrDeadlineExceeded) {
 			return nil, fmt.Errorf("connecting to the audio server: %w", dialContextErr(ctx, dialCtx))
 		}
 		lastErr = err
@@ -114,17 +134,35 @@ func dialContextErr(parent, dialCtx context.Context) error {
 }
 
 func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, string, string) (net.Conn, error),
-	ep pulseEndpoint, cookie []byte) (*conn, error) {
+	ep pulseEndpoint) (*conn, error) {
 	nc, err := dialContext(dialCtx, ep.network, ep.addr)
 	if err != nil {
+		if nc != nil {
+			_ = nc.Close()
+		}
 		return nil, err
 	}
-	if deadline, ok := dialCtx.Deadline(); ok {
+	if err := dialCtx.Err(); err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	deadline, hasDeadline := dialCtx.Deadline()
+	if hasDeadline {
+		if !time.Now().Before(deadline) {
+			_ = nc.Close()
+			return nil, context.DeadlineExceeded
+		}
 		if err := nc.SetDeadline(deadline); err != nil {
 			_ = nc.Close()
 			return nil, err
 		}
 	}
+	cookie, err := loadPulseCookie()
+	if err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+
 	// Closing the raw socket interrupts any blocked read or write inside Auth
 	// or SetClientName as soon as dialCtx is canceled or expires (SVC-04,
 	// CFG-10, ADR 0003, #338).
@@ -137,11 +175,12 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 		events: make(chan proto.SubscribeEvent, eventBuffer),
 		closed: make(chan struct{}),
 	}
+	tracked := &readTrackingRW{ReadWriter: nc}
 	// Set Callback before Open so ConnectionClosed on the library's read
 	// goroutine is never missed and never races with Open. The callback must
 	// never block or make requests itself, so it only queues events.
 	c.Callback = k.callback
-	c.Open(nc)
+	c.Open(tracked)
 	c.SetTimeout(requestTimeout)
 
 	var authReply proto.AuthReply
@@ -150,7 +189,7 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 		k.shutdown()
 		return nil, err
 	}
-	c.SetVersion(c.Version().Min(authReply.Version))
+	c.SetVersion(authReply.Version)
 
 	ver, _, _ := version.Info()
 	props := proto.PropList{
@@ -174,9 +213,27 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 		k.shutdown()
 		return nil, err
 	}
-	if !stop() || dialCtx.Err() != nil {
+	if !stop() {
 		k.shutdown()
-		return nil, dialCtx.Err()
+		if err := dialCtx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.DeadlineExceeded
+	}
+	if err := dialCtx.Err(); err != nil {
+		k.shutdown()
+		return nil, err
+	}
+	if hasDeadline && !time.Now().Before(deadline) {
+		k.shutdown()
+		return nil, context.DeadlineExceeded
+	}
+	if errPtr := tracked.readErr.Load(); errPtr != nil {
+		k.shutdown()
+		if errors.Is(*errPtr, os.ErrDeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, *errPtr
 	}
 	select {
 	case <-k.closed:
@@ -187,165 +244,122 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 	return k, nil
 }
 
-// resolveEndpoints turns server (or PULSE_SERVER, or the local runtime socket)
-// into dialable endpoints in PulseAudio server-string order (SVC-04, CFG-10,
-// ADR 0003, #338).
+// resolveEndpoints turns server (or PULSE_SERVER, or the default runtime
+// socket) into dialable endpoints matching upstream jfreymuth/pulse/proto
+// v0.1.3, with clean errors instead of upstream's unclosed-'{' panic and
+// empty-filter (nil, nil, nil) bugs (SVC-04, CFG-10, ADR 0003, #338).
 func resolveEndpoints(server string) ([]pulseEndpoint, error) {
-	if server == "" {
-		server = os.Getenv("PULSE_SERVER")
+	var raw string
+	switch {
+	case server != "":
+		raw = server
+	default:
+		env, ok := os.LookupEnv("PULSE_SERVER")
+		if !ok {
+			eps := defaultEndpoints()
+			if len(eps) == 0 {
+				return nil, errors.New("no valid PulseAudio server")
+			}
+			return eps, nil
+		}
+		raw = env
 	}
-	if server == "" {
-		return defaultEndpoints(), nil
+	if len(strings.Fields(raw)) == 0 {
+		return nil, errors.New("no valid PulseAudio server")
 	}
-	return parseServerString(server, localHostIDs())
+	localname, err := os.Hostname()
+	if err != nil {
+		return nil, err
+	}
+	return parseServerString(raw, localname)
 }
 
 func defaultEndpoints() []pulseEndpoint {
-	if dir := os.Getenv("PULSE_RUNTIME_PATH"); dir != "" {
-		return []pulseEndpoint{{network: "unix", addr: filepath.Join(dir, "native")}}
+	switch runtime.GOOS {
+	case "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
+		return []pulseEndpoint{{
+			network: "unix",
+			addr:    path.Join(os.Getenv("XDG_RUNTIME_DIR"), "pulse/native"),
+		}}
+	case "darwin":
+		u, err := user.Current()
+		if err != nil {
+			return nil
+		}
+		h, err := os.Hostname()
+		if err != nil {
+			return nil
+		}
+		return []pulseEndpoint{{
+			network: "unix",
+			addr:    fmt.Sprintf("%s/.config/pulse/%s-runtime/native", u.HomeDir, h),
+		}}
 	}
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		return []pulseEndpoint{{network: "unix", addr: filepath.Join(dir, "pulse", "native")}}
-	}
-	return []pulseEndpoint{
-		{network: "unix", addr: fmt.Sprintf("/run/user/%d/pulse/native", os.Getuid())},
-		{network: "unix", addr: "/var/run/pulse/native"},
-	}
+	return nil
 }
 
-func parseServerString(server string, hostIDs []string) ([]pulseEndpoint, error) {
+func parseServerString(str, localname string) ([]pulseEndpoint, error) {
 	var endpoints []pulseEndpoint
-	var lastErr error
-	for _, raw := range strings.Fields(server) {
-		rest := raw
-		if strings.HasPrefix(rest, "{") {
-			end := strings.IndexByte(rest, '}')
+	for _, raw := range strings.Fields(str) {
+		s := raw
+		var hostFilter string
+		if s[0] == '{' {
+			end := strings.IndexByte(s, '}')
 			if end < 0 {
-				lastErr = fmt.Errorf("invalid PulseAudio server %q: missing '}'", raw)
-				continue
+				return nil, fmt.Errorf("invalid PulseAudio server %q: missing '}'", raw)
 			}
-			if !slices.Contains(hostIDs, rest[1:end]) {
-				continue
-			}
-			rest = rest[end+1:]
+			hostFilter = s[1:end]
+			s = s[end+1:]
 		}
-		ep, err := parseServerEntry(rest)
-		if err != nil {
-			lastErr = err
+		if len(s) == 0 {
 			continue
 		}
-		endpoints = append(endpoints, ep)
+		if hostFilter != "" && localname != hostFilter {
+			continue
+		}
+		endpoints = append(endpoints, parseServerEntry(s))
 	}
 	if len(endpoints) == 0 {
-		if lastErr != nil {
-			return nil, lastErr
-		}
 		return nil, errors.New("no valid PulseAudio server")
 	}
 	return endpoints, nil
 }
 
-func parseServerEntry(entry string) (pulseEndpoint, error) {
-	if entry == "" {
-		return pulseEndpoint{}, errors.New("empty PulseAudio server address")
-	}
-	if path, ok := strings.CutPrefix(entry, "unix:"); ok {
-		if path == "" {
-			return pulseEndpoint{}, errors.New("empty PulseAudio unix socket path")
-		}
-		if !filepath.IsAbs(path) && !strings.HasPrefix(path, "@") {
-			if dir := os.Getenv("PULSE_RUNTIME_PATH"); dir != "" {
-				path = filepath.Join(dir, path)
-			} else if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-				path = filepath.Join(dir, "pulse", path)
-			}
-		}
-		return pulseEndpoint{network: "unix", addr: path}, nil
-	}
-	if strings.HasPrefix(entry, "/") {
-		return pulseEndpoint{network: "unix", addr: entry}, nil
-	}
-	network, target := "tcp", entry
+func parseServerEntry(s string) pulseEndpoint {
 	switch {
-	case strings.HasPrefix(entry, "tcp4:"):
-		network, target = "tcp4", strings.TrimPrefix(entry, "tcp4:")
-	case strings.HasPrefix(entry, "tcp6:"):
-		network, target = "tcp6", strings.TrimPrefix(entry, "tcp6:")
-	case strings.HasPrefix(entry, "tcp:"):
-		network, target = "tcp", strings.TrimPrefix(entry, "tcp:")
+	case s[0] == '/':
+		return pulseEndpoint{network: "unix", addr: s}
+	case strings.HasPrefix(s, "unix:"):
+		return pulseEndpoint{network: "unix", addr: s[5:]}
+	case strings.HasPrefix(s, "tcp6:"):
+		return pulseEndpoint{network: "tcp6", addr: s[5:]}
+	case strings.HasPrefix(s, "tcp4:"):
+		return pulseEndpoint{network: "tcp4", addr: s[5:]}
+	case strings.HasPrefix(s, "tcp:"):
+		return pulseEndpoint{network: "tcp", addr: s[4:]}
+	default:
+		if _, _, err := net.SplitHostPort(s); err == nil {
+			return pulseEndpoint{network: "tcp", addr: s}
+		}
+		return pulseEndpoint{network: "tcp", addr: net.JoinHostPort(s, defaultPulsePort)}
 	}
-	addr, err := withDefaultPort(target, defaultPulsePort)
+}
+
+func loadPulseCookie() ([]byte, error) {
+	cookiePath := os.Getenv("HOME") + "/.config/pulse/cookie"
+	if p, ok := os.LookupEnv("PULSE_COOKIE"); ok {
+		cookiePath = p
+	}
+	cookie, err := os.ReadFile(cookiePath)
 	if err != nil {
-		return pulseEndpoint{}, err
-	}
-	return pulseEndpoint{network: network, addr: addr}, nil
-}
-
-func withDefaultPort(target, defaultPort string) (string, error) {
-	if target == "" {
-		return "", errors.New("empty PulseAudio server host")
-	}
-	if host, port, err := net.SplitHostPort(target); err == nil {
-		if host == "" {
-			return "", fmt.Errorf("PulseAudio server %q has no host", target)
+		if os.IsNotExist(err) {
+			// If the server is launched with auth-anonymous=1,
+			// any 256 bytes cookie will be accepted.
+			return make([]byte, pulseCookieSize), nil
 		}
-		if port == "" {
-			return net.JoinHostPort(host, defaultPort), nil
-		}
-		return target, nil
+		return nil, err
 	}
-	if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
-		inner := target[1 : len(target)-1]
-		if inner == "" {
-			return "", fmt.Errorf("PulseAudio server %q has no host", target)
-		}
-		return net.JoinHostPort(inner, defaultPort), nil
-	}
-	if !strings.Contains(target, ":") || net.ParseIP(target) != nil {
-		return net.JoinHostPort(target, defaultPort), nil
-	}
-	return "", fmt.Errorf("invalid PulseAudio server address %q", target)
-}
-
-func localHostIDs() []string {
-	var ids []string
-	if host, err := os.Hostname(); err == nil && host != "" {
-		ids = append(ids, host)
-	}
-	for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
-		if data, err := os.ReadFile(path); err == nil {
-			if id := strings.TrimSpace(string(data)); id != "" {
-				ids = append(ids, id)
-				break
-			}
-		}
-	}
-	return ids
-}
-
-func loadPulseCookie() []byte {
-	if path := os.Getenv("PULSE_COOKIE"); path != "" {
-		if data, err := os.ReadFile(path); err == nil {
-			return data
-		}
-		return make([]byte, pulseCookieSize)
-	}
-	var candidates []string
-	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
-		candidates = append(candidates, filepath.Join(dir, "pulse", "cookie"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, ".config", "pulse", "cookie"),
-			filepath.Join(home, ".pulse-cookie"),
-		)
-	}
-	for _, path := range candidates {
-		if data, err := os.ReadFile(path); err == nil {
-			return data
-		}
-	}
-	return make([]byte, pulseCookieSize)
+	return cookie, nil
 }
 
 func (k *conn) callback(msg interface{}) {

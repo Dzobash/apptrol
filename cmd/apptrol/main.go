@@ -52,6 +52,10 @@ func main() {
 
 // run parses arguments and dispatches to a command. It returns the process exit code.
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWith(context.Background(), args, stdout, stderr)
+}
+
+func runWith(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("apptrol", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "path to the configuration file (default: ~/.config/apptrol/config.toml)")
@@ -144,15 +148,18 @@ Flags:
 			err = cmdListApps(stdout, search, appsInstalled(stderr))
 			break
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		listCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		listFn := func() (*pulse.Listing, error) { return pulse.List(ctx, "") }
+		listFn := func() (*pulse.Listing, error) { return pulse.List(listCtx, "") }
 		if section != sectionAll {
 			// One section alone, e.g. `apptrol list outputs` (LAUNCH-16).
 			err = cmdListSection(*configPath, stdout, listFn, section)
-			break
+		} else {
+			err = cmdList(*configPath, stdout, listFn)
 		}
-		err = cmdList(*configPath, stdout, listFn)
+		if errors.Is(err, context.Canceled) {
+			return 130
+		}
 	case "check":
 		err = cmdCheck(*configPath, stdout, stderr)
 	case "test":

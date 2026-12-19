@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,11 +20,15 @@ import (
 	"github.com/jfreymuth/pulse/proto"
 
 	"github.com/Dzobash/apptrol/internal/mixer"
+	"github.com/Dzobash/apptrol/internal/version"
 )
 
 // fakePulsePeer scripts the server side of a PulseAudio native connection on a
 // private TCP or Unix socket so dial and cancellation tests need no real audio
 // daemon or network blackhole (SVC-04, CFG-10, ADR 0003, #338).
+//
+// All fakePulsePeer methods return errors instead of calling t.Fatalf so they
+// are safe to call from helper goroutines.
 type fakePulsePeer struct {
 	conn net.Conn
 }
@@ -58,86 +64,149 @@ func listenFakePulse(t *testing.T, transport string) (net.Listener, string) {
 	}
 }
 
-func acceptFakePulse(t *testing.T, ln net.Listener) *fakePulsePeer {
-	t.Helper()
+func acceptFakePulse(ln net.Listener) (*fakePulsePeer, error) {
 	type deadlineSetter interface{ SetDeadline(time.Time) error }
 	if ds, ok := ln.(deadlineSetter); ok {
 		if err := ds.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatal(err)
+			return nil, fmt.Errorf("set listener deadline: %w", err)
 		}
 	}
 	c, err := ln.Accept()
 	if err != nil {
-		t.Fatalf("accept: %v", err)
+		return nil, fmt.Errorf("accept: %w", err)
 	}
-	t.Cleanup(func() { _ = c.Close() })
 	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("set conn deadline: %w", err)
+	}
+	return &fakePulsePeer{conn: c}, nil
+}
+
+func mustAcceptFakePulse(t *testing.T, ln net.Listener) *fakePulsePeer {
+	t.Helper()
+	peer, err := acceptFakePulse(ln)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return &fakePulsePeer{conn: c}
+	t.Cleanup(func() { _ = peer.close() })
+	return peer
+}
+
+func (p *fakePulsePeer) close() error {
+	return p.conn.Close()
 }
 
 // readRequest reads one PulseAudio control frame and returns its opcode,
 // sequence tag, and remaining tagstruct payload.
-func (p *fakePulsePeer) readRequest(t *testing.T) (op uint32, seq uint32, rest []byte) {
-	t.Helper()
+func (p *fakePulsePeer) readRequest() (op uint32, seq uint32, rest []byte, err error) {
 	var hdr [20]byte
 	if _, err := io.ReadFull(p.conn, hdr[:]); err != nil {
-		t.Fatalf("read pulse frame header: %v", err)
+		return 0, 0, nil, fmt.Errorf("read pulse frame header: %w", err)
 	}
 	length := binary.BigEndian.Uint32(hdr[0:4])
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(p.conn, payload); err != nil {
-		t.Fatalf("read pulse frame payload: %v", err)
+		return 0, 0, nil, fmt.Errorf("read pulse frame payload: %w", err)
 	}
 	if len(payload) < 10 || payload[0] != 'L' || payload[5] != 'L' {
-		t.Fatalf("malformed pulse request payload: %x", payload)
+		return 0, 0, nil, fmt.Errorf("malformed pulse request payload: %x", payload)
 	}
-	return binary.BigEndian.Uint32(payload[1:5]), binary.BigEndian.Uint32(payload[6:10]), payload[10:]
+	return binary.BigEndian.Uint32(payload[1:5]), binary.BigEndian.Uint32(payload[6:10]), payload[10:], nil
 }
 
-func (p *fakePulsePeer) readAuth(t *testing.T) (seq uint32, ver uint32, cookie []byte) {
-	t.Helper()
-	op, seq, rest := p.readRequest(t)
+func (p *fakePulsePeer) readAuth() (seq uint32, ver uint32, cookie []byte, err error) {
+	op, seq, rest, err := p.readRequest()
+	if err != nil {
+		return 0, 0, nil, err
+	}
 	if op != proto.OpAuth {
-		t.Fatalf("opcode = %d, want OpAuth (%d)", op, proto.OpAuth)
+		return 0, 0, nil, fmt.Errorf("opcode = %d, want OpAuth (%d)", op, proto.OpAuth)
 	}
 	if len(rest) < 10 || rest[0] != 'L' || rest[5] != 'x' {
-		t.Fatalf("malformed Auth payload: %x", rest)
+		return 0, 0, nil, fmt.Errorf("malformed Auth payload: %x", rest)
 	}
 	ver = binary.BigEndian.Uint32(rest[1:5])
 	n := binary.BigEndian.Uint32(rest[6:10])
 	if uint32(len(rest[10:])) < n {
-		t.Fatalf("truncated Auth cookie: got %d, want %d", len(rest[10:]), n)
+		return 0, 0, nil, fmt.Errorf("truncated Auth cookie: got %d, want %d", len(rest[10:]), n)
 	}
-	return seq, ver, rest[10 : 10+n]
+	return seq, ver, rest[10 : 10+n], nil
 }
 
-func (p *fakePulsePeer) replyUint32(t *testing.T, seq, val uint32) {
-	t.Helper()
+func (p *fakePulsePeer) readSetClientName() (seq uint32, props map[string]string, err error) {
+	op, seq, rest, err := p.readRequest()
+	if err != nil {
+		return 0, nil, err
+	}
+	if op != proto.OpSetClientName {
+		return 0, nil, fmt.Errorf("opcode = %d, want OpSetClientName (%d)", op, proto.OpSetClientName)
+	}
+	props, err = parsePropListPayload(rest)
+	if err != nil {
+		return 0, nil, err
+	}
+	return seq, props, nil
+}
+
+// parsePropListPayload decodes a PulseAudio tagstruct PropList wire payload.
+func parsePropListPayload(b []byte) (map[string]string, error) {
+	if len(b) == 0 || b[0] != 'P' {
+		return nil, fmt.Errorf("expected PropList tag 'P', got %x", b)
+	}
+	b = b[1:]
+	props := make(map[string]string)
+	for {
+		if len(b) == 0 {
+			return nil, errors.New("unterminated PropList")
+		}
+		if b[0] == 'N' {
+			return props, nil
+		}
+		if b[0] != 't' {
+			return nil, fmt.Errorf("expected key string tag 't', got %q", b[0])
+		}
+		b = b[1:]
+		nul := bytes.IndexByte(b, 0)
+		if nul < 0 {
+			return nil, errors.New("unterminated PropList key")
+		}
+		key := string(b[:nul])
+		b = b[nul+1:]
+		if len(b) < 10 || b[0] != 'L' || b[5] != 'x' {
+			return nil, fmt.Errorf("malformed PropList value header for %q: %x", key, b)
+		}
+		valLen := binary.BigEndian.Uint32(b[1:5])
+		arbLen := binary.BigEndian.Uint32(b[6:10])
+		if valLen != arbLen || uint32(len(b[10:])) < arbLen {
+			return nil, fmt.Errorf("malformed PropList value length for %q: %d/%d", key, valLen, arbLen)
+		}
+		rawVal := b[10 : 10+arbLen]
+		b = b[10+arbLen:]
+		// proto.PropListString appends a trailing NUL byte.
+		props[key] = strings.TrimSuffix(string(rawVal), "\x00")
+	}
+}
+
+func (p *fakePulsePeer) replyUint32(seq, val uint32) error {
 	body := make([]byte, 0, 5)
 	body = append(body, 'L')
 	body = binary.BigEndian.AppendUint32(body, val)
-	p.writeReply(t, seq, body)
+	return p.writeReply(seq, body)
 }
 
-func (p *fakePulsePeer) replyAuth(t *testing.T, seq, ver uint32) {
-	t.Helper()
-	p.replyUint32(t, seq, ver)
+func (p *fakePulsePeer) replyAuth(seq, ver uint32) error {
+	return p.replyUint32(seq, ver)
 }
 
-func (p *fakePulsePeer) replySetClientName(t *testing.T, seq, clientIndex uint32) {
-	t.Helper()
-	p.replyUint32(t, seq, clientIndex)
+func (p *fakePulsePeer) replySetClientName(seq uint32) error {
+	return p.replyUint32(seq, 1)
 }
 
-func (p *fakePulsePeer) replyEmpty(t *testing.T, seq uint32) {
-	t.Helper()
-	p.writeReply(t, seq, nil)
+func (p *fakePulsePeer) replyEmpty(seq uint32) error {
+	return p.writeReply(seq, nil)
 }
 
-func (p *fakePulsePeer) writeReply(t *testing.T, seq uint32, body []byte) {
-	t.Helper()
+func (p *fakePulsePeer) writeReply(seq uint32, body []byte) error {
 	payload := make([]byte, 0, 10+len(body))
 	payload = append(payload, 'L')
 	payload = binary.BigEndian.AppendUint32(payload, proto.OpReply)
@@ -148,21 +217,37 @@ func (p *fakePulsePeer) writeReply(t *testing.T, seq uint32, body []byte) {
 	binary.BigEndian.PutUint32(hdr[0:4], uint32(len(payload)))
 	binary.BigEndian.PutUint32(hdr[4:8], 0xffffffff)
 	if _, err := p.conn.Write(hdr[:]); err != nil {
-		t.Fatalf("write pulse header: %v", err)
+		return fmt.Errorf("write pulse header: %w", err)
 	}
 	if _, err := p.conn.Write(payload); err != nil {
-		t.Fatalf("write pulse payload: %v", err)
+		return fmt.Errorf("write pulse payload: %w", err)
 	}
+	return nil
+}
+
+func (p *fakePulsePeer) expectClosed() error {
+	if err := p.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	var b [1]byte
+	if _, err := p.conn.Read(b[:]); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("peer read after close = %w, want io.EOF (client must close socket)", err)
+	}
+	return nil
 }
 
 func (p *fakePulsePeer) requireClosed(t *testing.T) {
 	t.Helper()
-	if err := p.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
+	if err := p.expectClosed(); err != nil {
+		t.Error(err)
 	}
-	var b [1]byte
-	if _, err := p.conn.Read(b[:]); !errors.Is(err, io.EOF) {
-		t.Errorf("peer read after cancellation = %v, want io.EOF (client must close socket)", err)
+}
+
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -187,11 +272,19 @@ func TestSVC04_DialCancelsDuringHandshake(t *testing.T) {
 					res <- dialResult{k, err}
 				}()
 
-				peer := acceptFakePulse(t, ln)
-				seq, _, _ := peer.readAuth(t)
+				peer := mustAcceptFakePulse(t, ln)
+				seq, _, _, err := peer.readAuth()
+				if err != nil {
+					t.Fatal(err)
+				}
 				if phase == "SetClientName" {
-					peer.replyAuth(t, seq, 35)
-					op, _, _ := peer.readRequest(t)
+					if err := peer.replyAuth(seq, 35); err != nil {
+						t.Fatal(err)
+					}
+					op, _, _, err := peer.readRequest()
+					if err != nil {
+						t.Fatal(err)
+					}
 					if op != proto.OpSetClientName {
 						t.Fatalf("opcode = %d, want OpSetClientName (%d)", op, proto.OpSetClientName)
 					}
@@ -232,12 +325,16 @@ func TestSVC04_DialDeadlineExpiresDuringHandshake(t *testing.T) {
 			}
 			res := make(chan dialResult, 1)
 			go func() {
-				k, err := dialWith(context.Background(), server, 40*time.Millisecond, nil)
+				k, err := dialWith(context.Background(), server, 250*time.Millisecond, nil)
 				res <- dialResult{k, err}
 			}()
 
-			peer := acceptFakePulse(t, ln)
-			_, _, _ = peer.readAuth(t)
+			peer := mustAcceptFakePulse(t, ln)
+			// Under heavy -race load the deadline may expire before Auth arrives;
+			// EOF means the client already closed the socket as required.
+			if _, _, _, err := peer.readAuth(); err != nil && !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
 
 			select {
 			case got := <-res:
@@ -248,11 +345,201 @@ func TestSVC04_DialDeadlineExpiresDuringHandshake(t *testing.T) {
 				if !errors.Is(got.err, context.DeadlineExceeded) {
 					t.Errorf("dial err = %v, want context.DeadlineExceeded", got.err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(2 * time.Second):
 				t.Fatal("dial did not return promptly when deadline expired")
 			}
 			peer.requireClosed(t)
 		})
+	}
+}
+
+// A dialer that ignores ctx and returns a connection after the deadline must
+// have its late connection closed and dial must return an error (SVC-04,
+// ADR 0003, ADR 0055, #338).
+func TestSVC04_DialClosesLateSuccessConnection(t *testing.T) {
+	clientSide, serverSide := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientSide.Close()
+		_ = serverSide.Close()
+	})
+	if err := serverSide.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	k, err := dialWith(context.Background(), "tcp:192.0.2.1:4713", 30*time.Millisecond,
+		func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			// Ignore ctx and return a live connection after the deadline.
+			return clientSide, nil
+		})
+	if k != nil {
+		k.shutdown()
+		t.Fatal("dial returned a connection after late dial success")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial err = %v, want context.DeadlineExceeded", err)
+	}
+	var b [1]byte
+	if _, err := serverSide.Read(b[:]); !errors.Is(err, io.EOF) {
+		t.Errorf("late connection server read = %v, want io.EOF (must be closed)", err)
+	}
+}
+
+// delayClearConn delays clearing the setup deadline so it runs after the
+// deadline has passed, reproducing the deadline race at the end of dialEndpoint.
+type delayClearConn struct {
+	net.Conn
+	deadline time.Time
+}
+
+func (c *delayClearConn) SetDeadline(t time.Time) error {
+	if !t.IsZero() {
+		c.deadline = t
+		return c.Conn.SetDeadline(t)
+	}
+	if wait := time.Until(c.deadline); wait > 0 {
+		time.Sleep(wait + 10*time.Millisecond)
+	}
+	return c.Conn.SetDeadline(t)
+}
+
+// If the setup deadline passes before nc.SetDeadline(time.Time{}) finishes,
+// dial must close the connection and return DeadlineExceeded rather than
+// returning a dead connection whose readLoop already exited (SVC-04, #338).
+func TestSVC04_DialFailsWhenDeadlinePassesBeforeClear(t *testing.T) {
+	ln, server := listenFakePulse(t, "tcp")
+	peerErr := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerErr <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		seq, _, _, err := peer.readAuth()
+		if err != nil {
+			peerErr <- err
+			return
+		}
+		if err := peer.replyAuth(seq, 35); err != nil {
+			peerErr <- err
+			return
+		}
+		seq, _, err = peer.readSetClientName()
+		if err != nil {
+			peerErr <- err
+			return
+		}
+		if err := peer.replySetClientName(seq); err != nil {
+			peerErr <- err
+			return
+		}
+		peerErr <- peer.expectClosed()
+	}()
+
+	k, err := dialWith(context.Background(), server, 80*time.Millisecond,
+		func(ctx context.Context, network, addr string) (net.Conn, error) {
+			nc, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &delayClearConn{Conn: nc}, nil
+		})
+	if k != nil {
+		k.shutdown()
+		t.Fatal("dial returned a connection after deadline passed during setup")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("dial err = %v, want context.DeadlineExceeded", err)
+	}
+	if err := <-peerErr; err != nil {
+		t.Errorf("peer: %v", err)
+	}
+}
+
+// injectReadTimeoutOnClearConn forces a real os.ErrDeadlineExceeded in
+// proto.Client's readLoop right before clearing the deadline, while dialCtx
+// still has plenty of time left. proto.Client only emits ConnectionClosed on
+// io.EOF, so this tests that readTrackingRW catches a dead readLoop.
+type injectReadTimeoutOnClearConn struct {
+	net.Conn
+	sawReadErr chan struct{}
+	once       atomic.Bool
+}
+
+func (c *injectReadTimeoutOnClearConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil && c.once.CompareAndSwap(false, true) {
+		close(c.sawReadErr)
+	}
+	return n, err
+}
+
+func (c *injectReadTimeoutOnClearConn) SetDeadline(t time.Time) error {
+	if !t.IsZero() {
+		return c.Conn.SetDeadline(t)
+	}
+	if err := c.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		return err
+	}
+	<-c.sawReadErr
+	// Allow readTrackingRW.Read to store the error and readLoop to exit.
+	time.Sleep(5 * time.Millisecond)
+	return c.Conn.SetDeadline(time.Time{})
+}
+
+// If proto.Client's readLoop records a non-EOF read error before setup
+// finishes, dial must close the socket and return an error rather than
+// returning a dead connection (SVC-04, ADR 0003, #338).
+func TestSVC04_DialFailsWhenReadLoopRecordsError(t *testing.T) {
+	t.Setenv("PULSE_COOKIE", "")
+	ln, server := listenFakePulse(t, "tcp")
+	peerErr := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerErr <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		seq, _, _, err := peer.readAuth()
+		if err != nil {
+			peerErr <- err
+			return
+		}
+		if err := peer.replyAuth(seq, 35); err != nil {
+			peerErr <- err
+			return
+		}
+		seq, _, err = peer.readSetClientName()
+		if err != nil {
+			peerErr <- err
+			return
+		}
+		if err := peer.replySetClientName(seq); err != nil {
+			peerErr <- err
+			return
+		}
+		peerErr <- peer.expectClosed()
+	}()
+
+	k, err := dialWith(context.Background(), server, 5*time.Second,
+		func(ctx context.Context, network, addr string) (net.Conn, error) {
+			nc, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &injectReadTimeoutOnClearConn{Conn: nc, sawReadErr: make(chan struct{})}, nil
+		})
+	if k != nil {
+		k.shutdown()
+		t.Fatal("dial returned a dead connection after readLoop failed")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("dial err = %v, want context.DeadlineExceeded", err)
+	}
+	if err := <-peerErr; err != nil {
+		t.Errorf("peer: %v", err)
 	}
 }
 
@@ -338,35 +625,56 @@ func TestSVC04_DialFallbackAuthAndOutlivesSetupContext(t *testing.T) {
 			badUnix := "unix:" + filepath.Join(t.TempDir(), "missing.sock")
 			serverList := "{other.example.com}unix:/nonexistent " + badUnix + " {" + host + "}" + goodServer
 
-			done := make(chan struct{})
+			peerErr := make(chan error, 1)
 			go func() {
-				defer close(done)
-				peer := acceptFakePulse(t, ln)
-				seq, ver, cookie := peer.readAuth(t)
-				if ver != 32 {
-					t.Errorf("Auth version = %d, want 32", ver)
-				}
-				if !bytes.Equal(cookie, wantCookie) {
-					t.Errorf("Auth cookie = %q, want %q", cookie, wantCookie)
-				}
-				// Reply with an older version to confirm version negotiation.
-				peer.replyAuth(t, seq, 28)
-
-				op, seq, _ := peer.readRequest(t)
-				if op != proto.OpSetClientName {
-					t.Errorf("opcode = %d, want OpSetClientName (%d)", op, proto.OpSetClientName)
+				peer, err := acceptFakePulse(ln)
+				if err != nil {
+					peerErr <- err
 					return
 				}
-				peer.replySetClientName(t, seq, 1)
+				defer func() { _ = peer.close() }()
+
+				seq, ver, cookie, err := peer.readAuth()
+				if err != nil {
+					peerErr <- err
+					return
+				}
+				if ver != 32 {
+					peerErr <- fmt.Errorf("Auth version = %d, want 32", ver)
+					return
+				}
+				if !bytes.Equal(cookie, wantCookie) {
+					peerErr <- fmt.Errorf("Auth cookie = %q, want %q", cookie, wantCookie)
+					return
+				}
+				// Reply with an older version to confirm version negotiation.
+				if err := peer.replyAuth(seq, 28); err != nil {
+					peerErr <- err
+					return
+				}
+
+				seq, _, err = peer.readSetClientName()
+				if err != nil {
+					peerErr <- err
+					return
+				}
+				if err := peer.replySetClientName(seq); err != nil {
+					peerErr <- err
+					return
+				}
 
 				// Answer one post-dial request to prove the setup deadline and
 				// cancellation hook were cleared before dial returned.
-				op, seq, _ = peer.readRequest(t)
-				if op != proto.OpSubscribe {
-					t.Errorf("post-dial opcode = %d, want OpSubscribe (%d)", op, proto.OpSubscribe)
+				op, seq, _, err := peer.readRequest()
+				if err != nil {
+					peerErr <- err
 					return
 				}
-				peer.replyEmpty(t, seq)
+				if op != proto.OpSubscribe {
+					peerErr <- fmt.Errorf("post-dial opcode = %d, want OpSubscribe (%d)", op, proto.OpSubscribe)
+					return
+				}
+				peerErr <- peer.replyEmpty(seq)
 			}()
 
 			k, err := dial(t.Context(), serverList)
@@ -381,7 +689,94 @@ func TestSVC04_DialFallbackAuthAndOutlivesSetupContext(t *testing.T) {
 			if err := k.subscribe(); err != nil {
 				t.Errorf("post-dial subscribe failed: %v", err)
 			}
-			<-done
+			if err := <-peerErr; err != nil {
+				t.Errorf("peer: %v", err)
+			}
+		})
+	}
+}
+
+// Client properties sent in SetClientName match Apptrol's existing six keys
+// with no extra machine, host, user or language keys (SVC-04, CFG-10,
+// ADR 0003, ADR 0055, #338).
+func TestSVC04_DialClientPropertiesParity(t *testing.T) {
+	t.Setenv("PULSE_COOKIE", "")
+	ln, server := listenFakePulse(t, "tcp")
+
+	type propResult struct {
+		props map[string]string
+		err   error
+	}
+	gotProps := make(chan propResult, 1)
+	keepOpen := make(chan struct{})
+	defer close(keepOpen)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			gotProps <- propResult{err: err}
+			return
+		}
+		defer func() { _ = peer.close() }()
+
+		seq, _, _, err := peer.readAuth()
+		if err != nil {
+			gotProps <- propResult{err: err}
+			return
+		}
+		if err := peer.replyAuth(seq, 35); err != nil {
+			gotProps <- propResult{err: err}
+			return
+		}
+		seq, props, err := peer.readSetClientName()
+		if err != nil {
+			gotProps <- propResult{err: err}
+			return
+		}
+		if err := peer.replySetClientName(seq); err != nil {
+			gotProps <- propResult{err: err}
+			return
+		}
+		gotProps <- propResult{props: props}
+		<-keepOpen
+	}()
+
+	k, err := dial(t.Context(), server)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer k.shutdown()
+
+	res := <-gotProps
+	if res.err != nil {
+		t.Fatalf("peer: %v", res.err)
+	}
+	ver, _, _ := version.Info()
+	want := map[string]string{
+		"application.name":           "Apptrol",
+		"application.id":             "io.github.dzobash.apptrol",
+		"application.version":        ver,
+		"application.icon_name":      "apptrol",
+		"application.process.id":     fmt.Sprint(os.Getpid()),
+		"application.process.binary": "apptrol",
+	}
+	if !reflect.DeepEqual(res.props, want) {
+		t.Errorf("SetClientName props = %v, want %v", res.props, want)
+	}
+}
+
+// An unclosed '{' on its own returns a clean error instead of panicking as
+// upstream v0.1.3 does (SVC-04, CFG-10, ADR 0055, #338).
+func TestSVC04_DialUnclosedBraceReturnsError(t *testing.T) {
+	for _, server := range []string{"{unclosed", "{"} {
+		t.Run(server, func(t *testing.T) {
+			k, err := dial(t.Context(), server)
+			if k != nil {
+				k.shutdown()
+				t.Fatalf("dial(%q) returned a connection", server)
+			}
+			if err == nil {
+				t.Fatalf("dial(%q) = nil error, want clean error", server)
+			}
 		})
 	}
 }
@@ -403,8 +798,10 @@ func TestSVC04_RunCancelsStalledDial(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- b.Run(ctx, events) }()
 
-			peer := acceptFakePulse(t, ln)
-			_, _, _ = peer.readAuth(t)
+			peer := mustAcceptFakePulse(t, ln)
+			if _, _, _, err := peer.readAuth(); err != nil {
+				t.Fatal(err)
+			}
 			cancel()
 
 			select {
@@ -446,16 +843,26 @@ func TestCFG10_ListCancelsStalledDialAndRequest(t *testing.T) {
 				done <- err
 			}()
 
-			peer := acceptFakePulse(t, ln)
-			seq, _, _ := peer.readAuth(t)
+			peer := mustAcceptFakePulse(t, ln)
+			seq, _, _, err := peer.readAuth()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.stage == "GetServerInfo" {
-				peer.replyAuth(t, seq, 35)
-				op, seq, _ := peer.readRequest(t)
-				if op != proto.OpSetClientName {
-					t.Fatalf("opcode = %d, want OpSetClientName", op)
+				if err := peer.replyAuth(seq, 35); err != nil {
+					t.Fatal(err)
 				}
-				peer.replySetClientName(t, seq, 1)
-				op, _, _ = peer.readRequest(t)
+				seq, _, err := peer.readSetClientName()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := peer.replySetClientName(seq); err != nil {
+					t.Fatal(err)
+				}
+				op, _, _, err := peer.readRequest()
+				if err != nil {
+					t.Fatal(err)
+				}
 				if op != proto.OpGetServerInfo {
 					t.Fatalf("opcode = %d, want OpGetServerInfo", op)
 				}
@@ -476,13 +883,10 @@ func TestCFG10_ListCancelsStalledDialAndRequest(t *testing.T) {
 	}
 }
 
-// Server string parsing preserves PulseAudio transport prefixes, default port
-// 4713, {host} filters and fallback order (SVC-04, CFG-10, ADR 0003, #338).
+// Server string parsing matches upstream jfreymuth/pulse/proto v0.1.3 (with
+// clean errors instead of upstream's unclosed-'{' panic and empty-filter
+// (nil, nil, nil) bugs) (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
 func TestSVC04_ParseServerString(t *testing.T) {
-	t.Setenv("PULSE_RUNTIME_PATH", "")
-	t.Setenv("XDG_RUNTIME_DIR", "/home/you/run")
-
-	hostIDs := []string{"myhost", "0123456789abcdef"}
 	tests := []struct {
 		name    string
 		server  string
@@ -498,45 +902,58 @@ func TestSVC04_ParseServerString(t *testing.T) {
 			},
 		},
 		{
-			name:   "relative unix path uses XDG_RUNTIME_DIR",
+			name:   "relative unix path passed through unchanged",
 			server: "unix:native",
-			want:   []pulseEndpoint{{network: "unix", addr: "/home/you/run/pulse/native"}},
+			want:   []pulseEndpoint{{network: "unix", addr: "native"}},
 		},
 		{
-			name:   "tcp variants with and without ports",
-			server: "tcp:192.0.2.1 tcp:192.0.2.2:4714 tcp4:192.0.2.3 tcp6:2001:db8::1 tcp6:[2001:db8::2]:4715 example.com [2001:db8::3]",
+			name:   "tcp prefixes unchanged and bare hosts get default port 4713",
+			server: "tcp:192.0.2.1 tcp:192.0.2.2:4714 tcp4:192.0.2.3 tcp4:192.0.2.3:4713 tcp6:2001:db8::1 tcp6:[2001:db8::2]:4715 example.com example.com:4714 2001:db8::3 [2001:db8::4]",
 			want: []pulseEndpoint{
-				{network: "tcp", addr: "192.0.2.1:4713"},
+				{network: "tcp", addr: "192.0.2.1"},
 				{network: "tcp", addr: "192.0.2.2:4714"},
+				{network: "tcp4", addr: "192.0.2.3"},
 				{network: "tcp4", addr: "192.0.2.3:4713"},
-				{network: "tcp6", addr: "[2001:db8::1]:4713"},
+				{network: "tcp6", addr: "2001:db8::1"},
 				{network: "tcp6", addr: "[2001:db8::2]:4715"},
 				{network: "tcp", addr: "example.com:4713"},
+				{network: "tcp", addr: "example.com:4714"},
 				{network: "tcp", addr: "[2001:db8::3]:4713"},
+				{network: "tcp", addr: "[[2001:db8::4]]:4713"},
 			},
 		},
 		{
-			name:   "host and machine-id prefix filtering",
-			server: "{other}unix:/nope {myhost}unix:/ok1 {0123456789abcdef}tcp:192.0.2.1",
+			name:   "hostname prefix matches hostname only",
+			server: "{other}unix:/nope {0123456789abcdef}unix:/machine-id {myhost}unix:/ok1 {}unix:/ok2",
 			want: []pulseEndpoint{
 				{network: "unix", addr: "/ok1"},
-				{network: "tcp", addr: "192.0.2.1:4713"},
+				{network: "unix", addr: "/ok2"},
 			},
 		},
 		{
-			name:    "only non-matching host",
+			name:    "only non-matching host returns clean error",
 			server:  "{other}unix:/nope",
 			wantErr: true,
 		},
 		{
-			name:    "invalid empty unix and tcp",
-			server:  "unix: tcp: {unclosed",
+			name:    "unclosed brace on its own returns clean error",
+			server:  "{unclosed",
+			wantErr: true,
+		},
+		{
+			name:    "bare opening brace returns clean error",
+			server:  "{",
+			wantErr: true,
+		},
+		{
+			name:    "empty host prefix with no server",
+			server:  "{myhost}",
 			wantErr: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseServerString(tt.server, hostIDs)
+			got, err := parseServerString(tt.server, "myhost")
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("parseServerString(%q) = %+v, want error", tt.server, got)
@@ -553,8 +970,9 @@ func TestSVC04_ParseServerString(t *testing.T) {
 	}
 }
 
-// Empty server resolution checks PULSE_SERVER, then PULSE_RUNTIME_PATH, then
-// XDG_RUNTIME_DIR (SVC-04, CFG-10, ADR 0003, #338).
+// Empty server resolution matches upstream jfreymuth/pulse/proto: PULSE_SERVER
+// if set (an empty value fails without fallback), otherwise
+// $XDG_RUNTIME_DIR/pulse/native (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
 func TestSVC04_ResolveEndpointsEnvOrder(t *testing.T) {
 	t.Setenv("PULSE_SERVER", "tcp:192.0.2.10:4713")
 	t.Setenv("PULSE_RUNTIME_PATH", "/home/you/pulse-rt")
@@ -565,78 +983,217 @@ func TestSVC04_ResolveEndpointsEnvOrder(t *testing.T) {
 		t.Fatalf("PULSE_SERVER: got %+v, %v", got, err)
 	}
 
+	// PULSE_SERVER set to empty must fail with no valid server, not fall back.
 	t.Setenv("PULSE_SERVER", "")
-	got, err = resolveEndpoints("")
-	if err != nil || !reflect.DeepEqual(got, []pulseEndpoint{{network: "unix", addr: "/home/you/pulse-rt/native"}}) {
-		t.Fatalf("PULSE_RUNTIME_PATH: got %+v, %v", got, err)
+	if got, err := resolveEndpoints(""); err == nil {
+		t.Fatalf("empty PULSE_SERVER = %+v, want error (no fallback)", got)
 	}
 
-	t.Setenv("PULSE_RUNTIME_PATH", "")
+	// Unset PULSE_SERVER uses $XDG_RUNTIME_DIR/pulse/native (ignoring PULSE_RUNTIME_PATH).
+	unsetEnv(t, "PULSE_SERVER")
 	got, err = resolveEndpoints("")
 	if err != nil || !reflect.DeepEqual(got, []pulseEndpoint{{network: "unix", addr: "/home/you/xdg-rt/pulse/native"}}) {
 		t.Fatalf("XDG_RUNTIME_DIR: got %+v, %v", got, err)
 	}
+
+	// Unset XDG_RUNTIME_DIR matches upstream path.Join("", "pulse/native").
+	unsetEnv(t, "XDG_RUNTIME_DIR")
+	got, err = resolveEndpoints("")
+	if err != nil || !reflect.DeepEqual(got, []pulseEndpoint{{network: "unix", addr: "pulse/native"}}) {
+		t.Fatalf("unset XDG_RUNTIME_DIR: got %+v, %v", got, err)
+	}
 }
 
-// Cookie lookup preserves PULSE_COOKIE, XDG_CONFIG_HOME/pulse/cookie,
-// ~/.config/pulse/cookie, ~/.pulse-cookie, and a 256-byte zero fallback
-// (SVC-04, ADR 0003, #338).
+// Cookie lookup matches upstream jfreymuth/pulse/proto: PULSE_COOKIE if set
+// (even empty), otherwise $HOME/.config/pulse/cookie; a missing file yields
+// 256 zero bytes, and any other read error is returned (SVC-04, ADR 0003,
+// ADR 0055, #338).
 func TestSVC04_LoadPulseCookieOrder(t *testing.T) {
 	home := t.TempDir()
 	xdg := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	t.Setenv("PULSE_COOKIE", "")
+	unsetEnv(t, "PULSE_COOKIE")
 
-	// Missing everywhere -> 256 zero bytes.
-	if got := loadPulseCookie(); len(got) != pulseCookieSize || !bytes.Equal(got, make([]byte, pulseCookieSize)) {
-		t.Fatalf("missing cookie: len=%d, want 256 zero bytes", len(got))
-	}
-
-	// Legacy ~/.pulse-cookie.
-	if err := os.WriteFile(filepath.Join(home, ".pulse-cookie"), []byte("legacy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := loadPulseCookie(); string(got) != "legacy" {
-		t.Fatalf("legacy cookie = %q, want legacy", got)
-	}
-
-	// ~/.config/pulse/cookie wins over ~/.pulse-cookie.
-	if err := os.MkdirAll(filepath.Join(home, ".config", "pulse"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".config", "pulse", "cookie"), []byte("homecfg"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := loadPulseCookie(); string(got) != "homecfg" {
-		t.Fatalf("home config cookie = %q, want homecfg", got)
-	}
-
-	// $XDG_CONFIG_HOME/pulse/cookie wins when set.
+	// Ignore $XDG_CONFIG_HOME/pulse/cookie and ~/.pulse-cookie (not upstream).
 	if err := os.MkdirAll(filepath.Join(xdg, "pulse"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(xdg, "pulse", "cookie"), []byte("xdgcfg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadPulseCookie(); string(got) != "xdgcfg" {
-		t.Fatalf("xdg config cookie = %q, want xdgcfg", got)
+	if err := os.WriteFile(filepath.Join(home, ".pulse-cookie"), []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	// PULSE_COOKIE wins when set and readable.
+	// Missing $HOME/.config/pulse/cookie -> 256 zero bytes.
+	got, err := loadPulseCookie()
+	if err != nil || len(got) != pulseCookieSize || !bytes.Equal(got, make([]byte, pulseCookieSize)) {
+		t.Fatalf("missing default cookie: len=%d err=%v, want 256 zero bytes", len(got), err)
+	}
+
+	// $HOME/.config/pulse/cookie is used when PULSE_COOKIE is unset.
+	if err := os.MkdirAll(filepath.Join(home, ".config", "pulse"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".config", "pulse", "cookie"), []byte("homecfg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = loadPulseCookie()
+	if err != nil || string(got) != "homecfg" {
+		t.Fatalf("default cookie = %q, err = %v; want homecfg", got, err)
+	}
+
+	// PULSE_COOKIE set to empty string uses "" (missing -> 256 zero bytes),
+	// not $HOME/.config/pulse/cookie.
+	t.Setenv("PULSE_COOKIE", "")
+	got, err = loadPulseCookie()
+	if err != nil || len(got) != pulseCookieSize || !bytes.Equal(got, make([]byte, pulseCookieSize)) {
+		t.Fatalf("empty PULSE_COOKIE: got %q (len=%d) err=%v, want 256 zero bytes", got, len(got), err)
+	}
+
+	// PULSE_COOKIE wins when set to a readable file.
 	pc := filepath.Join(t.TempDir(), "custom-cookie")
 	if err := os.WriteFile(pc, []byte("envcookie"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PULSE_COOKIE", pc)
-	if got := loadPulseCookie(); string(got) != "envcookie" {
-		t.Fatalf("PULSE_COOKIE = %q, want envcookie", got)
+	got, err = loadPulseCookie()
+	if err != nil || string(got) != "envcookie" {
+		t.Fatalf("PULSE_COOKIE = %q, err = %v; want envcookie", got, err)
 	}
 
-	// PULSE_COOKIE pointing to a missing file falls back to 256 zero bytes
-	// rather than silently reading another cookie file.
+	// PULSE_COOKIE pointing to a missing file yields 256 zero bytes.
 	t.Setenv("PULSE_COOKIE", filepath.Join(t.TempDir(), "missing-cookie"))
-	if got := loadPulseCookie(); len(got) != pulseCookieSize || !bytes.Equal(got, make([]byte, pulseCookieSize)) {
-		t.Fatalf("missing PULSE_COOKIE: len=%d, want 256 zero bytes", len(got))
+	got, err = loadPulseCookie()
+	if err != nil || len(got) != pulseCookieSize || !bytes.Equal(got, make([]byte, pulseCookieSize)) {
+		t.Fatalf("missing PULSE_COOKIE: len=%d err=%v, want 256 zero bytes", len(got), err)
+	}
+
+	// Non-ENOENT error (EISDIR) is returned instead of zero bytes.
+	t.Setenv("PULSE_COOKIE", t.TempDir())
+	if got, err := loadPulseCookie(); err == nil {
+		t.Fatalf("directory PULSE_COOKIE = %q, want read error", got)
+	}
+}
+
+// An unreadable cookie file (EACCES) fails that candidate attempt, closes its
+// socket, moves on to the next candidate, and returns the permission error if
+// nothing connects (SVC-04, ADR 0003, ADR 0055, #338).
+func TestSVC04_DialUnreadableCookieMovesToNextCandidate(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file mode 0000 permissions")
+	}
+	cookieFile := filepath.Join(t.TempDir(), "cookie")
+	if err := os.WriteFile(cookieFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cookieFile, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cookieFile, 0o600) })
+	t.Setenv("PULSE_COOKIE", cookieFile)
+
+	ln1, srv1 := listenFakePulse(t, "tcp")
+	ln2, srv2 := listenFakePulse(t, "tcp")
+
+	var accepted1, accepted2 atomic.Bool
+	peerDone := make(chan error, 1)
+	go func() {
+		acceptAndExpectClose := func(ln net.Listener, flag *atomic.Bool) error {
+			peer, err := acceptFakePulse(ln)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = peer.close() }()
+			flag.Store(true)
+			return peer.expectClosed()
+		}
+		if err := acceptAndExpectClose(ln1, &accepted1); err != nil {
+			peerDone <- err
+			return
+		}
+		peerDone <- acceptAndExpectClose(ln2, &accepted2)
+	}()
+
+	k, err := dialWith(t.Context(), srv1+" "+srv2, 2*time.Second, nil)
+	if k != nil {
+		k.shutdown()
+		t.Fatal("dial returned a connection despite unreadable cookie")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("dial err = %v, want os.ErrPermission", err)
+	}
+	if peerErr := <-peerDone; peerErr != nil {
+		t.Errorf("peer: %v", peerErr)
+	}
+	if !accepted1.Load() || !accepted2.Load() {
+		t.Errorf("accepted candidate1=%v candidate2=%v, want both true", accepted1.Load(), accepted2.Load())
+	}
+}
+
+// PULSE_COOKIE set to empty string uses "" (which does not exist -> 256 zero
+// bytes) rather than falling back to $HOME/.config/pulse/cookie (SVC-04, #338).
+func TestSVC04_DialEmptyPulseCookieSendsZeroBytes(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".config", "pulse"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".config", "pulse", "cookie"), []byte("homecfg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PULSE_COOKIE", "")
+
+	ln, server := listenFakePulse(t, "tcp")
+	type cookieResult struct {
+		cookie []byte
+		err    error
+	}
+	gotCookie := make(chan cookieResult, 1)
+	keepOpen := make(chan struct{})
+	defer close(keepOpen)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			gotCookie <- cookieResult{err: err}
+			return
+		}
+		defer func() { _ = peer.close() }()
+		seq, _, cookie, err := peer.readAuth()
+		if err != nil {
+			gotCookie <- cookieResult{err: err}
+			return
+		}
+		if err := peer.replyAuth(seq, 35); err != nil {
+			gotCookie <- cookieResult{err: err}
+			return
+		}
+		seq, _, err = peer.readSetClientName()
+		if err != nil {
+			gotCookie <- cookieResult{err: err}
+			return
+		}
+		if err := peer.replySetClientName(seq); err != nil {
+			gotCookie <- cookieResult{err: err}
+			return
+		}
+		gotCookie <- cookieResult{cookie: cookie}
+		<-keepOpen
+	}()
+
+	k, err := dial(t.Context(), server)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer k.shutdown()
+
+	res := <-gotCookie
+	if res.err != nil {
+		t.Fatalf("peer: %v", res.err)
+	}
+	want := make([]byte, pulseCookieSize)
+	if !bytes.Equal(res.cookie, want) {
+		t.Fatalf("Auth cookie with PULSE_COOKIE=\"\" = %q (len %d), want 256 zero bytes", res.cookie, len(res.cookie))
 	}
 }

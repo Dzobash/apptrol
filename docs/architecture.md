@@ -646,11 +646,11 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   ```
 - On connection loss the backend reconnects and the service re-applies the current state.
   Each connection attempt (for both reconnects and `apptrol list`) resolves the server
-  string (`PULSE_SERVER`, `PULSE_RUNTIME_PATH` or `$XDG_RUNTIME_DIR/pulse/native`), dials
-  with `net.Dialer.DialContext` under a 5 s setup deadline, and closes the raw socket on
-  context cancellation or expiry across the authentication and `SetClientName` handshake
-  before handing the established connection to `jfreymuth/pulse/proto` (SVC-04, CFG-10,
-  ADR 0003, #338).
+  string (`PULSE_SERVER` or `$XDG_RUNTIME_DIR/pulse/native`, matching upstream
+  `jfreymuth/pulse/proto`), dials with `net.Dialer.DialContext` under a 5 s setup deadline,
+  and closes the raw socket on context cancellation or expiry across the authentication and
+  `SetClientName` handshake before handing the established connection to
+  `jfreymuth/pulse/proto` (SVC-04, CFG-10, ADR 0003, #338).
 - PipeWire (WirePlumber) remembers each app's volume and mute and restores them when the
   app starts again — also when Apptrol is not running. Apptrol therefore sets the mute of
   every stream it controls explicitly, and ends solo on shutdown (SVC-07) so no app stays

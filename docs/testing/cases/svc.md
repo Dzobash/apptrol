@@ -168,11 +168,16 @@ Config: none (private TCP and Unix sockets)
 Type: Automated
 
 Test: `TestSVC04_DialCancelsDuringHandshake`, `TestSVC04_DialDeadlineExpiresDuringHandshake`,
+`TestSVC04_DialClosesLateSuccessConnection`, `TestSVC04_DialFailsWhenDeadlinePassesBeforeClear`,
+`TestSVC04_DialFailsWhenReadLoopRecordsError`,
 `TestSVC04_DialCancelsMidDialWithoutTryingFallbacks`, `TestSVC04_DialHonorsAlreadyCanceledContext`,
-`TestSVC04_DialFallbackAuthAndOutlivesSetupContext`, `TestSVC04_RunCancelsStalledDial`,
+`TestSVC04_DialFallbackAuthAndOutlivesSetupContext`, `TestSVC04_DialClientPropertiesParity`,
+`TestSVC04_DialUnclosedBraceReturnsError`, `TestSVC04_RunCancelsStalledDial`,
 `TestCFG10_ListCancelsStalledDialAndRequest`, `TestSVC04_ParseServerString`,
-`TestSVC04_ResolveEndpointsEnvOrder`, and `TestSVC04_LoadPulseCookieOrder` in
-`internal/audio/pulse/conn_test.go` (`make check`).
+`TestSVC04_ResolveEndpointsEnvOrder`, `TestSVC04_LoadPulseCookieOrder`,
+`TestSVC04_DialUnreadableCookieMovesToNextCandidate`, and
+`TestSVC04_DialEmptyPulseCookieSendsZeroBytes` in `internal/audio/pulse/conn_test.go`,
+plus `TestCFG10_ListCanceledExitsQuietlyWith130` in `cmd/apptrol/main_test.go` (`make check`).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
