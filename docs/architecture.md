@@ -117,8 +117,8 @@ Other systems:        size + modification time + mode ──► changed? ──�
 
 Linux retains the inode check, including replacements with equal size and time.
 Other systems use only size, modification time and mode and can miss a replacement
-preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod or ACL change
-that makes a loaded file unreadable: size, modification time and inode all stay the
+preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod, or an ACL change
+that alters the mode bits: size, modification time and inode all stay the
 same, so without them the transition would never be detected or logged (CFG-06,
 ADR 0013, #344). After a file it
 could not read, the watcher reads it again every second until it can: some permission

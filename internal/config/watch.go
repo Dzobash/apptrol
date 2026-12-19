@@ -15,8 +15,8 @@ type Change struct {
 }
 
 // stamp identifies a version of the file without reading it (CFG-06, NFR-11,
-// ADR 0013). The mode bits catch a chmod or ACL change that makes a loaded
-// file unreadable: size, modification time and inode all stay the same, so
+// ADR 0013). The mode bits catch a chmod, or an ACL change that alters the
+// mode bits: size, modification time and inode all stay the same, so
 // without them the transition would never be detected (CFG-06, ADR 0013, #344).
 type stamp struct {
 	exists  bool

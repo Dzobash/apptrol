@@ -325,6 +325,25 @@ func TestCFG06_WatchDetectsChmodUnreadable(t *testing.T) {
 	noChange(t, out)
 }
 
+// A chmod that only widens the mode bits (0600 to 0644) leaves the file
+// readable: size, modification time and inode are unchanged and the contents
+// are still readable, so no change is reported (CFG-06, #344).
+func TestCFG06_WatchIgnoresModeOnlyChangeOnReadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte("x"))
+	noChange(t, out)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noChange(t, out)
+}
+
 // A file that could not be read at start (loadConfig passes nil contents; the
 // error itself is already logged there) must be retried even though the stamp
 // never changes, so fixing the permissions recovers without a restart
