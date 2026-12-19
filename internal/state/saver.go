@@ -8,19 +8,19 @@ import (
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
-// DefaultDelay is how long the Saver waits after a change before writing. It
-// keeps writes to at most one per second while a slider is moved (STATE-02).
+// DefaultDelay is the default delay for coalescing state save requests (STATE-02).
 const DefaultDelay = time.Second
 
-// Saver writes the state in the background, at most once per delay.
+// Saver coalesces state changes for background writes. Request replaces
+// the pending snapshot and schedules a delayed callback when no timer
+// is pending. The callback attempts to write the pending snapshot.
 //
-// The first change after a write starts a timer; changes that arrive before
-// it fires only replace the pending state. When the timer fires the latest
-// state is written. While a slider moves continuously the file is therefore
-// written once per delay, and never later than delay after a change.
-//
-// A write whose contents equal the last write is skipped. Saver is safe for
-// concurrent use.
+// If a background write fails, no independent retry timer is started. When
+// no newer snapshot is pending, the failed snapshot is restored as pending
+// and an explicit Flush can retry it; a newer Request replaces the pending
+// snapshot with the new state and schedules it (starting a timer or using
+// the existing one). A write whose contents equal the last write is
+// skipped. Saver is safe for concurrent use.
 type Saver struct {
 	path    string
 	delay   time.Duration
