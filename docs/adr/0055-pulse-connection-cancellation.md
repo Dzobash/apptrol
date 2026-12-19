@@ -40,7 +40,7 @@ Checked on 2026-12-19. No dependency action is approved.
   GitHub verifies. Its commit `859f162…` is also GitHub-verified. The Go checksum database has the
   module hash. The repository is not archived and has no deprecation notice. It was last pushed
   2026-12-09, and its owner account is `gen2brain`. GitHub lists no open issues and one contributor,
-  `gen2brain`. The tagged tree has no GitHub releases. GitHub's security page says "No security
+  `gen2brain`. There are no GitHub releases. GitHub's security page says "No security
   policy detected" and "There aren't any published security advisories". OSV has no records, which
   is not a safety finding. The tagged `client.go` uses `net.Dialer.DialContext` and passes the
   caller's context into the handshake. Its `events.go` queue has no size bound. The tagged tree
