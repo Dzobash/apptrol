@@ -676,6 +676,9 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		}
 		f.mu.Lock()
 		switch member {
+		case "AddMatch":
+			// The bus accepts a match rule with an empty reply, so the real
+			// session's subscriptions complete (DESK-02, #328).
 		case "ListNames":
 			reply.Body = []any{slices.Sorted(maps.Keys(f.cfg.owners))}
 		case "GetNameOwner":
@@ -2796,6 +2799,53 @@ func TestMEDIA01_FollowToleratesNilSignalQueue(t *testing.T) {
 	})
 }
 
+// reconnectClock is Bus.Run's fake clock for the reconnect subtests: it records
+// every reconnect wait and advances virtual time by that wait, so the backoff is
+// verified without wall-clock sleeps. A helper goroutine may advance virtual time
+// while Run runs (DESK-02, #328).
+type reconnectClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	waits []time.Duration
+}
+
+func newReconnectClock(start time.Time) *reconnectClock {
+	return &reconnectClock{now: start}
+}
+
+// install puts the clock's now and after into b.
+func (c *reconnectClock) install(b *Bus) {
+	b.now = func() time.Time {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.now
+	}
+	b.after = func(d time.Duration) <-chan time.Time {
+		c.mu.Lock()
+		c.now = c.now.Add(d)
+		c.waits = append(c.waits, d)
+		t := c.now
+		c.mu.Unlock()
+		ch := make(chan time.Time, 1)
+		ch <- t
+		return ch
+	}
+}
+
+// advance moves virtual time forward, also while Run runs.
+func (c *reconnectClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// recordedWaits returns every reconnect wait Run used, in order.
+func (c *reconnectClock) recordedWaits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.waits)
+}
+
 // When the session bus keeps accepting connections but every session fails
 // immediately, Bus.Run backs off up to retryMax and logs desktop_bus_lost at
 // ERROR only once per outage, with repeated losses at DEBUG. Once a session
@@ -2824,16 +2874,8 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
 		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
 
-		now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-		var waits []time.Duration
-		b.now = func() time.Time { return now }
-		b.after = func(d time.Duration) <-chan time.Time {
-			waits = append(waits, d)
-			now = now.Add(d)
-			ch := make(chan time.Time, 1)
-			ch <- now
-			return ch
-		}
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -2854,7 +2896,7 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 			4 * time.Second,
 			4 * time.Second,
 		}
-		if !slices.Equal(waits, wantWaits) {
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
 			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
 		}
 		errCount, dbgCount := countLost(log.String())
@@ -2871,16 +2913,8 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
 		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
 
-		now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-		var waits []time.Duration
-		b.now = func() time.Time { return now }
-		b.after = func(d time.Duration) <-chan time.Time {
-			waits = append(waits, d)
-			now = now.Add(d)
-			ch := make(chan time.Time, 1)
-			ch <- now
-			return ch
-		}
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -2892,7 +2926,7 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 				// Immediate failures: back off 500ms, 1s.
 			case 3:
 				// Healthy session lasting stableAfter: resets backoff & ERROR logging.
-				now = now.Add(b.stableAfter)
+				clock.advance(b.stableAfter)
 			case 4:
 				// Immediate failure right after the healthy session's disconnect:
 				// backs off to 1s and logs at DEBUG.
@@ -2909,7 +2943,7 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 			500 * time.Millisecond,
 			1 * time.Second,
 		}
-		if !slices.Equal(waits, wantWaits) {
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
 			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
 		}
 		errCount, dbgCount := countLost(log.String())
@@ -2923,16 +2957,8 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
 		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
 
-		now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-		var waits []time.Duration
-		b.now = func() time.Time { return now }
-		b.after = func(d time.Duration) <-chan time.Time {
-			waits = append(waits, d)
-			now = now.Add(d)
-			ch := make(chan time.Time, 1)
-			ch <- now
-			return ch
-		}
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -2949,7 +2975,7 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 			match := "AddMatch"
 			failAll.Store(&match)
 			f := fakeBus(t, fakeConfig{failWrite: failAll})
-			now = now.Add(b.stableAfter + time.Second)
+			clock.advance(b.stableAfter + time.Second)
 			return f.conn, nil
 		}
 		_ = b.Run(ctx, make(chan mixer.Event, 16))
@@ -2959,12 +2985,120 @@ func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
 			1 * time.Second,
 			2 * time.Second,
 		}
-		if !slices.Equal(waits, wantWaits) {
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
 			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
 		}
 		errCount, dbgCount := countLost(log.String())
 		if errCount != 1 || dbgCount != 2 {
 			t.Errorf("desktop_bus_lost counts = (%d ERROR, %d DEBUG), want (1, 2):\n%s", errCount, dbgCount, log.String())
+		}
+	})
+
+	// The reset above is also verified through the real session, not the
+	// runSession hook: a session whose scan completed called onReady, so its
+	// loss after stableAfter counts as stable and resets the backoff (DESK-02,
+	// #328).
+	t.Run("a stable real session resets the backoff and error logging", func(t *testing.T) {
+		log := &syncBuffer{}
+		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
+
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
+
+		// Attempt 1 dies before its scan (the AddMatch write fails), so the
+		// first loss is an ERROR and the wait backs off to 1 s. Attempt 2 is a
+		// healthy fake bus: the real session scans, publishes and calls
+		// onReady, and a helper goroutine below keeps it alive past
+		// stableAfter of virtual time before closing the connection.
+		const a = ":1.9"
+		x := mprisPrefix + "example.x"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts atomic.Int32
+		failMatch := "AddMatch"
+		healthy := make(chan *fake, 1)
+		b.connect = func(ctx context.Context, _ string) (*dbus.Conn, error) {
+			switch attempts.Add(1) {
+			case 1:
+				fail := &atomic.Pointer[string]{}
+				fail.Store(&failMatch)
+				return fakeBus(t, fakeConfig{failWrite: fail}).conn, nil
+			case 2:
+				// x owns its name but does not answer yet, so the scan leaves
+				// it pending and follow reads it again ~50 ms later.
+				f := fakeBus(t, fakeConfig{
+					owners: map[string]string{x: a},
+					errs:   map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"},
+				})
+				select {
+				case healthy <- f:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return f.conn, nil
+			default:
+				cancel()
+				return nil, ctx.Err()
+			}
+		}
+		out := make(chan mixer.Event, 16)
+		go func() {
+			var f *fake
+			select {
+			case f = <-healthy:
+			case <-ctx.Done():
+				return
+			}
+			// The startup snapshot goes out just before onReady marks the
+			// session established; the first event is attempt 1's
+			// DesktopDisconnected, so skip to the PlayerSnapshot.
+		snapshot:
+			for {
+				select {
+				case ev := <-out:
+					if _, ok := ev.(mixer.PlayerSnapshot); ok {
+						break snapshot
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+			// follow's retry of x (a second read of its owner) only runs once
+			// onReady has marked the session established, so virtual time can
+			// move past stableAfter without racing Run's timestamp of the
+			// establishment.
+			deadline := time.After(2 * time.Second)
+			for gets := 0; gets < 2; {
+				select {
+				case call := <-f.calls:
+					if call == "Get "+a {
+						gets++
+					}
+				case <-deadline:
+					// Close without advancing time, so the assertions fail
+					// instead of the test hanging.
+					_ = f.conn.Close()
+					return
+				case <-ctx.Done():
+					return
+				}
+			}
+			clock.advance(b.stableAfter)
+			_ = f.conn.Close()
+		}()
+		_ = b.Run(ctx, out)
+
+		wantWaits := []time.Duration{
+			500 * time.Millisecond,
+			500 * time.Millisecond,
+		}
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+		}
+		errCount, dbgCount := countLost(log.String())
+		if errCount != 2 || dbgCount != 0 {
+			t.Errorf("desktop_bus_lost counts = (%d ERROR, %d DEBUG), want (2, 0):\n%s", errCount, dbgCount, log.String())
 		}
 	})
 }

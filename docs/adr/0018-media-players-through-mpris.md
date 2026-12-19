@@ -158,7 +158,11 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   Records, all from the desktop adapter: `media player not ready; retrying` (debug;
   bus name, `apptrol.retry.delay_s`, `error.type=media_player_unreadable`,
   `exception.message`), `media player gone before it was ready` (debug; bus name, and
-  the error attributes when a read found the name without an owner), and, after the
+  the error attributes when a read found the name without an owner), `media player
+  read failed on the session bus connection` (debug; the read failed on the connection
+  itself and the session ends, so the reconnect's scan finds the player again, DESK-02,
+  #328, #344), `media player playback status unreadable` (debug; the player is still
+  published without a status, until its first `PropertiesChanged`, #344), and, after the
   last read, the existing `media player does not answer; ignoring it` (warn).
   Known limits, accepted to keep this simple: a player that is not ready by its last
   retry (the waits add up to about a second; reads of other players can make it
