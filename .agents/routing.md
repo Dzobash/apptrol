@@ -20,9 +20,13 @@ Use the exact `target.providerInstanceId`, `target.model`, and `target.options` 
 | `hosted-sonnet` | `antigravity` | `claude-sonnet-5-5` | Anthropic | `thought_level` | `high` | `Claude Sonnet 5.5 <noreply@anthropic.com>` |
 | `grok` | `cursor` | `grok-4.7` | xAI | `reasoning_effort` | `medium` only | — |
 | `large4` | `acpRegistry_mistral_vibe` | `mistral-large-4-0` | Mistral | `thinking` | `medium`, `high` | `Mistral Large 4 <noreply@mistral.ai>` |
+| `m5-flash` (**Preview**) | `acpRegistry_mistral_vibe` | `mistral-5-0-flash` | Mistral | `thinking` | `high`, `max` with justification | `Mistral 5 Flash <noreply@mistral.ai>` |
+| `m5-nano` (**Preview**) | `acpRegistry_mistral_vibe` | `mistral-5-0-nano` | Mistral | `thinking` | `low`, `high` | `Mistral 5 Nano <noreply@mistral.ai>` |
 | `glm` | `acpRegistry_mistral_vibe` | `zai-glm-5-3` | Z.ai | `thinking` | `low`, `high`, `max` with justification | `GLM-5.3 <noreply@z.ai>` |
 | `glm-flash` | `acpRegistry_mistral_vibe` | `zai-glm-5-3-flash` | Z.ai | `thinking` | `low`, `high` | `GLM-5.3-Flash <noreply@z.ai>` |
 | `deepseek` | `acpRegistry_mistral_vibe` | `deepseek-v4-1-flash-1017` | DeepSeek | `thinking` | `low`, `high`, `max` with justification | `DeepSeek V4.1 Flash <noreply@deepseek.com>` |
+
+Vibe offers `low`, `high`, and `max` for both Mistral 5 routes and defaults to `high`. The catalog limits which settings may be used for each route. Apply the preview data gate in Section 6.
 
 **Luxury routes require an explicit owner request.** Verify route availability and confirm the effort and any required credit use with the owner. These routes have no automatic assignment or fallback role.
 
@@ -40,7 +44,7 @@ Use the exact `target.providerInstanceId`, `target.model`, and `target.options` 
 | Premium | `opus@high`, `neon@high`, `sol@xhigh` | Architectural decisions, hard engineering, high-risk and critical main reviews |
 | Workhorse | `sol@high`, `sonnet@high`, `neon@medium` | Standard engineering, ordinary research, low-risk and normal main reviews |
 | Light | `haiku@medium` / `haiku@high`, `hydrogen@medium` | Focused edits, triage, and bulk tasks |
-| Bounded Vibe | `glm`, `deepseek`, `large4`, `glm-flash` | Choose by task and effort below |
+| Bounded Vibe | `glm`, `deepseek`, `large4`, `glm-flash`, `m5-flash`, `m5-nano` | Choose by task and effort below |
 | Specialist and overflow | `terra@medium` / `terra@high`, `ag-orch-neon`, `neon@low`, `grok@medium` | Use only where the routing table permits |
 
 `hosted-opus@high` and `hosted-sonnet@high` are eligible alternatives where their native counterparts appear. Apply Section 6 first. Keep both Claude hosts under the Anthropic maker for review.
@@ -50,8 +54,10 @@ Actively assign Vibe work when its scope is bounded and the result is immediatel
 - `glm@high` for bounded code, tests, and second opinions. Use `glm@low` for straightforward work.
 - `deepseek@high` for focused investigations and isolated fixes. Use `deepseek@low` for straightforward work.
 - `large4@high` for focused docs, research, and bounded implementation. Use `large4@medium` for routine work.
-- `glm-flash@low` for extraction, classification, or document inspection. Use `glm-flash@high` for demanding analysis within the same bounded scope.
-- Use `max` only where Section 1 allows it and the plan records a concrete need. Large 4 has no `max` route.
+- `glm-flash@low` for extraction, classification, or visual document inspection. Use `glm-flash@high` for demanding analysis within the same bounded scope.
+- `m5-flash@high` for bounded code, tests, technical writing or research, focused analysis, and targeted second opinions.
+- `m5-nano@low` for bulk text extraction or classification, repetitive docs edits or simple text transforms, and request triage. Use `m5-nano@high` for harder bounded text work.
+- Use `max` only where Section 1 allows it and the plan records a concrete need.
 
 ### Hosting and usage limits
 
@@ -63,12 +69,14 @@ Use confirmed subscription groupings to distribute load. Do not infer remaining 
 | Codex subscription | `codex` | `sol`, `terra` |
 | Antigravity Gemini subscription | `antigravity` | `neon`, `hydrogen`, `ag-orch-neon` |
 | Antigravity hosted Claude | `antigravity` | `hosted-opus`, `hosted-sonnet`. Metering is unknown. Do not assume native Claude capacity or that limits are shared with or independent of Gemini. Do not count this host as a guaranteed extra subscription. |
-| Mistral Vibe subscription | `acpRegistry_mistral_vibe` | `large4`, `glm`, `glm-flash`, `deepseek` share one subscription across makers. |
+| Mistral Vibe subscription | `acpRegistry_mistral_vibe` | `large4`, `glm`, `glm-flash`, `deepseek`, `m5-flash`, and `m5-nano` share one subscription across makers. |
 | Cursor | `cursor` | `grok` can take current or social-information work only. |
 
 ## 3. Routing Table
 
-Use the first eligible route. Use alternates for parallel work, unavailability, or maker independence. Apply the selection and isolation rules in Sections 4–6.
+Use the first eligible route. Use alternates for parallel work, unavailability, or maker independence. Apply the selection and isolation rules in Sections 4–6, including the Section 6 data gate before choosing any **Preview** route.
+
+When these writing or research rows overlap, match repetitive docs edits or simple text transforms first, then focused technical writing or bounded technical research, then general docs or research. Risk requirements and hard rules take precedence over task fit.
 
 | Task | First choice | Alternates |
 |---|---|---|
@@ -77,24 +85,27 @@ Use the first eligible route. Use alternates for parallel work, unavailability, 
 | Architecture, hard debugging, concurrency, risky multi-file refactor | `opus@high` | `neon@high`, `sol@xhigh` |
 | Self-contained child that needs plan and execution | `ag-orch-neon` | `sonnet@high`, `sol@high` |
 | Standard implementation | `sol@high` | `sonnet@high`, `neon@medium` |
-| Bounded implementation, small fixes, scaffolding or scripts | `glm@high` or `glm@low` by complexity | `large4@high` / `large4@medium`, `deepseek@high` / `deepseek@low`, `hydrogen@medium`, `haiku@high`, `neon@low` for overflow |
-| Bounded tests for existing code | `glm@high` or `glm@low` by complexity | `hydrogen@medium`, `haiku@high`, `large4@medium` |
-| Docs, README, comments | `large4@medium` for routine work or `large4@high` for focused writing | `terra@medium`, `haiku@high`, `sol@high` |
+| Bounded implementation, small fixes, scaffolding or scripts | `glm@high` or `glm@low` by complexity | `m5-flash@high`, `large4@high` / `large4@medium`, `deepseek@high` / `deepseek@low`, `hydrogen@medium`, `haiku@high`, `neon@low` for overflow |
+| Bounded tests for existing code | `glm@high` or `glm@low` by complexity | `m5-flash@high`, `hydrogen@medium`, `haiku@high`, `large4@medium` |
+| Repetitive docs edits or simple text transforms | `m5-nano@low` or `m5-nano@high` by complexity | `large4@medium`, `haiku@high`, `terra@medium` |
+| Focused technical writing or bounded technical research | `m5-flash@high` | `large4@high`, `terra@medium` or `haiku@high` for writing, `neon@medium` or `sonnet@high` for research, `sol@high` |
+| General docs, README, comments | `large4@medium` for routine work or `large4@high` for focused writing | `terra@medium`, `haiku@high`, `sol@high` |
 | Codebase exploration or mapping | `sol@high` | `haiku@medium`, `neon@medium` for larger codebases, `deepseek@high` for a bounded investigation |
-| Focused investigation or isolated fix | `deepseek@high` | `glm@high`, `sonnet@high`, `sol@high` |
-| Web or documentation research | `sol@high` | `neon@medium`, `sonnet@high`, `large4@high` for bounded research |
+| Focused investigation or isolated fix | `deepseek@high` | `m5-flash@high`, `glm@high`, `sonnet@high`, `sol@high` |
+| General web or documentation research | `sol@high` | `neon@medium`, `sonnet@high`, `large4@high` for bounded research |
 | Tool-heavy automation or long reports | `sol@high` | `neon@medium`, `sonnet@high` |
 | Current news, trends, or X/social information | `grok@medium` | `sol@high` or `hydrogen@medium` with web search for news |
-| Bulk extraction, classification, document inspection | `glm-flash@low` | `haiku@medium`, `hydrogen@medium`, `terra@medium` |
+| Bulk text extraction or classification | `m5-nano@low` or `m5-nano@high` by complexity | `glm-flash@low`, `haiku@medium`, `hydrogen@medium`, `terra@medium` |
+| Visual document inspection | `glm-flash@low` | `glm-flash@high` for demanding bounded analysis, `haiku@medium`, `hydrogen@medium`, `terra@medium` |
 | Screenshots, UI, diagrams, visual checks | `terra@high` | `opus@high`. For bounded chart or document analysis, `glm-flash@high`. |
 | Browser or computer use | `terra@high` | `opus@high` |
 | Non-English text or translation | `large4@high` for focused work or `large4@medium` for routine work | `sol@high`, `sonnet@high` |
-| Request triage | `haiku@medium` | `hydrogen@low` |
+| Request triage | `haiku@medium` | `m5-nano@low`, `hydrogen@low` |
 | Low-risk main review | `sol@high` | `sonnet@high`, `neon@medium` |
 | Normal main review | `sol@high` | `sonnet@high`, `neon@medium`, `neon@high` |
 | High-risk or critical main review | `opus@high` | `neon@high`, `sol@xhigh` |
 | Security main review | `neon@high` | `opus@high`, `sol@xhigh` |
-| Targeted second opinion | `glm@high` | `large4@high`, `deepseek@high`, or an eligible main-review route for the risk |
+| Targeted second opinion | `glm@high` | `m5-flash@high`, `large4@high`, `deepseek@high`, or an eligible main-review route for the risk |
 
 ## 4. Scheduling and Delegation
 
@@ -110,6 +121,7 @@ Use the first eligible route. Use alternates for parallel work, unavailability, 
    Files to read/edit:
    Do not touch: <repository restrictions from AGENTS.md and task-specific boundaries>
    Allowed commands and approval gates: <applicable rules from AGENTS.md and owner instructions>
+   Preview data scope and approval: <permitted scope and any applicable owner approval per Section 6, without sensitive details>
    Commit trailer: Co-Authored-By: <exact string from Section 1>
    How to verify:
    Report: commit SHA, what changed, checks run, checks NOT RUN, missing files or tools
@@ -137,7 +149,7 @@ Reserve eligible review capacity when planning the round. For example, a workhor
   - **Low** for mechanical edits and **normal** for ordinary behaviour changes.
   - **High** for architecture, concurrency, lifecycle, permissions, or agent rules.
   - **Critical** for changes to security controls or where a failure could cause irreversible data loss. Critical changes always need a targeted independent second opinion. For security changes such as altering access enforcement or isolation, use **Security main review** plus the second opinion.
-- **Establish independence.** Every reviewer must be from a different eligible maker than the author, regardless of hosting. Native and hosted Claude are both Anthropic. Vibe hosts models from Mistral, Z.ai, and DeepSeek. If the author's maker is the only eligible maker available, use a fresh session with zero chat history and document the reason and route in the review and PR. Prefer a second-opinion maker distinct from both the author and main reviewer when available. Give the second reviewer the task, files, and objective context, and keep the first reviewer's findings blind.
+- **Establish independence.** Every reviewer must be from a different eligible maker than the author, regardless of hosting. Native and hosted Claude are both Anthropic. Vibe hosts models from Mistral, Z.ai, and DeepSeek. `large4`, `m5-flash`, and `m5-nano` count as the same Mistral maker. If the author's maker is the only eligible maker available, use a fresh session with zero chat history and document the reason and route in the review and PR. Prefer a second-opinion maker distinct from both the author and main reviewer when available. Give the second reviewer the task, files, and objective context, and keep the first reviewer's findings blind.
 - **Review one exact commit.** Freeze the branch during review or point reviewers at an immutable SHA. Any change, including a docs-only fix, starts a new round for the new SHA.
 - **Report and close findings.** Follow the receiving repository's review format in `AGENTS.md`, including the route, finding severity, and checks run or `NOT RUN`. `APPROVE` requires zero blocking findings. Record each non-blocking finding as fixed, rejected with evidence, or deferred with justification before marking the PR ready.
 
@@ -149,13 +161,28 @@ These apply before tiers, alternates, or retries.
 - **Vibe work stays bounded and immediately verifiable.** Vibe has no long autonomous runs, browser or computer use, or external actions.
 - **Grok is Cursor-only for current or social information.** Use `grok@medium` for that purpose. Grok has no coding, review, browser, or computer-use role.
 - **Data boundaries:** Apply the receiving repository's `AGENTS.md` to every route. Keep secrets out of all models and prompts. Permanent personal or customer data may go only to a local model running on the owner's machine and only if the repository permits it.
+- **Preview data gate:** Routes tagged **Preview** may access only public project material unless the owner explicitly approves the specific route for the short-lived private project material in scope. Public project material must be free of confidentiality restrictions and embargoes and either already published or intended for public release. Establish that status for unpushed work before treating it as public. This default applies even when the receiving repository's `AGENTS.md` has no preview clause. Follow all stricter repository privacy rules. [AGENTS.md §1](../AGENTS.md#1-boundaries)
+  - Before every launch on a Preview route, including first choices, alternates, and retries, the coordinator must establish from permitted evidence that everything reachable meets this gate and the repository's rules. Use verified isolation or access limits, known data scope, or both. A public task, a clean working tree, and zero parent history are insufficient to establish the reachable scope.
+  - Account for prompts, shared context, all accessible checkouts and worktrees, ignored files such as those under `.tmp/`, and all tool access. Worktrees share Git refs, objects, and stashes, including refs to local branches beyond the checked-out branch. Include grants such as Vibe's T3 thread search, thread read, and project read tools, which can expose context from work by other models.
+  - Keep the check within existing boundaries. Do not open restricted files or private threads or scan for secrets to establish eligibility. If the check fails or the reachable scope is uncertain, use an eligible non-preview route or pause if none is eligible. Never broaden access to make a route eligible.
+  - Record the basis for the check, the data class, and any route- and scope-specific owner approval in the plan. Include the permitted data scope and any applicable approval in the Section 4 brief. Keep sensitive details out of both.
 
 ## 7. Periodic Benchmark Reference
 
-Historical figures from the catalog checked on 2026-12-05. Recheck periodically. Use Sections 1–6 for day-to-day routing and effort selection.
+Recheck these historical figures periodically. Use Sections 1–6 for day-to-day routing and effort selection.
+
+### Catalog snapshot checked 2026-12-05
 
 - **Artificial Analysis Intelligence Index v5.0.2.** Opus high 52, Sonnet high 41, Haiku low 19 / medium 25 / high 30, Sol low 41 / high 55 / xhigh 56, Terra medium 38 / high 43, Neon low 44 / medium 55 / high 60, Hydrogen low 27 / medium 41 / high 51, Grok low 31, Large 4 26, GLM 32, DeepSeek 32.
 - **Terminal-Bench.** Sonnet 65% at max, GLM 41%, Grok 24%, Large 4 roughly 25% in other tools. The catalog had no in-Vibe Large 4 score.
 - **AutomationBench.** Sol 71%, DeepSeek 68.9%. The catalog also noted Opus's top coding-agent score and Terra's lowest hallucination result among OpenAI models.
 - **Other recorded comparisons.** GLM and Large 4 coding-agent scores were 48.9 and 48, respectively. Large 4 cost roughly a quarter as much per coding task in that comparison. Grok build-fast was listed at roughly twice Grok's usage. Neon high was described as matching Carbon at under half the cost and time.
 - **Context and capabilities recorded at the time.** Neon 512K context, DeepSeek 1M context and up to 384K output. Large 4 was listed with document and image support and 160+ languages. GLM Flash was listed with image, video, document, and chart support.
+
+### Mistral 5 preview snapshot checked 2026-12-19
+
+The scores in both benchmarks apply to the tested settings. Use Sections 1–6 to determine route and effort eligibility.
+
+- Mistral 5 Flash and Mistral 5 Nano entered public preview on 2026-12-17. [Mistral release announcement](https://mistral.ai/news/mistral-5/)
+- **Artificial Analysis Intelligence Index.** Rounded scores at `max` were 40 for Flash and 36 for Nano. [Artificial Analysis model results](https://artificialanalysis.ai/articles/mistral-5-flash-and-nano)
+- **Artificial Analysis Coding Agent Index v2.1.** In Vibe, Flash scored 43 at `max`, Large 4 scored 41 at `high`, and Nano scored 31 at `max`. [Artificial Analysis Vibe results](https://artificialanalysis.ai/agents/coding-agents/comparisons/opencode-vs-mistral-vibe)
