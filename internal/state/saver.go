@@ -19,10 +19,12 @@ const DefaultDelay = time.Second
 // While a slider moves continuously the file is therefore written at most
 // once per delay.
 //
-// If a background write fails, the pending state is kept for the next
-// Request or the next explicit Flush; no independent retry timer is
-// started. A write whose contents equal the last write is skipped. Saver is
-// safe for concurrent use.
+// If a background write fails, no independent retry timer is started. When
+// no newer snapshot is pending, the failed snapshot is restored as pending
+// and an explicit Flush can retry it; a newer Request replaces the pending
+// snapshot with the new state and schedules it (starting a timer or using
+// the existing one). A write whose contents equal the last write is
+// skipped. Saver is safe for concurrent use.
 type Saver struct {
 	path    string
 	delay   time.Duration
