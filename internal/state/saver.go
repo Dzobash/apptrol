@@ -12,15 +12,17 @@ import (
 // keeps writes to at most one per second while a slider is moved (STATE-02).
 const DefaultDelay = time.Second
 
-// Saver writes the state in the background, at most once per delay.
+// Saver writes the state in the background. delay is a scheduling and
+// coalescing interval, not a latency guarantee: the first change after a
+// write starts a timer, changes that arrive before it fires only replace
+// the pending state, and when the timer fires the latest state is written.
+// While a slider moves continuously the file is therefore written at most
+// once per delay.
 //
-// The first change after a write starts a timer; changes that arrive before
-// it fires only replace the pending state. When the timer fires the latest
-// state is written. While a slider moves continuously the file is therefore
-// written once per delay, and never later than delay after a change.
-//
-// A write whose contents equal the last write is skipped. Saver is safe for
-// concurrent use.
+// If a background write fails, the pending state is kept for the next
+// Request or the next explicit Flush; no independent retry timer is
+// started. A write whose contents equal the last write is skipped. Saver is
+// safe for concurrent use.
 type Saver struct {
 	path    string
 	delay   time.Duration
