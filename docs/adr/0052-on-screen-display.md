@@ -370,10 +370,13 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   - **closed** becomes true when the owning unique name reports a copy of the
     current outage closed and Apptrol did not close that id itself, whatever the
     reason (1 expired, 2 dismissed, 3 closed by another caller, 4 undefined): either
-    a `NotificationClosed` for a stored id, or row 3 of the reply table — a close
-    reported before its call's reply. It is set before the check below runs. The ids
-    Apptrol closes itself (row 4, the sibling close below and the withdrawal) are
-    remembered with their owner until their `NotificationClosed` arrives; an owner
+    a `NotificationClosed` for a stored id; row 3 of the reply table — a close
+    reported before its call's reply; or a `NotificationClosed` with reason 1, 2 or
+    4 for an own-close entry of the current outage — a dismissal that won the race
+    against Apptrol's close. It is set before the check below runs. The ids Apptrol
+    closes itself (row 4, the sibling close below and the withdrawal) are remembered
+    as own-close entries with their owner and outage number until their
+    `NotificationClosed` arrives; an owner
     replacement or a session-bus reconnect forgets them, with every stored id; an
     entry is also dropped when `CloseNotification` for it returns an error (the
     copy was already gone, so no signal will come) and when row 5 stores that id
@@ -414,7 +417,8 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     6. fewer than two calls to the current owner have **timed out in a row** — the
        count is reset by any reply from that owner to a call of this outage —
        success **or error**, since both prove it answers — by a
-       `NotificationClosed` from it for an id of this outage, and by a new owner;
+       `NotificationClosed` from it for an id of this outage (stored, or an
+       own-close entry of this outage), and by a new owner;
        when the limit is reached the `notification not sent` line is logged.
     This covers a copy closed by row 4, an owner replacement (a daemon restart
     loses its copy: the warning is sent to the new owner, unless it was closed), a
@@ -468,9 +472,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   (row 4), not stored; an error in outage 1 leaves the 30 s delay running when
   outage 2 becomes due — outage 2's first send goes out at once; a session-bus
   reconnect during an outage with the daemon already owned — the check runs once the
-  owner is read, and the warning is sent unless closed; row 4 sends a close for a
-  stored retry and the user dismisses that copy first — reason 2 arrives and sets
-  **closed**, reason 3 would not; outage 2 has two timeouts, then outage 1's
+  owner is read, and the warning is sent unless closed; call A times out, retry B is
+  stored, A's late reply makes row 4 close A, and the user dismissed A first — reason
+  2 for A's own-close entry sets **closed** and B is closed too (reason 3 would set
+  nothing); an earlier outage's withdrawal losing the same race during a new outage
+  sets nothing; outage 2 has two timeouts, then outage 1's
   withdrawal acknowledgement arrives — the count stays at two; a
   `NotificationClosed` for an id Apptrol never learned (a copy whose call never
   replied) leaves **closed** false and the count unchanged; `CloseNotification` for
