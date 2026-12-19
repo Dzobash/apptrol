@@ -111,15 +111,19 @@ The configuration file is checked once a second; after a change the loop reloads
 (CFG-06). File metadata is compared before contents are read:
 
 ```
-Linux:         inode + size + modification time ──► changed? ──► settle, read
-Other systems:        size + modification time ──► changed? ──► settle, read
+Linux:         inode + size + modification time + mode ──► changed? ──► settle, read
+Other systems:        size + modification time + mode ──► changed? ──► settle, read
 ```
 
 Linux retains the inode check, including replacements with equal size and time.
-Other systems use only size and modification time and can miss a replacement
-preserving both (NFR-11, ADR 0013). After a file it
-could not read, the watcher reads it again every second until it can: fixing the
-permissions changes none of those (#120). Its first check after start also settles and
+Other systems use only size, modification time and mode and can miss a replacement
+preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod, or an ACL change
+that alters the mode bits: size, modification time and inode all stay the
+same, so without them the transition would never be detected or logged (CFG-06,
+ADR 0013, #344). After a file it
+could not read, the watcher reads it again every second until it can: some permission
+fixes (a directory's search bit, an ACL entry that leaves the mode bits unchanged)
+change no stamp field (#120). Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
 metadata changes while the file is read, that read is dropped, and the file is read again
