@@ -3060,3 +3060,166 @@ func TestMEDIA06_ARetriedScanNameTakesItsProgramsStatus(t *testing.T) {
 		t.Errorf("queued start = %v, want %v", evs, wantChanges)
 	}
 }
+
+// Local godbus Call.Store decode errors (Call.Err == nil, malformed reply Body)
+// are per-player unreadable-property failures and must never be classified as
+// broken-bus transport errors or end the session, whereas call-stage transport
+// errors (Call.Err != nil, neither D-Bus error nor ctx error) still end the
+// session (DESK-02, MEDIA-01, ADR 0018, #328, #344).
+func TestDESK02_PropertyDecodeErrorsDoNotEndTheSession(t *testing.T) {
+	const badConn, healthyConn = ":1.7", ":1.8"
+	badName, healthyName := mprisPrefix+"example.bad", mprisPrefix+"example.healthy"
+
+	okReply := func(s string) *dbus.Call {
+		return &dbus.Call{Body: []any{dbus.MakeVariant(s)}}
+	}
+	// Synthetic *dbus.Call values with Err == nil whose Body fails godbus's
+	// real Call.Store(&v) locally (length mismatch / unrepresentable value)
+	// without crafting malformed wire frames.
+	extraValueReply := func() *dbus.Call {
+		return &dbus.Call{Body: []any{dbus.MakeVariant("a"), dbus.MakeVariant("b")}}
+	}
+	emptyBodyReply := func() *dbus.Call {
+		return &dbus.Call{Body: nil}
+	}
+
+	t.Run("decode error on Identity ignores only that player and keeps session alive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply func() *dbus.Call
+		}{
+			{"extra body value", extraValueReply},
+			{"empty body", emptyBodyReply},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				log := &syncBuffer{}
+				tr, f := scanned(t, log, nil, nil)
+				tr.callProperty = func(_ context.Context, dest, _, prop string) *dbus.Call {
+					if dest == badConn && prop == "Identity" {
+						return tc.reply()
+					}
+					return okReply(map[string]string{
+						"Identity": "Healthy", "DesktopEntry": "healthy", "PlaybackStatus": mixer.StatusPlaying,
+					}[prop])
+				}
+
+				if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); len(evs) != 0 {
+					t.Errorf("bad player acquisition = %v, want no event", evs)
+				}
+				if tr.broken != nil || tr.ending() != nil {
+					t.Fatalf("session ended on Identity decode error: broken=%v ending=%v", tr.broken, tr.ending())
+				}
+				if !strings.Contains(log.String(), "media player does not answer; ignoring it") {
+					t.Errorf("Identity decode error not logged as player not answering:\n%s", log.String())
+				}
+				if strings.Contains(log.String(), "media player read failed on the session bus connection") {
+					t.Errorf("Identity decode error misclassified as connection failure:\n%s", log.String())
+				}
+
+				// A healthy player appearing next on the same session is still found.
+				wantHealthy := mixer.Player{
+					BusName: healthyName, Connection: healthyConn,
+					Identity: "Healthy", DesktopEntry: "healthy", Status: mixer.StatusPlaying,
+				}
+				if evs := live(t, tr, f, ownerSignal(healthyName, "", healthyConn)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: wantHealthy}}) {
+					t.Errorf("healthy player after decode error = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: wantHealthy}})
+				}
+			})
+		}
+	})
+
+	t.Run("decode error on DesktopEntry leaves DesktopEntry empty and publishes player", func(t *testing.T) {
+		log := &syncBuffer{}
+		tr, f := scanned(t, log, nil, nil)
+		tr.callProperty = func(_ context.Context, _, _, prop string) *dbus.Call {
+			switch prop {
+			case "Identity":
+				return okReply("Example")
+			case "DesktopEntry":
+				return emptyBodyReply()
+			case "PlaybackStatus":
+				return okReply(mixer.StatusPlaying)
+			default:
+				return &dbus.Call{}
+			}
+		}
+
+		want := found(badName, badConn)
+		want.DesktopEntry = ""
+		if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: want}}) {
+			t.Fatalf("acquisition = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: want}})
+		}
+		if tr.broken != nil || tr.ending() != nil {
+			t.Fatalf("session ended on DesktopEntry decode error: broken=%v ending=%v", tr.broken, tr.ending())
+		}
+		if strings.Contains(log.String(), "media player read failed on the session bus connection") {
+			t.Errorf("DesktopEntry decode error misclassified as connection failure:\n%s", log.String())
+		}
+	})
+
+	t.Run("decode error on PlaybackStatus logs at debug and publishes player without status", func(t *testing.T) {
+		log := &syncBuffer{}
+		tr, f := scanned(t, log, nil, nil)
+		tr.callProperty = func(_ context.Context, _, _, prop string) *dbus.Call {
+			switch prop {
+			case "Identity":
+				return okReply("Example")
+			case "DesktopEntry":
+				return okReply("example")
+			case "PlaybackStatus":
+				return extraValueReply()
+			default:
+				return &dbus.Call{}
+			}
+		}
+
+		want := found(badName, badConn)
+		want.Status = ""
+		if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: want}}) {
+			t.Fatalf("acquisition = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: want}})
+		}
+		if tr.broken != nil || tr.ending() != nil {
+			t.Fatalf("session ended on PlaybackStatus decode error: broken=%v ending=%v", tr.broken, tr.ending())
+		}
+		if !strings.Contains(log.String(), "media player playback status unreadable") ||
+			!strings.Contains(log.String(), "media_player_unreadable") {
+			t.Errorf("PlaybackStatus decode error was not logged:\n%s", log.String())
+		}
+		if strings.Contains(log.String(), "media player read failed on the session bus connection") {
+			t.Errorf("PlaybackStatus decode error misclassified as connection failure:\n%s", log.String())
+		}
+		if evs := events(tr, statusSignal(badConn, mixer.StatusPlaying)); !slices.Equal(evs, []mixer.Event{mixer.PlayerStatusChanged{BusName: badName, Status: mixer.StatusPlaying}}) {
+			t.Errorf("subsequent status change = %v, want Playing", evs)
+		}
+	})
+
+	t.Run("transport Call.Err still ends session for every property", func(t *testing.T) {
+		for _, failProp := range []string{"Identity", "DesktopEntry", "PlaybackStatus"} {
+			t.Run(failProp, func(t *testing.T) {
+				log := &syncBuffer{}
+				tr, f := scanned(t, log, nil, nil)
+				tr.callProperty = func(_ context.Context, _, _, prop string) *dbus.Call {
+					if prop == failProp {
+						return &dbus.Call{Err: errors.New("example transport failure")}
+					}
+					return okReply(map[string]string{
+						"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
+					}[prop])
+				}
+
+				if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); len(evs) != 0 {
+					t.Errorf("transport error on %s emitted %v, want none", failProp, evs)
+				}
+				if tr.broken == nil || tr.ending() == nil {
+					t.Fatalf("transport Call.Err on %s did not end session: broken=%v ending=%v", failProp, tr.broken, tr.ending())
+				}
+				if !strings.Contains(log.String(), "media player read failed on the session bus connection") {
+					t.Errorf("transport Call.Err on %s missing connection-failure debug log:\n%s", failProp, log.String())
+				}
+				if strings.Contains(log.String(), "media player does not answer; ignoring it") {
+					t.Errorf("transport Call.Err on %s logged as player not answering:\n%s", failProp, log.String())
+				}
+			})
+		}
+	})
+}

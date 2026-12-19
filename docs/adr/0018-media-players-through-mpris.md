@@ -247,8 +247,10 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   happens at the very moment of the close may still go out, as one sent an instant
   earlier would, and `DesktopDisconnected` follows it); a call (whether a property
   read or the owner check) that
-  failed on the connection itself (neither the bus's answer nor a timeout, e.g. a
-  failed write) is not published either, and it ends the session so the reconnect's
+  failed on the connection itself (a transport-level `Call.Err` that is neither the
+  bus's answer nor a timeout, e.g. a failed write — local reply decode failures after
+  `Call.Err == nil` stay per-player and never end the session) is not published either,
+  and it ends the session so the reconnect's
   scan finds the player again (while a non-connection `PlaybackStatus` read error is
   logged at debug and still publishes the player without a status until its first
   `PropertiesChanged`); an error the bus answered, or no answer within `confirmTimeout`

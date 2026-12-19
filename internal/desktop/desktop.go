@@ -605,6 +605,13 @@ type tracker struct {
 	// deadlines, as well as gated ordering tests, are verified without relying
 	// on elapsed wall-clock time (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+
+	// callProperty executes one org.freedesktop.DBus.Properties.Get call for
+	// add; defaults to obj.CallWithContext on t.conn. Overridable in unit
+	// tests to return a synthetic *dbus.Call (e.g. Call.Err == nil with a
+	// Body that fails Call.Store locally, or a transport Call.Err) without
+	// crafting malformed wire frames (DESK-02, MEDIA-01, ADR 0018, #328, #344).
+	callProperty func(ctx context.Context, dest, iface, prop string) *dbus.Call
 }
 
 // waiting is a player that owns its name but did not answer yet: who owns
@@ -655,12 +662,48 @@ func (t *tracker) failRead(name string, err error) {
 	t.broken = fmt.Errorf("a call failed on the session bus connection: %w", err)
 }
 
-// failedOnConnection reports whether err is neither an answer from the bus (a
-// D-Bus error) nor the end of the call's own context (a timeout): the call
-// failed on the connection itself, e.g. a write that godbus reports without
-// closing the connection (DESK-02).
+// decodeError marks a local reply-decoding failure from godbus Call.Store
+// after the D-Bus call itself succeeded (Call.Err == nil). Only call-stage
+// transport errors indicate a broken session bus connection; decode failures
+// stay per-player/per-call and never end the session (DESK-02, MEDIA-01,
+// ADR 0018, #328, #344).
+type decodeError struct{ err error }
+
+func (e decodeError) Error() string { return e.err.Error() }
+func (e decodeError) Unwrap() error { return e.err }
+
+func isDecodeError(err error) bool {
+	var de decodeError
+	return errors.As(err, &de)
+}
+
+// readPropResult unpacks one completed Properties.Get call into a string value,
+// separating Call.Err (D-Bus, context, or transport failures) from local
+// Call.Store decode failures after a successful reply (Call.Err == nil)
+// (DESK-02, MEDIA-01, ADR 0018, #328, #344).
+func readPropResult(call *dbus.Call) (string, error) {
+	if call == nil {
+		return "", decodeError{err: errors.New("nil D-Bus call")}
+	}
+	if call.Err != nil {
+		return "", call.Err
+	}
+	var v dbus.Variant
+	if err := call.Store(&v); err != nil {
+		return "", decodeError{err: err}
+	}
+	s, _ := v.Value().(string)
+	return s, nil
+}
+
+// failedOnConnection reports whether a call-stage error (Call.Err) is neither
+// an answer from the bus (a D-Bus error) nor the end of the call's own context
+// (a timeout): the call failed on the connection itself, e.g. a write that
+// godbus reports without closing the connection. Local reply decode errors
+// (decodeError, produced after Call.Err == nil) are never connection failures
+// (DESK-02, MEDIA-01, ADR 0018, #328, #344).
 func failedOnConnection(err error) bool {
-	return err != nil && errorName(err) == "" &&
+	return err != nil && !isDecodeError(err) && errorName(err) == "" &&
 		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 }
 
@@ -838,8 +881,13 @@ func (t *tracker) pruneSnapshot(signals *signalQueue) {
 func (t *tracker) owner(ctx context.Context, name string) (string, dbus.Sequence, error) {
 	var owner string
 	call := t.conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name)
-	err := call.Store(&owner)
-	return owner, call.ResponseSequence, err
+	if call.Err != nil {
+		return "", call.ResponseSequence, call.Err
+	}
+	if err := call.Store(&owner); err != nil {
+		return "", call.ResponseSequence, decodeError{err: err}
+	}
+	return owner, call.ResponseSequence, nil
 }
 
 // add reads a player's properties from owner, the unique name of the
@@ -870,20 +918,20 @@ func (t *tracker) add(name, owner string, reads int) (mixer.Player, bool) {
 	if dest == "" {
 		dest = name
 	}
-	obj := t.conn.Object(dest, mprisPath)
+	callProp := t.callProperty
+	if callProp == nil {
+		obj := t.conn.Object(dest, mprisPath)
+		callProp = func(ctx context.Context, _, iface, prop string) *dbus.Call {
+			return obj.CallWithContext(ctx, ifaceProps+".Get", dbus.FlagNoAutoStart, iface, prop)
+		}
+	}
 	ctx, cancel := t.timeout(t.ctx, callTimeout)
 	defer cancel()
 	get := func(iface, prop string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		var v dbus.Variant
-		err := obj.CallWithContext(ctx, ifaceProps+".Get", dbus.FlagNoAutoStart, iface, prop).Store(&v)
-		if err != nil {
-			return "", err
-		}
-		s, _ := v.Value().(string)
-		return s, nil
+		return readPropResult(callProp(ctx, dest, iface, prop))
 	}
 	var err error
 	if p.Identity, err = get(ifaceRoot, "Identity"); err != nil {
