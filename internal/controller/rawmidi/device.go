@@ -189,7 +189,11 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 	missing := false
 	// taken is when Take ended a Release; zero if there was none.
 	var taken time.Time
-	seen := d.releases.Load() // the Releases already acted on
+	// seen counts the Releases already acted on. It starts at none, not at
+	// the current count: the service can release the controller before Run
+	// starts, and that Release's Take must still start the taken_back grace
+	// (SVC-11).
+	var seen uint64
 	started := time.Now()
 	// grace says why a failed open may mean "not ready yet": the moment it
 	// follows, or "" once all of them are longer ago than accessGrace.
@@ -232,6 +236,13 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			report(slog.LevelWarn, "controller not found; waiting for it to be plugged in",
 				logattr.KeyPort, d.port, logattr.KeySoundCards, cardList(d.procDir))
 		} else if f, err := d.open(path); err != nil {
+			if d.releases.Load() != seen || d.released.Load() {
+				// A Release came while looking or opening: this failure may
+				// come from before the Take, and grace() does not know of the
+				// Take yet. Look again at once, under the state that now holds;
+				// an error that lasts is reported then (SVC-11, #337).
+				continue
+			}
 			denied := errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
 			why := grace()
 			switch {
