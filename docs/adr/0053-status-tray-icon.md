@@ -1,14 +1,17 @@
 # 0053. A status tray icon in 0.4.0: three levels, no menu
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19)
 - **Date:** 2026-12-19
 
 Brings forward the status part of ADR 0021 point 3 from Phase 3 (`0.8.0`) to
 Phase 1.7 (`0.4.0`), without the menu. Builds on ADR 0017 (one session-bus
 connection, godbus, `internal/desktop`), ADR 0015 (the mixer has no clock), ADR 0014
 (the mark), ADR 0051 (problems and the audio outage, LED-12) and ADR 0052 (the LED-12
-warning is shown once per outage). Proposed IDs TRAY-01 … TRAY-07 are added to
-`docs/requirements.md` §4.16 with this record.
+warning is shown once per outage — its 2026-12-19 update lands together with this
+record). Requirement IDs TRAY-01 … TRAY-07 are added to `docs/requirements.md` §4.16
+with this record. The owner accepted it on 2026-12-19; the KDE and GNOME checks run
+before the `0.4.0` release, and what they find changes this record by a dated note.
+Tracked in [#346](https://github.com/Dzobash/apptrol/issues/346).
 
 ## Context
 
@@ -92,9 +95,12 @@ for the Phase 3 menu — a documented limit, not a reason to add a menu now.
 - **Controller grace.** The service runs a 5 s grace after it starts and after it
   takes the controller back (SVC-11's two windows; the service has the clock, ADR
   0015). While it runs, a missing controller is not a warning; it ends early on
-  `ControllerConnected`, and when it expires the level is evaluated again even if no
-  controller event arrives — so an unplugged controller shows Warning 5 s after
-  start, and unplugging later shows it at once.
+  a real `ControllerConnected` (not the LED re-send `ControllerConnected{Resync:
+  true}`, and not while released), a release cancels it, and when it expires the
+  level is evaluated again even if no controller event arrives — so an unplugged
+  controller shows Warning 5 s after start, and unplugging later shows it at once.
+- The rejected-reload condition is raised only while a valid configuration runs; a
+  failed reload while waiting adds nothing to the Problem.
 - **Not a warning:** the controller released for another user (SVC-09: this session
   is not in front, so nobody sees the icon), OBS, a missing player, the screen state,
   a missing notification daemon. Without a session
@@ -181,12 +187,20 @@ level or text changes ─▶ NewStatus("…") / NewIcon / NewAttentionIcon / New
 - **Off the event loop.** The service only swaps an immutable snapshot of the level
   and text and wakes the tray with a one-slot channel (latest wins — at most one
   pending update). One tray goroutine in `internal/desktop` does every tray call and
-  signal, so a slow reply or a blocked socket write stalls only that goroutine, never
-  the event loop. Shutdown does not wait for it: closing the connection ends it.
+  signal, so a slow reply stalls only that goroutine, and the tray adds no wait of
+  its own to the event loop or the shutdown. **Limit of the shared connection
+  (ADR 0017):** a stalled session-bus socket blocks every writer on it — godbus
+  serialises sends — so media commands wait behind a blocked tray write just as they
+  already wait behind each other; this exposure is not new. Shutdown stays bounded by
+  the service's existing wait for its goroutines. *Test:* a withheld watcher reply
+  leaves the event loop and a media command running; with a blocked fake send, the
+  shutdown still ends within the service's existing bound.
 - Property calls run on godbus's goroutine and read the snapshot, never mixer state.
 - A tray failure never affects audio, LEDs, players or notifications.
-- **With ADR 0052:** closing the LED-12 popup leaves the tray at Problem until the
-  `AudioSnapshot`; the popup's once-per-outage rule does not look at the tray.
+- **With ADR 0052 (as updated on 2026-12-19, the same day):** closing the LED-12
+  popup leaves the tray at Problem until the `AudioSnapshot`; the popup's
+  once-per-outage rule does not look at the tray. A builder follows ADR 0052's
+  updated LED-12 rule, not the earlier re-send-after-dismissal text.
 
 ### 6. Logging
 
@@ -208,7 +222,7 @@ re-registration (5); never blocking and never affecting audio (5); logging (6).
 
 ### 8. Order of work
 
-1. This record and the requirement rows; the owner accepts it.
+1. This record and the requirement rows (accepted 2026-12-19).
 2. One code PR. The service gains what SVC-13 does not have yet: the 5 s controller
    grace timer, a rejected-reload flag, and the outage "due" fact shared with ADR
    0051 PR 4 (#100) — whichever lands first adds it, the other uses it. Then the item
@@ -233,9 +247,11 @@ re-registration (5); never blocking and never affecting audio (5); logging (6).
 
 ## Consequences
 
-- Plasma users see Apptrol's state at a glance; GNOME users with the AppIndicator
-  extension see the icon and its title, without a tooltip; plain GNOME and
-  XEmbed-only trays show nothing, and nothing depends on the icon (ADR 0021).
+- Plasma users see Apptrol's state at a glance. On GNOME with the AppIndicator
+  extension the icon is expected to need a menu path before it shows (its source maps
+  `/NO_DBUSMENU` to none); the GNOME check confirms it, and if so GNOME shows the icon
+  only once the Phase 3 menu exists. Plain GNOME and XEmbed-only trays show nothing,
+  and nothing depends on the icon (ADR 0021).
 - `internal/desktop` exports its first object on the shared connection; a session-bus
   reconnect now also re-registers it.
 - ADR 0021 point 3 is amended: the status icon ships in `0.4.0`, the menu stays in

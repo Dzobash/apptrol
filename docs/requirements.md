@@ -368,19 +368,20 @@ match. Nonzero snapshot levels supply fresh ratios; an all-zero snapshot MUST us
 equal-channel fallback for the next nonzero write. This is an explicit exception
 to retaining balance through zero for a live device (ADR 0039).
 
-### 4.16 Status tray icon *(Phase 1.7, proposed)*
+### 4.16 Status tray icon *(Phase 1.7)*
 
-Designed in [ADR 0053](adr/0053-status-tray-icon.md) (Proposed); the IDs below take
-effect when the owner accepts it. The menu stays in Phase 3 (ADR 0021).
+Designed in [ADR 0053](adr/0053-status-tray-icon.md), accepted 2026-12-19
+([#346](https://github.com/Dzobash/apptrol/issues/346)). The menu stays in Phase 3
+(ADR 0021).
 
 | ID | Requirement | Level |
 |---|---|---|
 | TRAY-01 | The service MUST export one item at `/StatusNotifierItem` on the shared session-bus connection (DESK-01) with the interfaces `org.kde.StatusNotifierItem`, `org.freedesktop.DBus.Properties` (`Get`, `GetAll`) and `org.freedesktop.DBus.Introspectable`; `ItemIsMenu = false`, `Menu = "/NO_DBUSMENU"` with no object there, and `Activate`, `SecondaryActivate`, `ContextMenu` and `Scroll` MUST do nothing. | MUST |
-| TRAY-02 | The icon MUST show one of three levels: **Problem** (`NeedsAttention`) while the audio outage is due (the same moment as LED-12) or no valid configuration is loaded; otherwise **Warning** (`Active`) while the controller is not connected and no controller grace runs, or after a failed reload while the previous valid configuration runs, until a reload succeeds; otherwise **OK** (`Active`). The service MUST run a 5 s controller grace after start and after taking the controller back, ending early on `ControllerConnected`, and MUST evaluate the level again when it expires. A released controller (SVC-09) MUST NOT count as a warning. | MUST |
+| TRAY-02 | The icon MUST show one of three levels: **Problem** (`NeedsAttention`) while the audio outage is due (the same moment as LED-12) or no valid configuration is loaded; otherwise **Warning** (`Active`) while the controller is not connected and no controller grace runs, or after a failed reload while the previous valid configuration runs, until a reload succeeds; otherwise **OK** (`Active`). The service MUST run a 5 s controller grace after start and after taking the controller back, ending early only on a real `ControllerConnected` (not `Resync`, not while released) and cancelled by a release, and MUST evaluate the level again when it expires. The rejected-reload condition MUST be raised only while a valid configuration runs. A released controller (SVC-09) MUST NOT count as a warning. | MUST |
 | TRAY-03 | `ToolTip` MUST carry every current ADR 0053 line, Problem lines first, joined with `\n` (or `Running`); `Title`, `IconAccessibleDesc` and `AttentionAccessibleDesc` MUST be `Apptrol`, or `Apptrol: <first line>` when not OK. No app, device or player names. The tray and the Status line (SVC-13, unchanged) MUST be built by the service from the same read-only facts (ADR 0015). | MUST |
 | TRAY-04 | Icons MUST be built into the binary and sent as straight ARGB32 `IconPixmap` / `AttentionIconPixmap` (16, 24 and 32 px; `IconName` and `AttentionIconName` empty); in Problem both carry the problem image. Warning and Problem badges MUST differ by shape, not only by colour. The embedded PNGs MUST match `docs/assets/brand/png/` (a `make check` test). | MUST |
 | TRAY-05 | The item MUST be exported before it registers with `org.kde.StatusNotifierWatcher`. The owner-change match MUST be added before `GetNameOwner`, ordered by the connection's sequence numbers; registration MUST go to the observed unique owner with `NO_AUTO_START`, again on every new owner and after every session-bus reconnect (DESK-02), and a reply from an old owner or connection MUST be discarded. An unowned watcher MUST NOT be called (DESK-03). | MUST |
-| TRAY-06 | All tray calls and signals MUST run on one tray goroutine fed by a one-slot, latest-wins channel, so a slow reply or blocked write never blocks the event loop or the shutdown; property reads MUST use an immutable snapshot, never mixer state. A tray failure MUST NOT affect audio, LEDs, players or notifications. | MUST |
+| TRAY-06 | All tray calls and signals MUST run on one tray goroutine fed by a one-slot, latest-wins channel, so the tray adds no wait of its own to the event loop or the shutdown (a stalled session-bus socket blocks every writer on the shared connection, ADR 0017); property reads MUST use an immutable snapshot, never mixer state. A tray failure MUST NOT affect audio, LEDs, players or notifications. | MUST |
 | TRAY-07 | Level changes, registration and failures MUST be logged as in ADR 0053's logging table. | MUST |
 
 ## 5. Non-functional requirements
