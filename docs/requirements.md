@@ -368,6 +368,21 @@ match. Nonzero snapshot levels supply fresh ratios; an all-zero snapshot MUST us
 equal-channel fallback for the next nonzero write. This is an explicit exception
 to retaining balance through zero for a live device (ADR 0039).
 
+### 4.16 Status tray icon *(Phase 1.7, proposed)*
+
+Designed in [ADR 0053](adr/0053-status-tray-icon.md) (Proposed); the IDs below take
+effect when the owner accepts it. The menu stays in Phase 3 (ADR 0021).
+
+| ID | Requirement | Level |
+|---|---|---|
+| TRAY-01 | The service MUST export one StatusNotifierItem on the shared session-bus connection (DESK-01) with `ItemIsMenu = false` and no menu object; `Activate`, `SecondaryActivate`, `ContextMenu` and `Scroll` MUST do nothing. | MUST |
+| TRAY-02 | The icon MUST show one of three levels: **Problem** (`NeedsAttention`) while no valid configuration is loaded or while the audio outage is due (the same moment as LED-12); otherwise **Warning** (`Active`) while the controller is not connected after SVC-11's start grace or after a rejected configuration reload until a reload succeeds; otherwise **OK** (`Active`). A released controller (SVC-09) MUST NOT count as a warning. | MUST |
+| TRAY-03 | `ToolTip`, `Title`, `IconAccessibleDesc` and `AttentionAccessibleDesc` MUST carry only ADR 0053's fixed lines, Problem lines first, and no app, device or player names. The tray and the Status line (SVC-13) MUST be built by the service from the same read-only facts (ADR 0015). | MUST |
+| TRAY-04 | Icons MUST be built into the binary and sent as `IconPixmap` / `AttentionIconPixmap` (16, 24 and 32 px; no `IconName`). Warning and Problem badges MUST differ by shape, not only by colour. | MUST |
+| TRAY-05 | The item MUST be exported before it registers with `org.kde.StatusNotifierWatcher`, and MUST register again when the watcher's owner changes and after every session-bus reconnect (DESK-02). An unowned watcher MUST NOT be called (DESK-03). | MUST |
+| TRAY-06 | Registration and change signals MUST NOT block the event loop or the shutdown; property reads MUST use a snapshot, never mixer state. A tray failure MUST NOT affect audio, LEDs, players or notifications. | MUST |
+| TRAY-07 | Level changes, registration and failures MUST be logged as in ADR 0053's logging table. | MUST |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Level | Phase |
@@ -429,6 +444,7 @@ Sway setups) need one line in their config so started apps can open windows;
 ### Phase 1.7 — On-screen display and LEDs
 - On-screen feedback when a volume or mute changes: KDE's native volume OSD when available, a desktop notification elsewhere (e.g. GNOME).
 - A desktop notification when something needs attention, e.g. an invalid configuration or the controller unplugged (ADR 0021).
+- A status tray icon with three levels (OK, Warning, Problem) and no menu (ADR 0053, §4.16).
 - An LED language beyond on and off: steady, blinking by itself, blinking on request, per screen state; used for problems, solo on a silent app, the media keys' column and a service menu (#100, #101, #103, #108).
 
 ### Phase 1.8 — OBS *(#216)*
@@ -456,7 +472,7 @@ Sway setups) need one line in their config so started apps can open windows;
 ### Phase 3 — Setup and tray *(ADR 0021; no desktop GUI)*
 - `apptrol setup`: a terminal interface in the same binary that shows the layout as the controller's columns and lets you assign apps (picked from what is playing now) and set the buttons.
 - Every change is checked like `apptrol check` and saved to `config.toml`, keeping its comments and layout; the file stays the only place settings live (Q-6), and the service reloads it.
-- A tray icon in the service, showing status only: running and fine, or needing attention (the tooltip names the problem); no icon means Apptrol is not running. A small menu opens the configuration file, the log, or `apptrol setup` in a terminal.
+- A menu for the tray icon (the icon itself ships in Phase 1.7, ADR 0053): it opens the configuration file, the log, or `apptrol setup` in a terminal.
 - The tray icon appears wherever the desktop has a tray (StatusNotifierItem); desktops with only an XEmbed tray (e.g. i3bar) and GNOME without the AppIndicator extension show none, and nothing depends on it.
 
 ### Later (unscheduled)
