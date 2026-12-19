@@ -32,10 +32,11 @@ Was: H-09, H-10, H-11, H-12, H-14
 
 **Auto-check**
 - [ ] `docs/testing/release-helper.sh mark`, press S1, then S2, then S2 again, then
-  `docs/testing/release-helper.sh check --expect-log 'apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) solo on( [a-z.]+=|$)|msg="solo on"' --expect-log 'solo moved' --expect-log 'solo off' --stream apptrol-test-a --stream apptrol-test-b` →
+  `docs/testing/release-helper.sh check --expect-log '^[^"]*apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) solo on( [a-z.]+=|$)|(^| )msg="solo on"( |$)' --expect-log 'solo moved' --expect-log 'solo off' --stream apptrol-test-a --stream apptrol-test-b` →
   all three solo transitions are logged with their button, and the two streams report their
-  mute state; the `solo on` expectation is matched on the full log message (in both journal
-  formats), so the inactive-app warning cannot satisfy it (#342)
+  mute state; the `solo on` expectation is matched on the full log message — the record at
+  the start of the journal line (text format) or the message field (logfmt) — so the
+  inactive-app warning cannot satisfy it (#342)
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
