@@ -374,14 +374,19 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     reported before its call's reply. It is set before the check below runs. The ids
     Apptrol closes itself (row 4, the sibling close below and the withdrawal) are
     remembered with their owner until their `NotificationClosed` arrives; an owner
-    replacement or a session-bus reconnect forgets them, with every stored id. For
-    such an id only reason 3 (closed by a `CloseNotification` call) counts as
+    replacement or a session-bus reconnect forgets them, with every stored id; an
+    entry is also dropped when `CloseNotification` for it returns an error (the
+    copy was already gone, so no signal will come) and when row 5 stores that id
+    again for that owner. A close remembered by an outstanding call records whether
+    it was Apptrol's own at the moment it arrived, so row 3 can still tell after the
+    entry is dropped. For such an id only reason 3 (closed by a `CloseNotification` call) counts as
     Apptrol's own close: a dismissal that wins the race against Apptrol's close
     arrives with reason 2 (or 1, 4) and is a real close. Once
     true, **closed** stays true for the rest of the outage — an owner replacement, a
     daemon appearing, a lock or a session-bus reconnect does not clear it;
   - when **closed** becomes true, Apptrol also closes the warning's other copies: a
-    stored copy gets `CloseNotification`, and every outstanding call of the outage
+    stored copy gets `CloseNotification` and its id is forgotten at once, and every
+    outstanding call of the outage
     is marked, so its late reply closes its copy (row 4). A retry shown next to the
     dismissed copy does not stay on screen;
   - a copy whose id never arrives (its daemon never replies) cannot be matched:
@@ -394,8 +399,9 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     enforces delivery, and
     it is the only place that re-sends the warning. It runs after every event that
     touches the warning — a reply (any row of the table), a `NotificationClosed` for
-    it, a call error, a call timeout, an owner change, a daemon appearing, or the
-    error delay ending — and sends it with `replaces_id = 0` when **all** of these
+    it, a call error, a call timeout, an owner change, a daemon appearing, the
+    daemon's owner read after a session-bus reconnect, or the error delay ending —
+    and sends it with `replaces_id = 0` when **all** of these
     hold:
     1. it is due;
     2. it is not **closed**;
@@ -425,7 +431,8 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
     forgotten its id, cannot withdraw it; a daemon that accepts the call but shows
     nothing (fact 3) cannot be detected;
   - it stops being due only when an `AudioSnapshot` ends the outage; then it is
-    withdrawn: `CloseNotification` with its stored id, owner-scoped, and its
+    withdrawn: `CloseNotification` with its stored id, owner-scoped, the id forgotten
+    at once, and its
     outstanding calls are marked, so a reply that comes later closes its copy
     (row 4). This is the only withdrawal. **closed** is reset, so the next outage
     sends a new warning.
@@ -464,7 +471,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
   owner is read, and the warning is sent unless closed; row 4 sends a close for a
   stored retry and the user dismisses that copy first — reason 2 arrives and sets
   **closed**, reason 3 would not; outage 2 has two timeouts, then outage 1's
-  withdrawal acknowledgement arrives — the count stays at two.
+  withdrawal acknowledgement arrives — the count stays at two; a
+  `NotificationClosed` for an id Apptrol never learned (a copy whose call never
+  replied) leaves **closed** false and the count unchanged; `CloseNotification` for
+  a copy already gone returns an error and its own-close entry is dropped, so a
+  later copy that reuses the id is not mistaken for Apptrol's own close.
 - **Session-bus reconnect resets the sender:** on reconnect every stored notification
   ID and pending reply is invalidated — a new bus can hand out the same textual
   unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
@@ -490,11 +501,11 @@ OSD sender in internal/desktop (shared session bus, ADR 0017)
 route on every desktop (target name and actual percentage in the summary, `value`
 hint, scoped `replaces_id`), with the KDE native slots as an opt-in
 (`[osd] native = true`) routed per target as in fact 4. It reverses the order #31 and
-the roadmap still describe ("KDE's native volume OSD when available, a desktop
-notification elsewhere"); both are updated when this record is accepted. It needs no
-new dependency (godbus only, ADR 0017), and keeps every other
-desktop — and a disabled or plain KDE OSD — working. Accepted costs: two code paths;
-two trials before acceptance.
+the roadmap described ("KDE's native volume OSD when available, a desktop
+notification elsewhere"); the roadmap was updated on acceptance (2026-12-19) and #31
+gets a comment. It needs no new dependency (godbus only, ADR 0017), and keeps every
+other desktop — and a disabled or plain KDE OSD — working. Accepted costs: two code
+paths; two trials before the `0.4.0` release.
 
 - **B. Notifications only, on every desktop (rejected).** Cost: on KDE the native OSD
   is the expected look and text states ("muted", "solo") lose its icon; on stock
