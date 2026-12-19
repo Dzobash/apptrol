@@ -55,3 +55,4 @@ Copy [`template.md`](template.md) and use the next free number.
 | [0051](0051-the-controllers-led-language.md) | The controller's LED language: shapes, ticks from the service, and who wins | Accepted |
 | [0052](0052-on-screen-display.md) | An on-screen display for volume and mute changes | Accepted |
 | [0053](0053-status-tray-icon.md) | A status tray icon in 0.4.0: three levels, no menu | Accepted |
+| [0054](0054-led-write-fault-warning-and-tray-line.md) | A detected controller LED write fault: a desktop warning and a tray line | Proposed |
