@@ -67,12 +67,17 @@ a non-`rawmidi.ErrNotConnected` write error or leaves writes pending after such 
 failure. A failed write returning `rawmidi.ErrNotConnected` — which can happen in
 `Draw()` before the queued `ControllerDisconnected` event is drained while
 `s.connected` is still `true` (the race already guarded in `service.sendLED` in
-`internal/service/service.go`) — **MUST NOT** raise the LED write-fault incident. The
-fact comes from frame delivery, not from raw per-call `SetLED` errors or the
-controller's per-call `lastWriteErr`. It is independent of whether any microphone
-opens; it is never inferred from microphone behaviour. Both desktop lanes (ADR 0052's
-notification sender and ADR 0053's tray item, both in `internal/desktop` after those
-features exist) read this one fact from the service.
+`internal/service/service.go`) — **MUST NOT** raise the LED write-fault incident.
+There is also a second unplug window: between the physical unplug and the read loop in
+`rawmidi.Device.session` clearing `d.cur` (`internal/controller/rawmidi/device.go`), a
+`Draw()` write can fail with a real OS error such as `ENODEV` instead of
+`ErrNotConnected`; that raises the incident and the `ControllerDisconnected` that
+follows supersedes and withdraws it, so a warning may flash once (implementation may
+debounce this window). The fact comes from frame delivery, not from raw per-call
+`SetLED` errors or the controller's per-call `lastWriteErr`. It is independent of
+whether any microphone opens; it is never inferred from microphone behaviour. Both
+desktop lanes (ADR 0052's notification sender and ADR 0053's tray item, both in
+`internal/desktop` after those features exist) read this one fact from the service.
 
 - **Cleared only on verified frame recovery:** one complete active `Draw()` frame
   delivered with no failed and no pending writes — the same moment the driver resets
@@ -178,58 +183,72 @@ Status line (SVC-13) is unchanged by this proposal.
 "confirmed muted" (LED-04, ADR 0051 §3.1); when Apptrol cannot tell, M is lit, because
 a wrong "live" makes you careful and a wrong "muted" could make you speak into a live
 microphone. A deliberate open on a microphone column — pressing M in `mode = "mute"`
-while currently muted, pressing M in `mode = "hold_to_talk"` to start a hold, or
-**releasing S** in `mode = "cough"` **while M is not muted** (pressing S in
-`mode = "cough"` *mutes* the microphone and wants M dark, ADR 0020 §3, INPUT-02,
-`internal/mixer/mixer.go`; releasing S while M is already muted is *not* an open) —
-wants M lit. If that M-on write fails while LED frame delivery is failing, M keeps its
-previous state, so the indicator can disagree with the microphone.
+while muted only by M (no cough held; during a cough, pressing M clears `m.muted[c]`
+while `effectiveMute` stays true, so nothing opens), pressing M in `mode =
+"hold_to_talk"` to start a hold, or **releasing S** in `mode = "cough"` **while M is
+not muted** (pressing S in `mode = "cough"` *mutes* the microphone and wants M dark,
+ADR 0020 §3, INPUT-02, `internal/mixer/mixer.go`; releasing S while M is already muted
+is *not* an open) — wants M lit. If that M-on write fails while LED frame delivery is
+failing, M keeps its previous state, so the indicator can disagree with the microphone.
 
 **Option A — a deliberate open is rejected until its own M-on is successfully submitted
-(recommended).** The attempted open is rejected while the appropriate M-on has not been
-successfully submitted on a verified active controller (connected and owned) for the
-attempted microphone; the unmute is not sent. Only that specific column's valid M-on
+(recommended).** Every deliberate open waits for its column's M-on write to be
+successfully submitted on a verified active controller (connected and owned) before
+sending the unmute; while the appropriate M-on cannot be submitted, the attempted open
+is rejected and the unmute is not sent. Only that specific column's valid M-on
 submission for the current session and device identity — or an equivalent current
 confirmed-sent state — makes the request indicator-ready; an unrelated LED's successful
 write cannot permit an open.
 
 - **No queued unmute.** After recovery there is no spontaneous unmute — also not while
-  a hold-to-talk hold is still held; the user must act again with a fresh press. A
-  release cancels the pending intent: releases always reach their job (ADR 0051 §3), so
-  letting go applies the mute as usual and nothing stays half-open.
+  a hold-to-talk hold is still held; the user must act again with a fresh press. For an
+  M release in `mode = "hold_to_talk"`, letting go cancels any pending open intent:
+  that release always reaches its job (ADR 0051 §3), so letting go applies the mute as
+  usual and nothing stays half-open. (An S release in `mode = "cough"` is different,
+  because its job is the reopen — see the post-S-release models below.)
 - Any in-flight handshake is bound to the current action and is cancelled by: a new
-  press, a held release, a lost or released controller, a configuration change or
-  device switch, audio loss, and shutdown.
+  press, a held release (such as releasing M in `hold_to_talk`), a lost or released
+  controller, a configuration change or device switch, audio loss, and shutdown.
 - **Cough release (candidate post-S-release state models for the owner):** releasing S
   while M is already muted (`m.muted[c] == true`) is **not** an open — it simply clears
   `m.held[S]` and leaves the microphone muted by M. When M is *not* muted
   (`m.muted[c] == false`), cough only exists in `mode = "mute"` (ADR 0020 §3, CFG-14)
-  and the mute comes solely from `m.held[S]` (INPUT-05). Simply clearing `m.held[S]`
-  without reopening while leaving `m.muted[c] == false` is incoherent: a later M press
-  after recovery would toggle `m.muted[c]` from `false` to `true` (muting an already
-  muted microphone instead of reopening it). Conversely, latching `m.muted[c] = true`
-  alters saved mute state (STATE-01, STATE-03, blurring INPUT-05) and ends `talk_over =
-  true` on M (ADR 0020 §2, INPUT-04 — whereas a normal cough does not end M talk-over).
-  If the owner picks Option A, one of these post-S-release models is needed:
+  and the mute comes solely from `m.held[S]` (INPUT-05), so the S release's normal job
+  (`buttonReleased` → `applyChange`, `internal/mixer/mixer.go`) is to end the cough and
+  reopen the microphone. Holding back that reopen conflicts with ADR 0051 §3 ("Releases
+  always arrive. A button's release always reaches its normal job"; a cough "ends when
+  you let go") and with LED-11 ("a release MUST always reach its job"). Simply clearing
+  `m.held[S]` without reopening while leaving `m.muted[c] == false` is incoherent: a
+  later M press after recovery would toggle `m.muted[c]` from `false` to `true`
+  (muting an already muted microphone instead of reopening it). Conversely, latching
+  `m.muted[c] = true` alters saved mute state (STATE-01, STATE-03, blurring INPUT-05)
+  and ends `talk_over = true` on M (ADR 0020 §2, INPUT-04 — whereas a normal cough does
+  not end M talk-over). If the owner picks Option A, one of these post-S-release models
+  is needed:
   - *Model A1 — Latch user mute (`m.muted[c] = true`):* releasing S clears `m.held[S]`
     and sets `m.muted[c] = true`, keeping the mic muted until one fresh M press after
-    recovery unmutes it. *Cost:* turns a transient held cough into a persisted user
-    mute (saved to disk under STATE-01/STATE-03, blurring INPUT-05's separation from
-    held states) and ends M's `talk_over` (ADR 0020 §2, INPUT-04).
+    recovery unmutes it. *Cost:* withholds the S release's reopen, so ADR 0051 §3 /
+    LED-11 needs an amendment; turns a transient held cough into a persisted user mute
+    (saved to disk under STATE-01/STATE-03, blurring INPUT-05's separation from held
+    states); and ends M's `talk_over` (ADR 0020 §2, INPUT-04).
   - *Model A2 — Separate non-saved transient fault-mute state (`m.muted[c]` stays
     `false`):* releasing S clears `m.held[S]` and sets a transient, unsaved "held
     closed after rejected reopen" flag on that column; a fresh M press after recovery
     clears that flag to reopen (instead of toggling `m.muted[c]` to `true`). *Cost:*
-    introduces a new transient mute state in the mixer — requiring explicit rules for
-    whether M's `talk_over` pauses or continues while fault-muted, what M does if
-    pressed again during the fault, and whether disconnect / release / config reload /
-    device switch keep it muted or clear it (clearing it while `m.muted[c] == false`
-    would reopen the mic) — though it keeps STATE-03 and INPUT-05 saved-mute semantics
-    intact.
+    withholds the S release's reopen, so ADR 0051 §3 / LED-11 needs an amendment; keeps
+    saved mute (STATE-01/03) intact, but adds a fourth mute cause to INPUT-05's list
+    and to LED-04 — introducing a new transient mute state in the mixer that requires
+    explicit rules for whether M's `talk_over` pauses or continues while fault-muted,
+    what M does if pressed again during the fault, whether disconnect / release /
+    config reload / device switch keep it muted or clear it (clearing it while
+    `m.muted[c] == false` would reopen the mic), and what happens on stop and restart
+    (INPUT-07 ends held states when Apptrol stops, so does a fault-muted mic reopen at
+    stop?).
   - *Model A3 — Exempt cough release from the gate:* releasing S always ends the cough
-    and reopens the microphone immediately; only M-press opens are gated. *Cost:* keeps
-    `m.muted[c]`, STATE-03, INPUT-05 and M `talk_over` untouched, but leaves a gap in
-    Option A's LED-04 guarantee if LED writes fail while S is held.
+    and reopens the microphone immediately; only M-press opens are gated. A3 is the
+    only model that keeps the release rule (ADR 0051 §3 / LED-11). *Cost:* keeps
+    `m.muted[c]`, STATE-03, INPUT-05, M `talk_over` and the release rule untouched, but
+    leaves a gap in Option A's LED-04 guarantee if LED writes fail while S is held.
 - A rejected open must not start talk-over ducking, and hold/cough bookkeeping must not
   silently replay an unmute later.
 - **What never waits on MIDI:** mute (M mute on any column, S press to start a cough,
@@ -249,8 +268,22 @@ write cannot permit an open.
 - *Effects:* no Apptrol-initiated deliberate open (subject to the chosen cough model
   above) makes a microphone live with a dark M caused by a failed write; outside
   unmutes remain governed by MUTE-07 (`mode = "mute"`) and INPUT-03 (`mode =
-  "hold_to_talk"`). Cost: during the fault a deliberate open is rejected — the press
-  does nothing audible until output recovers and the user acts again.
+  "hold_to_talk"`).
+- *Costs:*
+  - **During a fault:** a deliberate open is rejected — the press does nothing audible
+    until output recovers and the user acts again.
+  - **Healthy-path latency:** every deliberate open waits for its column's M-on write
+    before unmuting. That write can sit behind other LEDs in `d.order`
+    (`internal/leds/driver.go`) at a 2 ms `defaultLEDGap` each, and each write is
+    bounded by the 100 ms `defaultLEDWriteTimeout`
+    (`internal/controller/rawmidi/device.go`). When only M changes on a healthy bus,
+    that adds one write (under 1 ms on USB full-speed plus at most one 2 ms gap);
+    during a full-frame re-send in `ledStates()` order (`S1, M1, R1, …, S8, M8, R8`,
+    then transport LEDs), M8 sits behind 22 earlier column LEDs — roughly 44–46 ms of
+    pacing (up to ~60 ms across all 30 physical LEDs) — plus M8's own write bounded at
+    100 ms (~146 ms if only M8 nears the timeout, or roughly ~2.3 s for 23 × 102 ms in
+    the extreme slow-but-succeeding case where every preceding write also nears the
+    100 ms bound before a write times out and aborts the frame).
 - *Architecture effort and exit cost:* option A needs a handshake/state decision
   between service-side delivery state and the mixer-owned audio and held-button state;
   the mixer stays pure and the service keeps clocks and I/O (ADR 0015) — this record
@@ -297,6 +330,11 @@ below (there is no partial acceptance of sections 1–3 alone):
 **Follow-on amendments acceptance will require** (none made while this record is
 Proposed):
 
+- **ADR 0051 (`docs/adr/0051-the-controllers-led-language.md`):** conditional on
+  Option A with Model A1 or A2, amend §3's release rule ("Releases always arrive. A
+  button's release always reaches its normal job"; a cough "ends when you let go") and
+  §11's `LED-11` wording to carve out a cough S release whose reopen is withheld during
+  an LED write fault. (Not required under Model A3 or Option B.)
 - **ADR 0052 (`docs/adr/0052-on-screen-display.md`):** add the detected LED write fault
   to ADR 0052's problem notifications (always desktop-notification route, never a
   native slot, never suppressed by `[osd] enabled = false`, once per incident,
@@ -311,8 +349,9 @@ Proposed):
   in `docs/log-attributes.md` on implementation).
 - **`docs/requirements.md`:** amend `TRAY-02`, `TRAY-03`, and `TRAY-07` (§4.16) for the
   new tray condition, order, and reason; add the LED write-fault incident and desktop
-  warning requirement; and update `LED-04` (plus `INPUT-02`, `INPUT-04`, `INPUT-05`,
-  and `STATE-03` if Option A and its cough model touch them, or `LED-04`'s fault-window
+  warning requirement; and update `LED-04` (plus `LED-11` if Option A with Model A1 or
+  A2 is chosen, and `INPUT-02`, `INPUT-04`, `INPUT-05`, `INPUT-07`, and `STATE-03`
+  where the chosen Option A cough model touches them, or `LED-04`'s fault-window
   wording if Option B is chosen).
 
 ## Suggested regression coverage (narrative only; no tests are authored by this record)
@@ -327,11 +366,11 @@ Proposed):
   stops the frame at the first failure) — the fault is detected from any LED in the
   frame, not only from M.
 - A rejected press during the outage opens nothing, and at recovery there is no
-  spontaneous unmute — a fresh press is required; releasing a held hold cancels the
-  pending intent. Releasing S in `mode = "cough"` while M is already muted is not an
-  open; releasing S while M is not muted follows the chosen post-S-release model
-  (A1/A2/A3). Mute, `hold_to_talk` re-mute, app/output controls, volume moves incl.
-  mic volume, solo, standalone S `talk_over`, guard defence, and `AudioSnapshot`
+  spontaneous unmute — a fresh press is required; releasing a held `hold_to_talk` M
+  cancels the pending intent. Releasing S in `mode = "cough"` while M is already muted
+  is not an open; releasing S while M is not muted follows the chosen post-S-release
+  model (A1/A2/A3). Mute, `hold_to_talk` re-mute, app/output controls, volume moves
+  incl. mic volume, solo, standalone S `talk_over`, guard defence, and `AudioSnapshot`
   recovery never wait on LED writes.
 - A disconnect supersedes the fault with the existing "Controller not connected"
   condition **immediately**, with no 5 s grace (ADR 0053 §2 / TRAY-02: the grace runs
@@ -342,6 +381,10 @@ Proposed):
   and adds no tray condition (TRAY-02); `ledsOff()` on release or shutdown calls
   `s.leds.Suspend()` and writes all-off directly via `s.ctl.SetLED`, bypassing `Draw()`,
   and cannot raise an incident.
+- Second unplug window: if a `Draw()` write fails with an OS error such as `ENODEV`
+  between physical unplug and `rawmidi.Device.session` clearing `d.cur`, the
+  `ControllerDisconnected` that follows supersedes and withdraws the incident (and if
+  the implementation debounces this window, no warning flashes on unplug).
 - With one unrelated tray condition already active, the new line appears alongside it
   in ADR 0053's deterministic order and the icon keeps the higher severity; the tooltip
   lists all current lines (multiple lines on hover).
@@ -376,4 +419,5 @@ needs the live-setup lock and is out of scope here.
   or A3 vs. Option B), notification urgency / `expire_timeout` / lock-screen behaviour,
   tray level (`Warning` vs. `Problem`), and the exact slot of `led_output_failing` in
   ADR 0053's priority table. Acceptance will then require the follow-on amendments to
-  ADR 0052, ADR 0053, and `docs/requirements.md` listed in section 5.
+  ADR 0051 (if Option A with Model A1 or A2 is chosen), ADR 0052, ADR 0053, and
+  `docs/requirements.md` listed in section 5.
