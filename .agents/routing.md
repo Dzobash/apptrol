@@ -135,8 +135,8 @@ When these writing or research rows overlap, match repetitive docs edits or simp
 When you coordinate other agents, use the `t3-agent-quotas` MCP tool `check_dispatch_eligibility`. Call it with its default thresholds (more than 15% left in the 5-hour session window, more than 10% in the weekly window). The quota target for each route group is listed in Section 2.
 
 - Check right before assigning any new task, and every 5 minutes while you are actively coordinating. Never use `sleep` or a timer only to recheck.
-- Assign new tasks only to targets in `can_start`. Targets in `can_start_unknown_quota` may be used, but prefer `can_start`.
-- The gate only filters. Among eligible routes, Section 3's route order and Section 4's distribution across subscriptions still decide. Use headroom (`can_start` lists the best first) only to choose between otherwise equal options.
+- Assign new tasks only to targets in `can_start` or `can_start_unknown_quota`. Both count as eligible.
+- The gate only filters. Among eligible routes, Section 3's route order and Section 4's distribution across subscriptions still decide, even when the first choice has unknown quota (for example a Vibe route). Prefer `can_start` over `can_start_unknown_quota`, and more headroom over less (`can_start` lists the best first), only to choose between otherwise equal options.
 - Never assign a new task to a target in `blocked` before its `eligible_again_at`. Use its alternates from Section 3, and record skipped targets and their `eligible_again_at` in the round's plan (Section 4, step 2).
 - Antigravity is two separate targets: `antigravity:gemini` (Gemini models) and `antigravity:claude-gpt` (Claude and GPT models). One can be blocked while the other is free.
 - Never stop or interrupt a task that is already running because of quota. A task started above the threshold is allowed to finish.
