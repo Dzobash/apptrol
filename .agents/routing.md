@@ -61,16 +61,16 @@ Actively assign Vibe work when its scope is bounded and the result is immediatel
 
 ### Hosting and usage limits
 
-Use confirmed subscription groupings to distribute load. Do not infer remaining quota from model availability. Use the maker column to establish review independence.
+Use confirmed subscription groupings to distribute load. Do not infer remaining quota from model availability. Check headroom with the [quota gate](#quota-gate-coordinator-role-only) in Section 4, using each group's quota target below. Use the maker column to establish review independence.
 
-| Route group | `providerInstanceId` | Routes and limits |
-|---|---|---|
-| Claude subscription | `claudeAgent` | `opus`, `sonnet`, `haiku` |
-| Codex subscription | `codex` | `sol`, `terra` |
-| Antigravity Gemini subscription | `antigravity` | `neon`, `hydrogen`, `ag-orch-neon` |
-| Antigravity hosted Claude | `antigravity` | `hosted-opus`, `hosted-sonnet`. Metering is unknown. Do not assume native Claude capacity or that limits are shared with or independent of Gemini. Do not count this host as a guaranteed extra subscription. |
-| Mistral Vibe subscription | `acpRegistry_mistral_vibe` | `large4`, `glm`, `glm-flash`, `deepseek`, `m5-flash`, and `m5-nano` share one subscription across makers. |
-| Cursor | `cursor` | `grok` can take current or social-information work only. |
+| Route group | `providerInstanceId` | Quota target | Routes and limits |
+|---|---|---|---|
+| Claude subscription | `claudeAgent` | `claude` | `opus`, `sonnet`, `haiku` |
+| Codex subscription | `codex` | `codex` | `sol`, `terra` |
+| Antigravity Gemini subscription | `antigravity` | `antigravity:gemini` | `neon`, `hydrogen`, `ag-orch-neon` |
+| Antigravity hosted Claude | `antigravity` | `antigravity:claude-gpt` | `hosted-opus`, `hosted-sonnet`. Metered by the Antigravity Claude and GPT pool, separate from Gemini. Do not assume native Claude capacity. |
+| Mistral Vibe subscription | `acpRegistry_mistral_vibe` | `mistral-vibe` | `large4`, `glm`, `glm-flash`, `deepseek`, `m5-flash`, and `m5-nano` share one subscription across makers. |
+| Cursor | `cursor` | `cursor` and `grok`; both must allow the launch | `grok` can take current or social-information work only. |
 
 ## 3. Routing Table
 
@@ -127,8 +127,19 @@ When these writing or research rows overlap, match repetitive docs edits or simp
    Report: commit SHA, what changed, checks run, checks NOT RUN, missing files or tools
    ~~~
 
-6. **Diagnose failures.** Identify the likely cause and retry once when there is a concrete reason the retry can succeed. Use an eligible alternate when the route contributed to the failure. Justify any further attempt. During an outage or quota block, skip routes on the affected provider or shared subscription.
+6. **Diagnose failures.** Identify the likely cause and retry once when there is a concrete reason the retry can succeed. Use an eligible alternate when the route contributed to the failure. Justify any further attempt. During an outage, skip routes on the affected provider or shared subscription. During a [quota gate](#quota-gate-coordinator-role-only) block, skip only the routes mapped to the blocked quota target in Section 2. For example, a blocked `antigravity:gemini` leaves `hosted-opus` and `hosted-sonnet` eligible.
 7. **Respect runtime mode.** Leave `runtimeMode` at its default unless the owner says otherwise. Vibe defaults to `mode: "accept-edits"`. Check for a pending approval when diagnosing a stalled run.
+
+### Quota gate (coordinator role only)
+
+When you coordinate other agents, use the `t3-agent-quotas` MCP tool `check_dispatch_eligibility`. Call it with its default thresholds (more than 15% left in the 5-hour session window, more than 10% in the weekly window). The quota target for each route group is listed in Section 2.
+
+- Check right before assigning any new task, and every 5 minutes while you are actively coordinating. Never use `sleep` or a timer only to recheck.
+- Assign new tasks only to targets in `can_start` or `can_start_unknown_quota`. Both count as eligible.
+- The gate only filters. Among eligible routes, Section 3's route order and Section 4's distribution across subscriptions still decide, even when the first choice has unknown quota (for example a Vibe route). Prefer `can_start` over `can_start_unknown_quota`, and more headroom over less (`can_start` lists the best first), only to choose between otherwise equal options.
+- Never assign a new task to a target in `blocked` before its `eligible_again_at`. Use its alternates from Section 3, and record skipped targets and their `eligible_again_at` in the round's plan (Section 4, step 2).
+- Antigravity is two separate targets: `antigravity:gemini` (Gemini models) and `antigravity:claude-gpt` (Claude and GPT models). One can be blocked while the other is free.
+- Never stop or interrupt a task that is already running because of quota. A task started above the threshold is allowed to finish.
 
 ### Seven independent assignments
 
