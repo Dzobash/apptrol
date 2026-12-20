@@ -127,7 +127,7 @@ When these writing or research rows overlap, match repetitive docs edits or simp
    Report: commit SHA, what changed, checks run, checks NOT RUN, missing files or tools
    ~~~
 
-6. **Diagnose failures.** Identify the likely cause and retry once when there is a concrete reason the retry can succeed. Use an eligible alternate when the route contributed to the failure. Justify any further attempt. During an outage or a [quota gate](#quota-gate-coordinator-role-only) block, skip routes on the affected provider or shared subscription.
+6. **Diagnose failures.** Identify the likely cause and retry once when there is a concrete reason the retry can succeed. Use an eligible alternate when the route contributed to the failure. Justify any further attempt. During an outage, skip routes on the affected provider or shared subscription. During a [quota gate](#quota-gate-coordinator-role-only) block, skip only the routes mapped to the blocked quota target in Section 2. For example, a blocked `antigravity:gemini` leaves `hosted-opus` and `hosted-sonnet` eligible.
 7. **Respect runtime mode.** Leave `runtimeMode` at its default unless the owner says otherwise. Vibe defaults to `mode: "accept-edits"`. Check for a pending approval when diagnosing a stalled run.
 
 ### Quota gate (coordinator role only)
@@ -135,7 +135,8 @@ When these writing or research rows overlap, match repetitive docs edits or simp
 When you coordinate other agents, use the `t3-agent-quotas` MCP tool `check_dispatch_eligibility`. Call it with its default thresholds (more than 15% left in the 5-hour session window, more than 10% in the weekly window). The quota target for each route group is listed in Section 2.
 
 - Check right before assigning any new task, and every 5 minutes while you are actively coordinating. Never use `sleep` or a timer only to recheck.
-- Assign new tasks only to targets in `can_start` (best headroom first). Targets in `can_start_unknown_quota` may be used, but prefer `can_start`.
+- Assign new tasks only to targets in `can_start`. Targets in `can_start_unknown_quota` may be used, but prefer `can_start`.
+- The gate only filters. Among eligible routes, Section 3's route order and Section 4's distribution across subscriptions still decide. Use headroom (`can_start` lists the best first) only to choose between otherwise equal options.
 - Never assign a new task to a target in `blocked` before its `eligible_again_at`. Use its alternates from Section 3, and record skipped targets and their `eligible_again_at` in the round's plan (Section 4, step 2).
 - Antigravity is two separate targets: `antigravity:gemini` (Gemini models) and `antigravity:claude-gpt` (Claude and GPT models). One can be blocked while the other is free.
 - Never stop or interrupt a task that is already running because of quota. A task started above the threshold is allowed to finish.
