@@ -56,7 +56,7 @@ git tag --sort=-creatordate | head -3            # releases and candidates
 
 ## 5. Handover
 
-- The state of open work goes where every agent finds it (AGENTS.md › Start): git, its PR, its issue, or an owner-requested `.tmp/handoffs/<branch-slug>.md` file (AGENTS.md › Done Report & Thread Handoffs). If an open item has none of these, suggest one (ask before opening a PR or an issue).
+- The state of open work goes where every agent finds it (AGENTS.md › Start): git, its PR, its issue, or a handoff file in `.tmp/handoffs/`, written only when the owner asks or at a coordinator stop (AGENTS.md › Done Report & Thread Handoffs). If an open item has none of these, suggest one (ask before opening a PR or an issue).
 
 ## The report
 
