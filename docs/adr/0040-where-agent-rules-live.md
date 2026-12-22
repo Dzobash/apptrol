@@ -67,9 +67,9 @@ routine docs and tests and later fixes. This lets review findings be addressed b
 publishing each new commit. A clean verdict names the exact commit and carries into
 the PR description, avoiding a duplicate review merely because it was pushed. GitHub
 PRs and CI remain. The shared workflow lives in
-[AGENTS.md › Review](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#review),
+[AGENTS.md › Review](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#7-review),
 [Publish](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#publish) and
-[Ready](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#ready).
+[Ready](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#ready--clean-up).
 
 ## Permission configuration — 2026-11-04
 
@@ -276,7 +276,7 @@ The last column applies when the Claude model named for that review is unavailab
 missing too, the owner names the reviewer.
 
 The fallbacks when a primary reviewer is missing, and when the owner names one, are in
-[AGENTS.md › Review](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#review).
+[AGENTS.md › Review](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#7-review).
 
 No permission file was added for Gemini: the four command lists cover Claude Code
 (and Grok through it), Codex, Mistral Vibe and OpenCode, and QA-15 tests only those.
