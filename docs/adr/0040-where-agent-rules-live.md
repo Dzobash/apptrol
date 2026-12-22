@@ -283,3 +283,11 @@ No permission file was added for Gemini: the four command lists cover Claude Cod
 Whether Antigravity reads a project permission file is not checked; if it does, a
 file for it follows the same rule as the others (the shared commands in AGENTS.md ›
 Boundaries, checked by QA-15), in its own change.
+
+## Reviewer routes moved — 2026-12-22
+
+Models, reviewers and their fallbacks now live in
+[`.agents/routing.md`](https://github.com/Dzobash/apptrol/blob/main/.agents/routing.md)
+(Sections 3–5). It replaces the reviewer table and the fallback link in the note of
+2026-11-20, which stay as a record of that decision. AGENTS.md › Review keeps the rules
+for how a review works.

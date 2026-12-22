@@ -146,11 +146,13 @@ The last 15% (5-hour) and 10% (weekly) belong to the owner's small questions and
 When the **main coordinator's own** plan appears in `blocked`, the coordinator:
 
 1. Starts no new task on any plan, including small fixes of its own. Running leads finish their task, including its reviews.
-2. Writes a handoff to `.tmp/handoffs/` as [`AGENTS.md` Section 8](../AGENTS.md#8-publish-ready-clean-up--handoffs) describes. This stop counts as the owner's request for it.
-3. Lists every running child in that handoff: leads with their reserved slots, helpers, reviewers, and builders. Children it launched itself still report to this old thread. Builders and reviewers launched by a lead report to that lead, whose own final report covers them, so they are listed under their lead. For each report it receives, the old coordinator adds the result to the handoff file, forwards it with `t3_thread_send` to the new coordinator's thread named in that file, and does nothing else. If no thread is named yet, or sending fails, it tells the owner.
-4. Gives the owner a prompt for a new thread. It names the actual handoff file and the coordinator route to use: the eligible one among `claude`, `codex`, and `antigravity:gemini` with the highest pace. If none is eligible, it says which one is free first, and when.
+2. Writes a handoff to `.tmp/handoffs/` right away, as [`AGENTS.md` Section 8](../AGENTS.md#8-publish-ready-clean-up--handoffs) describes. This stop counts as the owner's request for it. The file lists every running child: leads with their reserved slots, helpers, reviewers, and builders. Builders and reviewers launched by a lead report to that lead, so they are listed under it. If any child is still running, it tells the owner the file name and what it is waiting for, and ends its turn. Otherwise it goes straight to step 4.
+3. Adds each result to the file when T3 wakes it, and does no other work on it. It stays stopped, even if its plan becomes eligible again, unless the owner tells it to continue.
+4. Once every child has reported, gives the owner a prompt for a new thread. It names the actual handoff file and the coordinator route to use: the eligible one among `claude`, `codex`, and `antigravity:gemini` with the highest pace. If none is eligible, it says which one is free first, and when.
 
-The **new coordinator** first adds its own thread ID to the handoff file, then takes over every listed child. Results that arrived earlier are already in the file, and later ones are forwarded to it. Before each launch it rereads the file, and it counts all listed tasks and reserved slots against the two-task limit until they have reported. If its next step depends on one of them, it ends its turn and tells the owner what it is waiting for.
+**Only one coordinator works at a time.** The new coordinator starts from the finished file, and the two threads never message each other.
+
+**If the old coordinator cannot finish this,** for example because its plan is completely empty, the owner can start the new thread early with the same file. The new coordinator then reads each missing result directly from the child's thread with `t3_thread_read`. If a child or its reviewer is still running, it waits with `t3_thread_wait` and `untilDelegatedWorkSettled: true`, and launches nothing until all have finished. It never edits the handoff file, and the old coordinator does nothing more than step 3 allows.
 
 A **task lead** never does this. If its own plan is blocked, it finishes its task. If its reserved review plan is blocked or failing, it commits, ends its turn, and reports the SHA, `Review: NOT RUN`, the reason, and `eligible_again_at` (or "unknown"). The coordinator then reserves another plan and continues the same lead with `t3_thread_send`, or launches the review itself.
 
@@ -172,7 +174,7 @@ Also offer a fresh thread after each milestone, or once the thread passes about 
    Role: <task lead | builder | reviewer | helper>. <Leads: "You are expressly assigned the task-lead role.">
    Mode: <normal | strict | full-auto>
    Approved by the owner: <plan or issue, the exact launches and steps it covers, and allowed stand-in routes>
-   Still needs the owner's OK: <live setup, tool configuration, containers, push, or "everything outside the line above">
+   Still needs the owner's OK: <live setup, tool configuration, gated container runs, push, or "everything outside the line above">
    Goal:
    Branch / base commit:
    Files to read/edit:
