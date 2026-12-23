@@ -110,7 +110,7 @@ Every change has a lead and a review. Read-only work needs only a helper.
 
 1. fails [Section 6](#6-hard-rules);
 2. is on a plan the quota gate blocks;
-3. is on a plan that already runs two tasks, counting the coordinator (more only if the owner asks);
+3. is on a plan that already runs two tasks, counting the coordinator (more only if the owner asks, or for the Vibe seats of an [opinion council](#councils));
 4. for reviews: comes from a maker that wrote any part of the change;
 5. is an overflow route (`haiku`), unless nothing else in the row is left.
 
@@ -128,6 +128,48 @@ Count a plan without a pace entry as 0 in every step.
 **Only the coordinator chooses plans.** It alone sees every running task. It reserves a plan for each builder and reviewer in the lead's brief, and a reserved slot counts as a running task until the lead reports. A lead that needs another plan, because its reserved one is blocked or failing, asks the coordinator by reporting back (see [Coordinator stop](#coordinator-stop) for the format). It never switches plans on its own. Another allowed route on the same reserved plan is fine.
 
 If nothing remains, wait for a running task to finish, or tell the owner which plan becomes eligible first and when. For reviews, only then consider the same-maker exception in [Section 5](#5-exact-sha-reviews).
+
+### Councils
+
+The owner starts a council with the [`council`](skills/council/SKILL.md) or [`council-opinion`](skills/council-opinion/SKILL.md) skill. A council uses **every** seat below instead of choosing one route, so pace does not decide. Section 6, the quota gate, and the limit of two running tasks per plan still apply.
+
+| Council | Seats, one per maker |
+|---|---|
+| Review (`council`), core seats | `opus@high`, `astra@high`, `neon@high` |
+| Review (`council`), extra seats | `large4@high`, `glm@high`, `deepseek@high`, and if the public-only gate allows it `ember@high`, `grok@medium` |
+| Opinion (`council-opinion`) | `opus@medium`, `astra@medium`, `neon@medium`, `large4@high`, `glm@high`, `deepseek@high`, and if the public-only gate allows it `ember@high`, `grok@medium` |
+
+- **Quota:** check once before each round. Leave out a seat whose plan is blocked, and name it in the report.
+- **Missing core seat:** `hosted-opus@high` may replace `opus@high`, for low and normal risk only. The other two have no stand-in. With two core seats left, continue only if at least one is from a maker that wrote no part of the change. With one, use a normal review.
+- **Extra seats** have no stand-in, and the council goes on without a missing one. They never give the main review, whatever their verdict.
+- **Mistral Vibe** may run its three opinion seats at the same time, because they are short and read-only. This is the only exception to the limit, and only while no other task runs there. A review council keeps the normal limit, so its Vibe seats wait until a slot is free.
+- **Full plan:** a seat whose plan has no free slot waits. Launch it as soon as a slot is free, and tell the owner that it is waiting. The round ends when every seat has reported.
+- **Opinion seats are helpers.** Their answers are never a main review.
+
+### Guides for a task
+
+Before launching a lead, builder, reviewer, or helper, look the task up here and write the matching [guides](skills/README.md#guides) in the brief. The builder and the reviewer get the same ones.
+
+| The task is about | Guide |
+|---|---|
+| A bug that came back after a fix, has no clear cause, or a slowdown | `diagnose` |
+| Keyboard, screen reader, zoom, or contrast in a user interface | `accessibility-engineering` |
+| Services in containers on one computer, without a cluster | `podman` |
+| A Kubernetes or k3s cluster, also with one computer | `kubernetes` |
+| Home server or home network | `homelab` |
+| OpenTofu or Terraform files | `opentofu` |
+| Ansible files | `ansible` |
+| Bash scripts, not plain `sh` | `bash-scripts` |
+| GitHub Actions | `secure-ci` |
+| Backups, or adding, moving, or upgrading a service that stores data | `backup-restore` |
+| `AGENTS.md`, this file, or a skill | `writing-for-agents` |
+
+- **At most two** guides per brief. If more match, take the two where a mistake would do the most damage. If none match, write "none".
+- **Look at the work, not at words.** A text that only mentions Kubernetes needs no guide.
+- **The coordinator or a lead that builds the change itself** uses the same table. A lead passes the guides from its own brief on to its builder and reviewer.
+- **Guides are not extra rules for the review.** A reviewer uses them to know what to check. A finding still needs a real problem, not only a difference from the guide.
+- A guide gives no permission, and commands such as `council` never go in this table.
+- **Not in the table:** `incident`, because the coordinator handles that directly with the owner, and `leaving-pr-comments`, because other skills name it when they need it.
 
 ### Quota gate
 
@@ -178,6 +220,7 @@ Also offer a fresh thread after each milestone, or once the thread passes about 
    Goal:
    Branch / base commit:
    Files to read/edit:
+   Guides to open first: <up to two paths from "Guides for a task", such as .agents/skills/podman/SKILL.md, or "none">
    Do not touch: <restrictions from AGENTS.md and this task>
    Allowed commands and approval gates:
    Public-only data scope: <scope and any owner approval per Section 6, or "not used">
@@ -187,7 +230,7 @@ Also offer a fresh thread after each milestone, or once the thread passes about 
    Report: at most 15 lines. Commit SHA, what changed, review verdict and reviewer, checks run, checks NOT RUN, open decisions. No logs.
    ~~~
 
-6. **Diagnose failures.** Find the likely cause. Retry once if there is a concrete reason it can work, or use one approved stand-in route. A lead's stand-in stays on the reserved plan. After a second failure, stop and report to the coordinator, who needs a stated reason for any further attempt. A provider outage removes all routes on that provider. A quota block removes only that quota target, so one Antigravity pool may still be usable. After three review rounds without `APPROVE`, the lead stops and reports.
+6. **Diagnose failures.** Find the likely cause. Retry once if there is a concrete reason it can work, or use one approved stand-in route. A lead's stand-in stays on the reserved plan. After a second failure, stop and report to the coordinator, who needs a stated reason for any further attempt. A provider outage removes all routes on that provider. A quota block removes only that quota target, so one Antigravity pool may still be usable. After three review rounds without `APPROVE`, the lead stops and reports. A [council](skills/council/SKILL.md) has its own limit.
 7. **Runtime mode:** leave `runtimeMode` at its default unless the owner says otherwise. If a child stalls, check for a pending approval.
 
 ### Sub-agent or separate thread?

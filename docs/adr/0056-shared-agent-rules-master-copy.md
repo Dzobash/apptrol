@@ -48,3 +48,25 @@ Options considered:
   rule in an issue here.
 - No automatic check compares the copy with agentrol: CI cannot read a private
   repository. An out-of-date copy is noticed only when someone compares the two.
+
+## Skills are shared too — 2026-12-23
+
+The master copy now also holds skills: short instructions for one way of working, such
+as reviewing a change or checking a backup. Apptrol copies them unchanged, like the two
+parts above. Its own skill stays its own:
+
+```
+.agents/skills/ and .claude/skills/   shared: change in agentrol first, then copy
+.agents/skills/wrap-up/               Apptrol's own: change it here
+```
+
+`.claude/skills/` holds only links into `.agents/skills/`, so the text exists once.
+Skills adapted from other projects keep their credits in
+`.agents/skills/LICENSE-third-party.md`.
+
+An update also names one checksum for all shared skills. It covers names, contents,
+file modes and links, and gives the same result in both repositories:
+
+```bash
+git ls-tree -r <commit> -- .agents/skills .claude/skills | grep -v /wrap-up/ | sha256sum
+```
