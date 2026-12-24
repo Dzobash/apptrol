@@ -70,3 +70,22 @@ file modes and links, and gives the same result in both repositories:
 ```bash
 git ls-tree -r <commit> -- .agents/skills .claude/skills | grep -v /wrap-up/ | sha256sum
 ```
+
+## More shared files, and the quota check — 2026-12-24
+
+The master copy moved the steps for publishing and for checking dependencies out of
+`AGENTS.md` into files of their own, and added a check that refuses to start an agent on a
+subscription that is too low. Apptrol copies these unchanged too:
+
+```
+.agents/publishing.md, .agents/dependencies.md   shared: Section 8 and Section 6 point to them
+.agents/hooks/, .agents/hooks.json               shared: the quota check and its entry for Antigravity
+.codex/hooks.json, .vibe/hooks.toml,             shared: its entries for the other agent tools
+.cursor/hooks.json, .grok/hooks/
+"hooks" in .claude/settings.json                 shared; the rest of that file stays Apptrol's own
+.agents/skills/shared.json                       records the agentrol commit of the last copy
+```
+
+agentrol's copy command writes all of these, keeps `wrap-up`, and stops instead of
+overwriting a shared file that was changed here. `AGENTS.md` must stay below 24,000 bytes,
+because Gemini reads no more of it.

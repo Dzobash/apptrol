@@ -42,7 +42,7 @@ Run `make check` and commit. Every new commit needs another round.
 
 ## Next rounds
 
-Continue the same reviewer with `t3_thread_send`. Send the new SHA, what you fixed, and what you dispute. Ask for a fix review. For a high-risk, critical, or security change, a fresh session then does the full review that can give `APPROVE`.
+Check the [quota gate](../../../.agents/routing.md#quota-gate), then continue the same reviewer with `t3_thread_send`. If its plan is too low, do what the gate says. Send the new SHA, what you fixed, and what you dispute. Ask for a fix review. For a high-risk, critical, or security change, a fresh session then does the full review that can give `APPROVE`.
 
 ## Finish
 

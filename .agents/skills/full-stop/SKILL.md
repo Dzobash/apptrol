@@ -30,7 +30,7 @@ It does **not** allow merging, auto-merge, a merge queue, a push to the default 
 4. **Review** with the steps of `sol-loop` and the reviewer from your plan, or with `council` if the owner asked for one, until the exact commit has its local `APPROVE`.
 5. **File** the draft PR with `file-pr`.
 6. **Watch** it with `babysit-pr`. Each fix is a new commit with its own local review before the push.
-7. **Mark it ready** when the ready checklist in `AGENTS.md` Section 8 is met. Confirm on the live PR that auto-merge is off. Then stop.
+7. **Mark it ready** when the [ready checklist](../../../.agents/publishing.md#ready) is met. Confirm on the live PR that auto-merge is off. Then stop.
 
 Without a hosted repository, stop after step 4.
 

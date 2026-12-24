@@ -1,0 +1,8 @@
+[[hooks]]
+name = "quota-start"
+type = "pre_tool"
+match = "re:.*(agents_spawn|agents[.]spawn|send_message|tool_call|delegate_task|create_threads|t3_thread_launch|t3_thread_send|t3_thread_send_attachments|t3_thread_configure|t3_queue|schedule_task|run_scheduled_task_now)"
+command = "sh .agents/hooks/quota-start.sh vibe"
+timeout = 60.0
+strict = true
+description = "Refuse a start on a subscription that is too low (ADR 0009 in agentrol)."

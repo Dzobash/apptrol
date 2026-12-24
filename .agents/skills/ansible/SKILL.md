@@ -18,7 +18,7 @@ This guide gives no extra permissions. Agents write and check files. The owner r
 - Check a config file before it replaces the old one, with `validate:` where the module has it. Keep a copy with `backup: true` for important ones.
 - Prefix the variables of a role with its name. Put defaults in `defaults/main.yml`.
 - Never hide errors with `ignore_errors: true`. Describe the expected case with `failed_when:`.
-- Pin collections in `requirements.yml`. New ones need the dependency check in `AGENTS.md` Section 6.
+- Pin collections in `requirements.yml`. New ones need the [dependency check](../../../.agents/dependencies.md#dependency-check).
 
 ## Secrets and private data
 

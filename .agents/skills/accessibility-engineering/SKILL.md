@@ -11,7 +11,7 @@ This guide gives no extra permissions. Check first and show the findings. Fix th
 
 ## 1. Automatic check
 
-Use the accessibility checker the project already has. If it has none, do step 2 and suggest one, such as `axe-core` or `pa11y` for web pages. Adding or downloading it, also with `npx`, needs the dependency check and the owner's OK.
+Use the accessibility checker the project already has. If it has none, do step 2 and suggest one, such as `axe-core` or `pa11y` for web pages. Adding or downloading it, also with `npx`, needs the [dependency check](../../../.agents/dependencies.md#dependency-check) and the owner's OK.
 
 Confirm each reported problem in the interface itself. A clean result proves little, because tools find only part of the problems.
 

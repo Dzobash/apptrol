@@ -19,11 +19,14 @@ This guide gives no extra permissions. Changes to agent rules are at least high 
 |---|---|
 | Needed in almost every task | `AGENTS.md` |
 | Models, plans, delegation | `.agents/routing.md` |
+| Steps for a push, PR, clean-up, or handoff | `.agents/publishing.md` |
+| Checks for libraries, tools, and forge security | `.agents/dependencies.md` |
 | A way of working for some tasks | A skill |
 | Details that only some cases need | A file next to the skill, linked with the condition: "Read X when Y" |
+| Which commands an agent tool may run | The settings of every agent tool, kept the same: `.claude/settings.json`, `.codex/rules/*.rules`, `.vibe/config.toml`, `opencode.jsonc`. OpenCode falls back to Claude's |
 | Why something was decided | An ADR |
 
-`AGENTS.md` and all skill descriptions are loaded in every thread, so every line there costs quota each time.
+`AGENTS.md` and all skill descriptions are loaded in every thread, so every line there costs quota each time. Some agent tools also cut off a long `AGENTS.md` without a warning: Gemini after 24,000 bytes, Codex after 32,768. `make check` refuses more than 24,000 bytes. Each project's own Section 9 counts too, so keep room for it.
 
 ## How to write it
 

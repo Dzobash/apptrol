@@ -21,7 +21,7 @@ The state file links the code to the real things, and it can contain passwords i
 
 ## Writing code
 
-- Pin the tool version and every provider. New providers and modules need the dependency check in `AGENTS.md` Section 6.
+- Pin the tool version and every provider. New providers and modules need the [dependency check](../../../.agents/dependencies.md#dependency-check).
 - Give each variable a type, a description, and a `validation` where a wrong value would hurt.
 - Use `for_each` with stable names instead of `count` for lists. With `count`, removing one item can recreate the others.
 - When you rename something, add a `moved` block. Otherwise the old one is deleted and a new one is created.

@@ -14,7 +14,7 @@ This guide gives no extra permissions. The owner runs everything on real devices
 Answer these in a few lines:
 
 1. What problem does it solve, and does something existing already do that?
-2. Is it maintained? Do the dependency check in `AGENTS.md` Section 6.
+2. Is it maintained? Do the [dependency check](../../../.agents/dependencies.md#dependency-check).
 3. What data does it hold, and how is that backed up?
 4. Who may reach it: this computer, the home, or the internet?
 5. Who else at home depends on it, and what happens when it is down?
