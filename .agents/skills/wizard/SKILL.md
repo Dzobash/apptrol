@@ -34,7 +34,7 @@ Copy [template.sh](template.sh) to `.tmp/wizards/<name>.sh`. Change only the par
 - `write_env` for values the project needs locally, `set_secret` only for secrets the workflows use, and `set_var` for their public values
 - `confirm` before anything that cannot be undone
 
-Follow the rules for installs in `AGENTS.md` Section 6. Never put a real value, account name, or private address into the script.
+Follow the rules for installs in `AGENTS.md` Sections 1 and 6, and do the [dependency check](../../../.agents/dependencies.md#dependency-check). Never put a real value, account name, or private address into the script.
 
 ## 3. Check it
 

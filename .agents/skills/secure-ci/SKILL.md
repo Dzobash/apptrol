@@ -31,7 +31,7 @@ GitHub changes these rules from time to time. Check its official docs before you
 
 4. **How much may the token do?** Put `permissions: {}` or `contents: read` at the top. Give single jobs only the extra rights they need. Never use `write-all`.
 
-5. **Can an action change without us noticing?** Pin every action to its full commit SHA, with the version in a comment: `uses: owner/action@<40-character sha> # v1.2.3`. Check each new one under `AGENTS.md` Section 6. Let Dependabot or a similar tool suggest updates.
+5. **Can an action change without us noticing?** Pin every action to its full commit SHA, with the version in a comment: `uses: owner/action@<40-character sha> # v1.2.3`. Do the [dependency check](../../../.agents/dependencies.md#dependency-check) for each new one. Let Dependabot or a similar tool suggest updates.
 
 6. **Where can secrets leak?** Only the job that needs a secret gets it. No `set -x` and no printing. Use short-lived cloud logins (OIDC) instead of stored cloud keys. Set `persist-credentials: false` for `actions/checkout` unless the job pushes.
 

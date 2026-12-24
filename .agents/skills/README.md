@@ -45,6 +45,6 @@ Ready-made ways of working that the owner starts with a short phrase. [`AGENTS.m
 ## Setup and sources
 
 
-Codex and Antigravity read this folder directly. Claude Code reads the links in `.claude/skills/`, one for each skill. After adding a skill, add its link: `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
+Codex and Antigravity read this folder directly. Claude Code reads the links in `.claude/skills/`, one for each skill. After adding a skill, add its link: `ln -s ../../.agents/skills/<name> .claude/skills/<name>`. In a project whose checks refuse links, `.claude/skills/` holds exact copies instead.
 
 Many skills are adapted from other projects under the MIT licence. The [third-party notices](LICENSE-third-party.md) name each source and author.

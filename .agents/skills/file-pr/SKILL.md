@@ -10,7 +10,7 @@ The owner's request to file a PR is the OK to push this one branch and open its 
 ## Before the push
 
 1. Check that no PR exists for this branch. If one does, update it instead.
-2. Follow the conflict check in `AGENTS.md` Section 8. If a merge is needed, ask first, unless the running skill or mode already covers it.
+2. Follow the conflict check in [publishing: Before a push](../../../.agents/publishing.md#before-a-push). If a merge is needed, ask first, unless the running skill or mode already covers it.
 3. The exact HEAD needs a local `APPROVE` under `AGENTS.md` Section 7. If it is missing, stop, name the reviewer you would use, and ask for the OK to run `sol-loop` first.
 4. Read the whole diff against `origin/main`. It must match the goal and contain no private data or secrets. Check the title, description, quotes, and attachments too.
 
@@ -36,6 +36,6 @@ Then add:
 
 ## Open it
 
-Open it as a **draft**. Use T3's `pull_request_create` if it is available, otherwise `gh pr create --draft`. Then check that CI has started, as Section 8 describes.
+Open it as a **draft**. Use T3's `pull_request_create` if it is available, otherwise `gh pr create --draft`. Then check that CI has started, as [publishing: CI](../../../.agents/publishing.md#ci) describes.
 
 If the owner also wants it watched, continue with `babysit-pr`. Add no comment to the PR unless the owner asks.

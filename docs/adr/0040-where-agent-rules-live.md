@@ -68,8 +68,8 @@ publishing each new commit. A clean verdict names the exact commit and carries i
 the PR description, avoiding a duplicate review merely because it was pushed. GitHub
 PRs and CI remain. The shared workflow lives in
 [AGENTS.md › Review](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#7-review),
-[Publish](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#publish) and
-[Ready](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#ready--clean-up).
+[Publish](https://github.com/Dzobash/apptrol/blob/main/AGENTS.md#8-publish-ready-clean-up--handoffs) and
+[Ready](https://github.com/Dzobash/apptrol/blob/main/.agents/publishing.md#ready).
 
 ## Permission configuration — 2026-11-04
 

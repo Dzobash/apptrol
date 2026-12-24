@@ -14,7 +14,7 @@ For a PR from another author, report what you find and ask before you push to th
 1. Handle the checks and comments that are already there.
 2. **In T3 Code:** call `watch_pull_request` and end your turn. T3 wakes you.
    **Elsewhere:** run `gh pr checks <n> --watch` in the background once checks exist.
-3. Give the owner the 30-minute cue from `AGENTS.md` Section 8.
+3. Give the owner the 30-minute cue from [publishing: CI](../../../.agents/publishing.md#ci).
 
 Never write a loop with `sleep`. If a wake-up needs no action, end the turn without a message. If the repository has no CI, say so and skip the wait.
 
@@ -32,6 +32,6 @@ Call `unwatch_pull_request` before you hand over, ask the owner something, or fi
 
 ## Before you call it ready
 
-Run `git fetch origin` and look at what changed on `main`. If it conflicts with this PR, merge it in as Section 8 describes, with a new review. If another PR made this one unnecessary, stop watching and tell the owner.
+Run `git fetch origin` and look at what changed on `main`. If it conflicts with this PR, merge it in as [publishing: Before a push](../../../.agents/publishing.md#before-a-push) describes, with a new review. If another PR made this one unnecessary, stop watching and tell the owner.
 
-Then go through the ready checklist in Section 8. Mark the PR ready only if the owner approved opening it. The owner merges.
+Then go through the [ready checklist](../../../.agents/publishing.md#ready). Mark the PR ready only if the owner approved opening it. The owner merges.
