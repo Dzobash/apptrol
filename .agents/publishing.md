@@ -49,7 +49,7 @@ Write one **only when the owner asks** to pause or hand over a task, or at a [co
   Issue / ADR / Requirement IDs:
   Uncommitted changes & why:
   Running background watches or live-setup locks:
-  Running children (link, role, branch, plan), including helpers, and all reserved slots:
+  Running children (link, role, branch, plan), including helpers:
   Open review findings:
   Decisions logged (including any full-auto recommendations used):
   Owner approvals granted so far (plan, push, PR):

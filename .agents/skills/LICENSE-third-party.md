@@ -10,8 +10,9 @@ Some skills here are adapted from the projects below. All of them use the MIT li
 | [poteto/how](https://github.com/poteto/how) | `b1ef429` | how | Copyright (c) 2026 Lauren Tan |
 | [thetechgy/agent-engineering-baseline](https://github.com/thetechgy/agent-engineering-baseline) | `1e7b3e8` | podman, secure-ci, ansible | Copyright (c) 2026 Travis McDade |
 | The same project, which includes this part from GitHub | `1e7b3e8` | secure-ci | Copyright GitHub, Inc. |
+| [anthropics/claude-code-security-review](https://github.com/anthropics/claude-code-security-review) | `a036246` | security-check | Copyright (c) 2025 Anthropic |
 
-`council-opinion`, `backup-restore`, `incident`, `opentofu`, `bash-scripts`, `kubernetes`, and `homelab` were written for this project.
+`council-opinion`, `backup-restore`, `incident`, `opentofu`, `bash-scripts`, `kubernetes`, and `homelab` were written for this project. `security-check` also uses ideas from Cloudflare's article "Build your own vulnerability harness", without its text.
 
 ## MIT License
 
