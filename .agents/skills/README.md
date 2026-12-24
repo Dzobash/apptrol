@@ -37,6 +37,7 @@ Ready-made ways of working that the owner starts with a short phrase. [`AGENTS.m
 | [ansible](ansible/SKILL.md) | Setting up computers automatically | "make a playbook for this" |
 | [bash-scripts](bash-scripts/SKILL.md) | Safe shell scripts | "write a script for this" |
 | [secure-ci](secure-ci/SKILL.md) | GitHub Actions | "is my CI safe?" |
+| [security-check](security-check/SKILL.md) | Security holes and leaks | "look for security holes" |
 | [backup-restore](backup-restore/SKILL.md) | Backups that can really be restored | "check my backups" |
 | [incident](incident/SKILL.md) | Service down, or a break-in | "incident", "it's down" |
 | [writing-for-agents](writing-for-agents/SKILL.md) | Rules and skills | "improve this skill" |

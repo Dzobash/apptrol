@@ -10,19 +10,19 @@ Independent reviewers check one exact commit. You fix what is real and repeat un
 - **Core seats:** three premium models from three makers. They review in every round, and only their verdicts can approve.
 - **Extra seats:** one model from every other available maker. They are there for a different view, not a better one. They cannot approve, but a confirmed finding from them counts like any other.
 
-The owner's request approves these launches and the local fix commits. Run this only as the coordinator, because only it sees how busy each plan is. If a task lead built the change, it keeps its branch: it commits, reports the SHA, and ends its turn. Whenever this skill says to fix something, the coordinator sends the lead those confirmed fixes and improvements with `t3_thread_send`. If the lead's plan is too low, the [quota gate](../../../.agents/routing.md#quota-gate) says who makes them. The lead makes them, runs `make check`, commits, and reports the new SHA and the check results. It launches no reviewers itself.
+The owner's request approves these launches and the local fix commits. Run this only as the coordinator. If a task lead built the change, it keeps its branch: it commits, reports the SHA, and ends its turn. Whenever this skill says to fix something, the coordinator sends the lead those confirmed fixes and improvements as a `FOLLOW-UP:`. If that is refused, [routing: Existing threads](../../../.agents/routing.md#existing-threads) says who makes them. The lead makes them, runs `make check`, commits, and reports the new SHA and the check results. It launches no reviewers itself.
 
 ## Prepare
 
 1. Handle known findings, run `make check`, and commit. Skip fixes to code that is about to be replaced.
 2. Set the risk level under `AGENTS.md` Section 7.
-3. Seat one route per maker as [routing: Councils](../../../.agents/routing.md#councils) describes, after the quota gate. Extra seats marked Public-only must also pass the data gate in `routing.md` Section 6. Tell the owner which seats run and which are missing.
+3. Seat one route per maker as [routing: Councils](../../../.agents/routing.md#councils) describes. Tell the owner which seats run and which are missing.
 
 The owner can change the size: "council, only the big three" leaves out the extra seats, and "council, everyone every round" keeps them all in every round.
 
 ## Each round
 
-1. In round 1, launch the seats together with `delegate_task` (a seat without a free slot follows as soon as it can): `role: "review"`, `isolation: "shared"`, fresh sessions, the same brief. Later rounds [continue those sessions](#next-rounds). Then end your turn. Do not edit until every seat has reported.
+1. In round 1, launch the seats together with `delegate_task` (a seat without a free slot follows as soon as it can): `role: "review"`, `isolation: "shared"`, fresh sessions, the same brief. The JOB line is `JOB: council-core; risk=<risk>; authors=<makers>; base=<sha>; head=<sha>; seat=<route name>`, with `council-extra` for an extra seat. The quota tool names the route of each seat. Later rounds [continue those sessions](#next-rounds). Then end your turn. Do not edit until every seat has reported.
 2. Use the brief template in `routing.md` and add:
    - the exact SHA, the scope with its starting SHA, and the risk level
    - how to read that SHA, if it [is not checked out](#a-change-in-another-worktree) in your checkout
@@ -45,7 +45,7 @@ Check findings against `<sha>` in the same way yourself. The branch stays frozen
 
 ### Next rounds
 
-Check the [quota gate](../../../.agents/routing.md#quota-gate), then continue the same seats with `t3_thread_send` for a fix review. A seat whose plan is too low is [missing](../../../.agents/routing.md#councils) in this round. Send each seat only its own open findings, your evidence, and the new SHA. All core seats return. An extra seat returns only to check the fix of its own confirmed finding. If a seat with a confirmed blocking finding cannot return, ask a core seat whose maker wrote no part of the change to check that fix, without saying who found the problem.
+Continue the same seats with `t3_thread_send` for a fix review. The message begins with `FOLLOW-UP: council review of <branch>`. A seat that is refused because its plan is too low is [missing](../../../.agents/routing.md#councils) in this round. Send each seat only its own open findings, your evidence, and the new SHA. All core seats return. An extra seat returns only to check the fix of its own confirmed finding. If a seat with a confirmed blocking finding cannot return, ask a core seat whose maker wrote no part of the change to check that fix, without saying who found the problem.
 
 ### Disputed findings
 
@@ -63,7 +63,7 @@ Two cases need one more step, once everything else under [Finish](#finish) is tr
 - A high-risk, critical, or security change got a new commit after round 1.
 - No core seat from a maker that wrote no part of the change says `APPROVE` for the final SHA, because the owner rejected its finding.
 
-Launch a new session for a full review of the final SHA. Use a route from the row of the [routing table](../../../.agents/routing.md#3-routing-table) that fits the risk, from a maker that wrote no part of the change. This does not count as a round. Settle its disputed findings first, then:
+Launch a new session for a full review of the final SHA, as a `JOB: review` with the risk, authors, and commits. It must come from a maker that wrote no part of the change, so do not use the tool's same-maker exception here. This does not count as a round. Settle its disputed findings first, then:
 
 - **It says `APPROVE`:** the step is done.
 - **It has a confirmed blocking finding:** fix it, and let every core seat check the new SHA in a fix review, which does not count as a round either. If that leaves no blocking finding open, launch a second fresh full review if one of the two cases still applies.
@@ -106,7 +106,7 @@ The council is done when all of this is true for one exact SHA:
 - At least one `APPROVE` comes from a core seat or the fresh full review, from a maker that wrote no part of the change. A seat from an author's maker gives advice, but its approval does not count.
 - For a high-risk, critical, or security change that got a new commit after round 1, that `APPROVE` comes from the fresh full review.
 
-Critical and security changes also need the second opinion from Section 7. A council seat, also an extra one, counts as one only if it is independent, has reviewed the final SHA, and comes from another maker than the main `APPROVE`. Otherwise get a separate second opinion from the routing table.
+Critical and security changes also need the second opinion from Section 7. A council seat, also an extra one, counts as one only if it is independent, has reviewed the final SHA, and comes from another maker than the main `APPROVE`. Otherwise get a separate second opinion with `JOB: second`.
 
 **Stop and ask the owner** when the last round ends without agreement, when two rounds in a row bring no new confirmed finding but the core seats still disagree, when a core seat or the fresh full review keeps a [disputed finding](#disputed-findings), or when fixes make the change clearly larger. Reaching the limit is not approval. A council never pushes.
 

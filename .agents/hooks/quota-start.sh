@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs before an agent's tool call and refuses a start on a subscription that is too low.
-# The decision and the limits are in the quota tool (tools/t3-quota-mcp in agentrol, ADR 0009).
+# Runs before an agent's tool call and refuses a start that is not on the plan and model the quota tool chooses.
+# The decision and the limits are in that tool (tools/t3-quota-mcp in agentrol, ADR 0009, 0011, and 0013).
 # Usage, from the settings of an agent tool: quota-start.sh <claude|codex|antigravity|vibe|cursor|grok|muse>
 #
 # If the quota tool is missing, fails, or hangs, every start is refused. Other tool calls still work.
@@ -11,24 +11,23 @@ input=$(cat)
 # The call without blanks. In JSON, a quote inside a text is escaped, so '"x":' is always a field.
 raw=$(printf '%s' "$input" | tr -d ' \t\r\n')
 
-# Grok can also run the Claude entry. Claude always writes hook_event_name, and Grok writes hookEventName.
+# Grok can also run the entries of Claude and Cursor. Those two always write hook_event_name, and Grok writes hookEventName.
+# Cursor also runs the Claude entry. The quota tool recognises that, and gives both entries of one call the same answer.
 case $tool$raw in
   *'"hook_event_name":'*) ;;
-  claude*'"hookEventName":'*) tool=grok ;;
+  claude*'"hookEventName":'*|cursor*'"hookEventName":'*) tool=grok ;;
 esac
 
 # Some agent tools let a call through when its hook takes too long, so give up before that.
+# Two programs may run, one after the other. The route check itself stops after eight seconds.
 limit=
-command -v timeout >/dev/null 2>&1 && limit='timeout 25'
+command -v timeout >/dev/null 2>&1 && limit='timeout 12'
 
 mine=$HOME/go/bin/t3-quota-mcp
 other=$(command -v t3-quota-mcp)
 [ "$other" = "$mine" ] && other=
-for program in "$mine" "$other"; do
-  if [ -x "$program" ] && answer=$(printf '%s' "$input" | $limit "$program" --start-check "$tool" 2>/dev/null) && [ -n "$answer" ]; then
-    case $answer in
-      *'(unknown): the quota check does not know this agent tool'*) continue ;; # too old, and its answer has the wrong format
-    esac
+for program in "$mine" "$other"; do # A version too old for --route stops with an error and gives no answer.
+  if [ -x "$program" ] && answer=$(printf '%s' "$input" | $limit "$program" --start-check "$tool" --route 2>/dev/null) && [ -n "$answer" ]; then
     printf '%s\n' "$answer"
     exit 0
   fi

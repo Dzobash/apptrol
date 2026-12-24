@@ -7,7 +7,7 @@ description: Explain how a whole feature or part of this project works, and opti
 
 Give the owner a picture of how something works that is good enough to make decisions with. This skill is read-only.
 
-This command approves one read-only helper from the exploration row of [routing](../../../.agents/routing.md#3-routing-table). Use it only when the topic spans many files, after the quota gate. Otherwise read the code yourself. If you are a child agent, never launch one.
+This command approves one read-only helper, started with `JOB: explore; risk=<risk>` as [routing: Starting a job](../../../.agents/routing.md#starting-a-job) describes. Use it only when the topic spans many files. Otherwise read the code yourself. If you are a child agent, never launch one.
 
 ## Explore
 

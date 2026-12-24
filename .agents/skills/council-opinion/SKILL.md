@@ -15,19 +15,18 @@ Write the question in one or two sentences, with the facts and limits a reader n
 
 ## 2. Pick the seats
 
-Use one seat per maker, as [routing: Councils](../../../.agents/routing.md#councils) lists them, after the quota gate.
+Use one seat per maker, as [routing: Councils](../../../.agents/routing.md#councils) lists them. Each seat is a job: `JOB: opinion; risk=<risk>; seat=<route name>`.
 
-- **Default:** every seat that is allowed and not blocked.
+- **Default:** every seat that the quota tool does not refuse.
 - **"small council":** only the three premium seats.
 - **"high":** the premium seats use `high` effort.
 - **"deep":** the seats discuss the question in more rounds, as section 5 describes.
-- **Public-only seats** join only if they pass the data gate in `routing.md` Section 6. In doubt, leave them out.
 
 Continue with at least three makers. With fewer, tell the owner and ask. Say in one line which seats are missing and why.
 
 ## 3. Ask
 
-Launch all seats together with `delegate_task`: `role: "research"`, `isolation: "shared"`, fresh sessions. A seat without a free slot follows as soon as it can. Then end your turn. Use the brief template in `routing.md` with the role `helper`, and give every seat the same task:
+Launch all seats together with `delegate_task`: `role: "research"`, `isolation: "shared"`, fresh sessions. A seat without a free slot follows as soon as it can. Then end your turn. Use the brief template in `routing.md` with the seat's JOB line and the role `helper`, and give every seat the same task:
 
 ```text
 Answer on your own. Read-only: do not edit files, start agents, or contact anyone.
@@ -57,7 +56,7 @@ Wait for all seats. Then check each claim that matters for the decision against 
 
 Go on after round 1 if the owner said "deep" or named more than one round, or if good answers contradict each other on the point that decides the question and checking facts does not settle it. Otherwise go to section 6.
 
-1. Check the quota gate. Continue the seats that still have a useful answer with `t3_thread_send`.
+1. Continue the seats that still have a useful answer with `t3_thread_send`. The message begins with `FOLLOW-UP: council opinion, round <n>`. Go on without a seat that is refused.
 2. Send all of them the same list: the strongest points for each side that survived section 4. Leave out names, votes, and your own view.
 3. Ask: "Which point is wrong or weaker than it looks, and why? What is missing? Give your answer now, and say what changed your mind, if anything did. Agreeing only to agree does not help."
 4. Repeat section 4 for the new points.

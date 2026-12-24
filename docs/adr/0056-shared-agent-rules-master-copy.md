@@ -89,3 +89,7 @@ subscription that is too low. Apptrol copies these unchanged too:
 agentrol's copy command writes all of these, keeps `wrap-up`, and stops instead of
 overwriting a shared file that was changed here. `AGENTS.md` must stay below 24,000 bytes,
 because Gemini reads no more of it.
+
+Since the next copy on the same day, the check does more: a program on the owner's computer
+chooses the subscription and the model for each job, and every other start is refused. If the
+program is missing or too old, no agent can start another one. All other work goes on.
