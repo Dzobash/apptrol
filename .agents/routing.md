@@ -53,7 +53,7 @@ Every route in a row is good enough for that row. The quota tool [picks one of t
 | `coordinator` | Coordinator (main thread) | `opus@medium`, `astra@medium`, `neon@medium` |
 | `lead` | Task lead for standard work | `sol@high`, `sonnet@high`, `helium@xhigh`, `sonnet@medium` |
 | `hard-lead` | Task lead for architecture, hard debugging, concurrency, or risky refactors | `opus@high`, `astra@high`, `neon@high`, `sol@max` |
-| `build` | Builder: bounded code, small fixes, scripts, or tests | `glm@high`, `deepseek@high`, `m5-flash@high`, `helium@medium`, `large4@high`, `haiku@high` |
+| `build` | Builder: bounded code, small fixes, scripts, or tests | `m5-flash@max`, `glm@high`, `deepseek@high`, `helium@medium`, `large4@high`, `haiku@high` |
 | `explore` | Codebase exploration or focused investigation | `deepseek@high`, `grok@medium`, `helium@medium`, `sol@high` |
 | `docs` | Technical writing, docs, README | `large4@medium`, `m5-flash@high`, `terra@medium`, `sonnet@medium` |
 | `research` | Web or documentation research, long reports | `helium@xhigh`, `sol@high`, `sonnet@medium`, `large4@high` for bounded topics |
@@ -305,7 +305,20 @@ For changing the tables, not for daily routing. Checked 2026-12-22, or as noted.
 
 The benchmark has no Mistral, GLM, or DeepSeek rows. Small differences may be noise.
 
-**Artificial Analysis Intelligence Index v5.1:** Opus 5.6 medium 59 / high 61, Sonnet 5.6 medium 49 / high 54 ([source](https://artificialanalysis.ai/providers/anthropic)). Helium 55 at `xhigh` ([source](https://antigravity.google/blog/gemini-helium-in-google-antigravity/)). v5.1.1 on 2026-12-24: DeepSeek 40, `m5-flash` 37, `m5-nano` 34, Haiku 34, Grok 34 at `xhigh`, Large 4 24. For code: `m5-flash` 43, GLM 40, `m5-nano` 31.
+**Artificial Analysis Intelligence Index v5.1:** Opus 5.6 medium 59 / high 61, Sonnet 5.6 medium 49 / high 54 ([source](https://artificialanalysis.ai/providers/anthropic)). Helium 55 at `xhigh` ([source](https://antigravity.google/blog/gemini-helium-in-google-antigravity/)). v5.1.1 on 2026-12-24: DeepSeek 40, `m5-flash` 37, `m5-nano` 34, Haiku 34, Grok 34 at `xhigh`, Large 4 24.
+
+**Artificial Analysis Coding Agent Index v2.1** on 2026-12-25. Each score includes the agent tool it ran in, so compare them with care:
+
+| Model | Score | Ran in |
+|---|---|---|
+| Helium `xhigh` | 50 | Antigravity |
+| DeepSeek V4.1 Flash 1214 `max`, newer than our 1017 | 49 | DeepSeek's own tool |
+| `m5-flash@max` | 47, was 43 | Vibe ([source](https://artificialanalysis.ai/agents/coding-agents/mistral-vibe)) |
+| `m5-nano`, effort unknown | 42, was 31 | Vibe, as Mistral reports it |
+| Large 4 `high` | 41 | Vibe, probably before its update |
+| GLM-5.3 `max` | 40 | OpenCode ([source](https://artificialanalysis.ai/agents/coding-agents/comparisons)) |
+
+Both Mistral 5 scores rose with a Vibe update on 2026-12-24, not with new models ([report](https://i10x.ai/news/mistral-vibe-harness-update-boosts-mistral-5-nano-11-points), also for the rows without a source). No score was found for `m5-flash@high`.
 
 **[Cyber Index v1](https://artificialanalysis.ai/evaluations/artificial-analysis-cyber-index)** on 2026-12-24: DeepSeek and Grok lead in finding holes, the GPT models in judging a finding.
 
