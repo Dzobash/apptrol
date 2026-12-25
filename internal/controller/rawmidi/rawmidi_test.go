@@ -188,21 +188,18 @@ func buildHarness(t *testing.T, events chan mixer.Event, present bool, openErr e
 	}
 	h.d.accessPoll = 5 * time.Millisecond
 	h.d.find = func() (string, error) {
-		h.hook(&h.inFind)
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if !h.present {
+		present, _ := h.attempt(&h.inFind)
+		if !present {
 			return "", ErrNotFound
 		}
 		return "/dev/snd/midiC1D0", nil
 	}
 	h.d.open = func(string) (io.ReadWriteCloser, error) {
-		h.hook(&h.inOpen)
+		if _, openErr := h.attempt(&h.inOpen); openErr != nil {
+			return nil, openErr
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.openErr != nil {
-			return nil, h.openErr
-		}
 		p := newFakePort()
 		h.ports = append(h.ports, p)
 		return p, nil
@@ -218,15 +215,20 @@ func (h *harness) run() {
 	h.t.Cleanup(h.stop)
 }
 
-// hook takes the one-shot function at f, if set, and runs it outside h.mu.
-func (h *harness) hook(f *func()) {
+// attempt returns the present and openErr that one find or open works with, and
+// first runs the one-shot function at f, if set. All three are read under one
+// lock, so an attempt sees either all of a setDuring or nothing of it. The
+// function runs outside h.mu: it may call setDuring itself.
+func (h *harness) attempt(f *func()) (present bool, openErr error) {
 	h.mu.Lock()
+	present, openErr = h.present, h.openErr
 	run := *f
 	*f = nil
 	h.mu.Unlock()
 	if run != nil {
 		run()
 	}
+	return present, openErr
 }
 
 // setDuring is set, and arms run to happen once inside the next find or open
@@ -849,8 +851,8 @@ func TestSVC11_ReleaseTakenBackAtOnceKeepsTheGrace(t *testing.T) {
 func TestSVC11_ReleaseBeforeRunStartsKeepsTheGrace(t *testing.T) {
 	h := buildHarness(t, make(chan mixer.Event, 64), true, busy, time.Minute) // grace longer than the test
 	h.d.Release()
+	h.d.Take() // before Run, so that it can never see the release itself
 	h.run()
-	h.d.Take()
 	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
 	if log := h.log.String(); !strings.Contains(log, "apptrol.controller.grace=taken_back") || strings.Contains(log, "apptrol.controller.grace=started") {
 		t.Errorf("the retry does not follow the Take:\n%s", log)
