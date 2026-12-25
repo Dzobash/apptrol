@@ -191,3 +191,20 @@ plus `TestCFG10_ListCanceledExitsQuietlyWith130` in `cmd/apptrol/main_test.go` (
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-SVC-006 — Slow audio requests keep the connection up and reconnects back off until stable
+
+Covers: SVC-04 · Phase 1
+Config: none (private TCP socket and fake clock)
+Type: Automated
+
+Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
+`TestSVC04_NonEOFReadErrorMarksConnectionLost`,
+`TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession`,
+`TestSVC04_SustainedRequestTimeoutsBackOffWithBoundedLogs`,
+`TestSVC04_TimedOutWritesAreNotRememberedAsDone`, and
+`TestSVC04_ReconnectBacksOffUntilSessionIsStable` in
+`internal/audio/pulse/timeout_test.go` (`make check`).
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

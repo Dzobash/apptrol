@@ -131,7 +131,15 @@ type Backend struct {
 	server string // "" = default
 
 	// Wait before reconnecting: starts at retryMin, doubles up to retryMax.
-	retryMin, retryMax time.Duration
+	// A session must stay established for stableAfter before a disconnect
+	// resets the wait and re-enables error-level audio_connection_lost logging
+	// (SVC-04, #339).
+	retryMin, retryMax, stableAfter time.Duration
+
+	// Overridable in unit tests so reconnect and resync backoff can be tested
+	// without wall-clock sleeps (SVC-04, #339).
+	now   func() time.Time
+	after func(time.Duration) <-chan time.Time
 
 	mu         sync.Mutex
 	cur        *conn
@@ -188,7 +196,8 @@ type Backend struct {
 // New returns a Backend. server is a PulseAudio server string; "" uses the
 // default (PULSE_SERVER, or the user's pipewire-pulse socket).
 func New(log *slog.Logger, server string) *Backend {
-	return &Backend{log: log.With(logattr.Component(logattr.Audio)), server: server, retryMin: 500 * time.Millisecond, retryMax: 5 * time.Second,
+	return &Backend{log: log.With(logattr.Component(logattr.Audio)), server: server,
+		retryMin: 500 * time.Millisecond, retryMax: 5 * time.Second, stableAfter: 5 * time.Second,
 		recheck: make(chan string, 64)}
 }
 
@@ -199,11 +208,28 @@ func New(log *slog.Logger, server string) *Backend {
 // OutputRemoved (OUT-12, ADR 0027). If the server goes away, Run logs it and
 // reconnects (SVC-04). It returns ctx's error.
 func (b *Backend) Run(ctx context.Context, out chan<- mixer.Event) error {
-	return b.run(ctx, out, dial, b.session)
+	return b.runWith(ctx, out, dial, b.session)
 }
 
 func (b *Backend) run(ctx context.Context, out chan<- mixer.Event,
 	connect func(context.Context, string) (*conn, error), runSession func(context.Context, *conn, chan<- mixer.Event) error) error {
+	return b.runWith(ctx, out, connect, func(ctx context.Context, k *conn, out chan<- mixer.Event, onReady func()) error {
+		onReady()
+		return runSession(ctx, k, out)
+	})
+}
+
+func (b *Backend) runWith(ctx context.Context, out chan<- mixer.Event,
+	connect func(context.Context, string) (*conn, error),
+	runSession func(context.Context, *conn, chan<- mixer.Event, func()) error) error {
+	now := b.now
+	if now == nil {
+		now = time.Now
+	}
+	after := b.after
+	if after == nil {
+		after = time.After
+	}
 	sendLost := func() error {
 		select {
 		case out <- mixer.AudioLost{}:
@@ -231,15 +257,29 @@ func (b *Backend) run(ctx context.Context, out chan<- mixer.Event,
 					logattr.KeyRetryDelay, wait.Seconds())
 			}
 		} else {
-			wait = b.retryMin
-			err = runSession(ctx, k, out)
+			established := false
+			var establishedAt time.Time
+			markEstablished := func() {
+				established = true
+				establishedAt = now()
+			}
+			err = runSession(ctx, k, out, markEstablished)
 			b.setConn(nil)
 			k.shutdown()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			b.log.Error("lost the connection to the audio server; reconnecting", logattr.Error(logattr.ErrAudioLost, err))
-			failed = true // already reported; retries are logged at debug level
+			if established && now().Sub(establishedAt) >= b.stableAfter {
+				wait = b.retryMin
+				failed = false
+			}
+			if !failed {
+				b.log.Error("lost the connection to the audio server; reconnecting", logattr.Error(logattr.ErrAudioLost, err))
+				failed = true
+			} else {
+				b.log.Debug("audio server connection lost again; reconnecting", logattr.Error(logattr.ErrAudioLost, err),
+					logattr.KeyRetryDelay, wait.Seconds())
+			}
 			if err := sendLost(); err != nil {
 				return err
 			}
@@ -247,7 +287,7 @@ func (b *Backend) run(ctx context.Context, out chan<- mixer.Event,
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(wait):
+		case <-after(wait):
 		}
 		wait = min(wait*2, b.retryMax)
 	}
@@ -267,7 +307,7 @@ type tracker struct {
 }
 
 // session runs one connection until it breaks or ctx ends.
-func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) error {
+func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, onReady func()) error {
 	// Subscribe first, then read everything: nothing that happens in between is
 	// missed, and events about things already read are recognized as known.
 	if err := k.subscribe(); err != nil {
@@ -356,6 +396,46 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) 
 	if err := resync(); err != nil {
 		return err
 	}
+	if onReady != nil {
+		onReady()
+	}
+
+	after := b.after
+	if after == nil {
+		after = time.After
+	}
+	var (
+		needResync    bool
+		resyncWait    = b.retryMin
+		resyncCh      <-chan time.Time
+		timeoutLogged bool
+	)
+	handleReqErr := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !k.isPerRequestError(err) {
+			return err
+		}
+		errType := logattr.ErrAudioApply
+		msg := "audio server request failed; scheduling resync"
+		repeatMsg := "audio server request failed again; scheduling resync"
+		if isRequestTimeout(err) {
+			errType = logattr.ErrAudioTimeout
+			msg = "audio server request timed out; scheduling resync"
+			repeatMsg = "audio server request still timing out; scheduling resync"
+		}
+		if !timeoutLogged {
+			b.log.Warn(msg, logattr.Error(errType, err), logattr.KeyRetryDelay, resyncWait.Seconds())
+			timeoutLogged = true
+		} else {
+			b.log.Debug(repeatMsg, logattr.Error(errType, err), logattr.KeyRetryDelay, resyncWait.Seconds())
+		}
+		needResync = true
+		resyncCh = after(resyncWait)
+		resyncWait = min(resyncWait*2, b.retryMax)
+		return nil
+	}
 
 	for {
 		select {
@@ -363,32 +443,64 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) 
 			return ctx.Err()
 		case <-k.closed:
 			return errLost
+		case <-resyncCh:
+			resyncCh = nil
+			if err := resync(); err != nil {
+				if err := handleReqErr(err); err != nil {
+					return err
+				}
+				continue
+			}
+			needResync = false
+			resyncWait = b.retryMin
+			timeoutLogged = false
 		case e := <-k.events:
+			if needResync {
+				continue
+			}
 			if k.overflow.Load() {
 				b.log.Warn("too many audio changes at once; reading everything again")
 				if err := resync(); err != nil {
-					return err
+					if err := handleReqErr(err); err != nil {
+						return err
+					}
+					continue
 				}
+				resyncWait = b.retryMin
+				timeoutLogged = false
 				continue
 			}
 			b.wire.Lock()
 			evs, err := b.handle(k, &t, e)
 			b.wire.Unlock()
 			if err != nil {
-				return err
+				if err := handleReqErr(err); err != nil {
+					return err
+				}
+				continue
 			}
+			resyncWait = b.retryMin
+			timeoutLogged = false
 			for _, ev := range evs {
 				if err := send(ev); err != nil {
 					return err
 				}
 			}
 		case name := <-b.recheck:
+			if needResync {
+				continue
+			}
 			b.wire.Lock()
 			evs, err := b.recheckOutput(k, &t, name)
 			b.wire.Unlock()
 			if err != nil {
-				return err
+				if err := handleReqErr(err); err != nil {
+					return err
+				}
+				continue
 			}
+			resyncWait = b.retryMin
+			timeoutLogged = false
 			for _, ev := range evs {
 				if err := send(ev); err != nil {
 					return err
@@ -1281,7 +1393,13 @@ func (b *Backend) Apply(a mixer.Action) error {
 		}
 		return b.setStreamVolume(k, a.StreamID, chans, a.Volume)
 	case mixer.SetStreamMute:
-		return k.setStreamMute(a.StreamID, a.Muted)
+		err := k.setStreamMute(a.StreamID, a.Muted)
+		if err != nil {
+			b.mu.Lock()
+			delete(b.muteWant, a.StreamID)
+			b.mu.Unlock()
+		}
+		return err
 	case mixer.SetDeviceVolume:
 		if chans == 0 {
 			d, _, err := k.sourceByName(a.Device)
@@ -1312,11 +1430,6 @@ func (b *Backend) Apply(a mixer.Action) error {
 // within the guard's window it is read back: accepted is not applied (#166,
 // #177).
 func (b *Backend) setOutputMute(k *conn, name string, muted bool) error {
-	b.mu.Lock()
-	if b.outMuteWant != nil {
-		b.outMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
-	}
-	b.mu.Unlock()
 	var err error
 	if b.outputMuteWrite != nil {
 		err = b.outputMuteWrite(name, muted)
@@ -1327,10 +1440,16 @@ func (b *Backend) setOutputMute(k *conn, name string, muted bool) error {
 		logattr.KeyAudioResult, "success"}
 	guarded := false
 	if err != nil {
+		b.mu.Lock()
+		delete(b.outMuteWant, name)
+		b.mu.Unlock()
 		attrs[len(attrs)-1] = "failed"
 		attrs = append(attrs, logattr.Error(logattr.ErrAudioApply, err))
 	} else {
 		b.mu.Lock()
+		if b.outMuteWant != nil {
+			b.outMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
+		}
 		if g := b.outGuard[name]; g != nil {
 			g.readMuted = &muted
 			guarded = true

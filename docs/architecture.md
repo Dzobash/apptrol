@@ -657,6 +657,20 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   timeout or error moves on to the next candidate; caller cancellation or expiry stops
   the loop at once and closes the raw socket before handing an established connection to
   `jfreymuth/pulse/proto` (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
+- After connection setup and the initial snapshot succeed, only real socket or connection
+  errors end the session. A single request that exceeds `requestTimeout` (2 s) fails only
+  that request and keeps the connection up: a timed-out write is never remembered as done
+  (no echo expectation, guard read update, output balance write record or read-back is
+  stored), and a timed-out read or event handler schedules a full resync with backoff
+  (500 ms doubling up to 5 s) while draining further events so Apptrol neither keeps a
+  stale picture nor enters a busy loop. The first timeout of a stall logs one WARN
+  (`audio_request_timed_out`) and repeats log at DEBUG until a resync succeeds. Late
+  replies are matched by sequence tag by `jfreymuth/pulse/proto` and never delivered to a
+  newer request; every reply struct stays local to its request so a late reply cannot race
+  with callers. A timeout during connection setup or the initial snapshot ends that
+  attempt and retries. Reconnect waits grow from 500 ms to 5 s and reset to 500 ms (with
+  `audio_connection_lost` returning from DEBUG to ERROR) only after a session has stayed
+  established for `stableAfter` (5 s) after its initial snapshot (SVC-04, #339).
 - PipeWire (WirePlumber) remembers each app's volume and mute and restores them when the
   app starts again — also when Apptrol is not running. Apptrol therefore sets the mute of
   every stream it controls explicitly, and ends solo on shutdown (SVC-07) so no app stays

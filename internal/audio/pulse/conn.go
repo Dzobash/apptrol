@@ -49,8 +49,9 @@ const eventBuffer = 1024
 
 // conn is one connection to the audio server.
 type conn struct {
-	c     *proto.Client
-	close func() error
+	c       *proto.Client
+	close   func() error
+	tracked *readTrackingRW
 
 	events   chan proto.SubscribeEvent
 	overflow atomic.Bool // events were dropped; a full re-read is needed
@@ -85,18 +86,22 @@ func (e dialErrors) Unwrap() []error { return e }
 
 // readTrackingRW records the first read error seen by proto.Client's readLoop.
 // proto.Client only calls Callback(&ConnectionClosed{}) on io.EOF, so another
-// error such as os.ErrDeadlineExceeded leaves k.closed open even though
-// readLoop has exited and recorded c.err (SVC-04, CFG-10, ADR 0003, #338).
+// error such as os.ErrDeadlineExceeded or ECONNRESET would leave k.closed open
+// even though readLoop has exited and recorded c.err (SVC-04, CFG-10,
+// ADR 0003, #338, #339).
 type readTrackingRW struct {
 	io.ReadWriter
 	readErr atomic.Pointer[error]
+	onErr   func()
 }
 
 func (r *readTrackingRW) Read(p []byte) (int, error) {
 	n, err := r.ReadWriter.Read(p)
 	if err != nil {
 		e := err
-		r.readErr.CompareAndSwap(nil, &e)
+		if r.readErr.CompareAndSwap(nil, &e) && r.onErr != nil {
+			r.onErr()
+		}
 	}
 	return n, err
 }
@@ -216,7 +221,8 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 		events: make(chan proto.SubscribeEvent, eventBuffer),
 		closed: make(chan struct{}),
 	}
-	tracked := &readTrackingRW{ReadWriter: nc}
+	tracked := &readTrackingRW{ReadWriter: nc, onErr: k.lost}
+	k.tracked = tracked
 	// Set Callback before Open so ConnectionClosed on the library's read
 	// goroutine is never missed and never races with Open. The callback must
 	// never block or make requests itself, so it only queues events.
@@ -416,11 +422,12 @@ func (k *conn) callback(msg interface{}) {
 	}
 }
 
-// request sends one request. An error that is not an answer from the server
-// (a broken socket, a timeout) marks the connection as lost.
+// request sends one request. Only real socket or connection errors mark the
+// connection as lost; server errors and per-request timeouts fail only this
+// request while the underlying reader stays healthy (SVC-04, ADR 0003, #339).
 func (k *conn) request(req proto.RequestArgs, rpl proto.Reply) error {
 	err := k.c.Request(req, rpl)
-	if err != nil && !isServerError(err) {
+	if err != nil && !k.isPerRequestError(err) {
 		k.lost()
 	}
 	return err
@@ -440,6 +447,30 @@ func isServerError(err error) bool {
 	return errors.As(err, &pe)
 }
 
+// isRequestTimeout reports whether err is proto.Client's per-request timeout
+// (requestTimeout) rather than a socket error (SVC-04, ADR 0003, #339).
+func isRequestTimeout(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+func (k *conn) hasReadError() bool {
+	return k.tracked != nil && k.tracked.readErr.Load() != nil
+}
+
+// isPerRequestError reports whether err failed only this request while leaving
+// the connection usable (SVC-04, ADR 0003, #339).
+func (k *conn) isPerRequestError(err error) bool {
+	if k.hasReadError() {
+		return false
+	}
+	select {
+	case <-k.closed:
+		return false
+	default:
+	}
+	return isServerError(err) || isRequestTimeout(err)
+}
+
 // IsGone reports whether err means the stream or device no longer exists. It
 // happens when an app stops just as its volume is set, and is harmless.
 func IsGone(err error) bool { return errors.Is(err, proto.ErrNoSuchEntity) }
@@ -453,7 +484,10 @@ func (k *conn) subscribe() error {
 
 func (k *conn) serverInfo() (*proto.GetServerInfoReply, error) {
 	var r proto.GetServerInfoReply
-	return &r, k.request(&proto.GetServerInfo{}, &r)
+	if err := k.request(&proto.GetServerInfo{}, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 func (k *conn) streams() ([]StreamInfo, error) {

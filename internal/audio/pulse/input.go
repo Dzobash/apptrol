@@ -140,19 +140,20 @@ func (b *Backend) logInputAnswer(action, name string, answer, current uint64) {
 // settles its pending correction before the next notification (INPUT-09,
 // MUTE-07, ADR 0038).
 func (b *Backend) setSourceMute(k *conn, name string, muted bool) error {
-	b.mu.Lock()
-	if b.devMuteWant != nil {
-		b.devMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
-	}
-	b.mu.Unlock()
 	write := k.setSourceMute
 	if b.sourceMuteWrite != nil {
 		write = b.sourceMuteWrite
 	}
 	if err := write(name, muted); err != nil {
+		b.mu.Lock()
+		delete(b.devMuteWant, name)
+		b.mu.Unlock()
 		return err
 	}
 	b.mu.Lock()
+	if b.devMuteWant != nil {
+		b.devMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
+	}
 	if g := b.devGuard[name]; g != nil {
 		g.readMuted, g.owedMute = &muted, false
 	}

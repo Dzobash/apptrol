@@ -253,7 +253,7 @@ defines the playback states in SOLO-08.
 | SVC-01 | Apptrol MUST run as a **systemd user service** (per logged-in user, not as root). | MUST |
 | SVC-02 | Apptrol MUST NOT require root privileges for normal operation. | MUST |
 | SVC-03 | If the controller is not connected, Apptrol MUST keep running, wait for it, and pick it up when it is plugged in. Unplugging MUST be handled the same way. While another user's session is in front, Apptrol does not look for it (SVC-09). | MUST |
-| SVC-04 | If the connection to the audio server is lost (e.g. PipeWire restart), Apptrol MUST reconnect and re-apply the current state. | MUST |
+| SVC-04 | If the connection to the audio server is lost (e.g. PipeWire restart), Apptrol MUST reconnect with growing waits (reset only after a stable session) and re-apply the current state. A single slow request that exceeds the request timeout after setup MUST fail only that request, be logged, and leave the connection up (#339). | MUST |
 | SVC-05 | Apptrol MUST shut down cleanly on SIGTERM/SIGINT, saving state first. | MUST |
 | SVC-06 | `apptrol --version` MUST print the version, commit and build date. | MUST |
 | SVC-07 | On shutdown, Apptrol MUST end solo and unmute every app it silenced by solo. The audio server remembers mutes per app, so otherwise those apps would stay muted after Apptrol exits. User mutes (M) stay. Both are saved first and restored on the next start (STATE-03, STATE-04). | MUST |

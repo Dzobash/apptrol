@@ -129,8 +129,9 @@ Apptrol's own:
 | `state_unreadable` | The saved state is damaged; Apptrol starts without it. |
 | `state_not_saved` | The state could not be written. |
 | `audio_server_unreachable` | PipeWire (`pipewire-pulse`) is not running or not reachable. |
-| `audio_connection_lost` | The connection to PipeWire broke; Apptrol reconnects by itself. |
-| `audio_change_failed` | PipeWire refused a volume or mute change. |
+| `audio_connection_lost` | The connection to PipeWire broke; Apptrol reconnects by itself. The first loss of an outage is logged at ERROR as `lost the connection to the audio server; reconnecting`; after that, every further loss is logged at DEBUG as `audio server connection lost again; reconnecting`, with `apptrol.retry.delay_s`, until a session has stayed up for `stableAfter` (5 s) after its initial snapshot, which resets the reconnect wait to 500 ms and makes the next loss an ERROR again (SVC-04, #339). |
+| `audio_request_timed_out` | One request to PipeWire exceeded `requestTimeout` (2 s) after setup; the connection stays up and Apptrol schedules a resync. The first timeout of a stall is logged at WARN as `audio server request timed out; scheduling resync` with `apptrol.retry.delay_s`; repeated timeouts while resyncs keep timing out are logged at DEBUG as `audio server request still timing out; scheduling resync` until a resync succeeds (SVC-04, #339). |
+| `audio_change_failed` | PipeWire refused a volume or mute change, or did not answer in time. |
 | `controller_busy` | Another program holds the controller; `fuser <device>` names it. |
 | `controller_permission_denied` | You may not open the controller (see [Permissions](install.md#permissions)). |
 | `controller_open_failed` | The controller could not be opened for another reason. |

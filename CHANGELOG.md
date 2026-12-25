@@ -71,6 +71,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A single slow request to the audio server no longer drops the whole connection,
+  reports an audio outage, and re-applies every volume: after setup, a request that
+  exceeds the 2-second timeout fails only that request, is logged without remembering
+  an unanswered write as done, and schedules a backed-off resync after a missed read
+  so state does not go stale. When a connection really breaks or fails during setup,
+  reconnect waits now grow from 500 ms up to 5 seconds instead of resetting on every
+  dial, resetting only after a session has stayed up for 5 seconds (SVC-04, #339).
 - Reconnecting to the audio server and running `apptrol list` no longer hang when
   a server in `PULSE_SERVER` drops packets or stops answering during setup: each
   candidate address is bounded to 5 seconds (with 2 seconds per handshake request)
