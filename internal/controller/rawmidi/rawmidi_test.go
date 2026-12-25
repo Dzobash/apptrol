@@ -895,3 +895,31 @@ func TestSVC11_TakeDuringAnAttemptKeepsTheGrace(t *testing.T) {
 		})
 	}
 }
+
+// A Release and its Take that both come while Run looks for a controller that is
+// not there: it is reported once, after the Take, and not also for the attempt
+// that the Release overtook (SVC-09, #337).
+func TestSVC09_TakeDuringAFailedFindReportsMissingOnce(t *testing.T) {
+	h := connected(t, 0)
+	third := make(chan struct{})
+	// The third find starts only after Run has dealt with the first two.
+	h.setDuring(false, nil, &h.inFind, func() {
+		h.setDuring(false, nil, &h.inFind, func() {
+			h.setDuring(false, nil, &h.inFind, func() { close(third) })
+		})
+		h.d.Release()
+		h.d.Take()
+	})
+	h.port().unplug()
+	if ev := h.next(); ev != (mixer.ControllerDisconnected{}) {
+		t.Fatalf("after unplug: %v, want ControllerDisconnected", ev)
+	}
+	select {
+	case <-third:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Run stopped looking for the controller:\n%s", h.log.String())
+	}
+	if n := h.log.count("controller not found"); n != 1 {
+		t.Errorf("missing controller logged %d times, want once:\n%s", n, h.log.String())
+	}
+}

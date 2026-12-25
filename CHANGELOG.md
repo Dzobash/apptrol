@@ -71,6 +71,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- Switching to another user and straight back no longer looks like an unplugged
+  controller. Before, Apptrol could log `controller disconnected` for its own release,
+  reset the LEDs and held buttons once more, and log an error instead of quietly
+  retrying while the other user's Apptrol still held the controller. Now this always
+  counts as a release, and the 5 seconds of quiet retries after taking the controller
+  back always apply (SVC-09, SVC-11,
+  [ADR 0029](docs/adr/0029-controller-follows-the-user-in-front.md), #337).
 - A slider or knob moved while Apptrol waits for its first valid configuration is
   now saved after the usual short delay, so the move is not lost if Apptrol stops
   before the configuration is fixed (STATE-02, STATE-08, ADR 0025, #295).

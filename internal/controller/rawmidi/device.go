@@ -136,7 +136,7 @@ func New(log *slog.Logger, port string) *Device {
 // turns its LEDs off before.
 func (d *Device) Release() {
 	d.released.Store(true)
-	d.releases.Add(1) // after released: see Run
+	d.releases.Add(1) // after released: see releasedSince and Run
 	d.mu.Lock()
 	if d.cur != nil {
 		_ = d.cur.Close() // ends the session's pending Read
@@ -150,6 +150,15 @@ func (d *Device) Release() {
 func (d *Device) Take() {
 	d.released.Store(false)
 	d.wakeUp()
+}
+
+// releasedSince reports whether a Release came after the first seen ones, even
+// if Take has already ended it. It reads released first, the order in which
+// Release sets the two: if Take has cleared released by then, the count read
+// next includes that Release. The other way round, a Release that ends between
+// the two reads would be missed (SVC-09, SVC-11, #337).
+func (d *Device) releasedSince(seen uint64) bool {
+	return d.released.Load() || d.releases.Load() != seen
 }
 
 func (d *Device) wakeUp() {
@@ -211,6 +220,7 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 	for {
 		// Read before released, which Release sets first: a counted Release
 		// is then either still in force or ended by Take, never half done.
+		// A Release that this order misses is caught by releasedSince below.
 		n := d.releases.Load()
 		if d.released.Load() {
 			// Another user is in front: not looked for until Take (SVC-09).
@@ -233,10 +243,16 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 		}
 		if err != nil {
 			missing = true
+			if d.releasedSince(seen) {
+				// A Release came meanwhile: look again under the state that
+				// now holds, so that a controller that is still missing is
+				// reported once, and not while released (SVC-09, #337).
+				continue
+			}
 			report(slog.LevelWarn, "controller not found; waiting for it to be plugged in",
 				logattr.KeyPort, d.port, logattr.KeySoundCards, cardList(d.procDir))
 		} else if f, err := d.open(path); err != nil {
-			if d.releases.Load() != seen || d.released.Load() {
+			if d.releasedSince(seen) {
 				// A Release came while looking or opening: this failure may
 				// come from before the Take, and grace() does not know of the
 				// Take yet. Look again at once, under the state that now holds;
@@ -278,7 +294,7 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if d.released.Load() || d.releases.Load() != seen {
+			if d.releasedSince(seen) {
 				// Let go on purpose; the mixer already ended held states
 				// (SVC-09). Still so when Take has already come (#337): the
 				// loop then starts the taken_back grace.
@@ -345,7 +361,7 @@ func reason(err error) string {
 // seen is the count of Releases Run has acted on.
 func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event, seen uint64) error {
 	d.mu.Lock()
-	if d.released.Load() || d.releases.Load() != seen {
+	if d.releasedSince(seen) {
 		// Release came between opening and now, even if Take followed;
 		// checked under the lock it takes, so one of the two always sees the
 		// other.
