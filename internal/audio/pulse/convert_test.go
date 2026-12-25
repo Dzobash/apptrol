@@ -1076,7 +1076,7 @@ func TestSVC04_RunKeepsRetryingUntilCanceled(t *testing.T) {
 }
 
 func TestListWithoutServer(t *testing.T) {
-	if _, err := List("unix:" + filepath.Join(t.TempDir(), "no-such-socket")); err == nil {
+	if _, err := List(t.Context(), "unix:"+filepath.Join(t.TempDir(), "no-such-socket")); err == nil {
 		t.Error("List without a server succeeded")
 	}
 }

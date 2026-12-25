@@ -116,6 +116,16 @@ microphone is live (LED-04). Push-to-talk is another way to use that same button
 
 ## Notes
 
+- 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
+  2026-12-25; Phase 1.7, planned) amends points 1–3 while the controller is connected
+  and owned: deliberate microphone opens — M unmute in `mute`, M press in
+  `hold_to_talk`, S release in `cough` while `held[S]` is still set and M is not muted,
+  and config reloads that would make a muted microphone live on a slider column — are
+  gated per press on a direct M-on write (LED-14). A rejected open stays muted and
+  starts no talk-over ducking; a rejected cough S release or reload open latches
+  `m.muted[c] = true` as a saved user mute (ending M `talk_over`). A cough ended by
+  disconnect, release, device switch or stop stays ungated (INPUT-07).
+
 ### 2026-12-25 — Talk-over returns each stream to its earlier level (#291)
 
 Point 6 is updated so talk-over never raises a stream when it starts, while its level

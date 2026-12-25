@@ -71,16 +71,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
-- Talk-over no longer raises a stream that was turned down outside Apptrol, neither when
-  talk-over starts, nor when its level changes (for example from a second input or a
-  reload), nor when it ends. Each stream it turns down now returns to the volume it had
-  before talk-over started (unless its control moved or its volume changed outside
-  Apptrol meanwhile), and a stream already at or below the talk-over level is left
-  unwritten on both entry and exit. Echoes of Apptrol's own stream volume writes and
-  rejected new-stream restores are filtered out in the audio adapter, and snapshots and
-  new streams carry their current volume so startups, resyncs and reloads keep quiet
-  streams quiet. Unknown earlier levels and new streams still fall back to their
-  control's position (INPUT-04, INPUT-06, PRIO-02, PRIO-03, ADR 0020, #291).
+- Talk-over no longer makes an app louder when it starts, changes level, or ends.
+  Each stream it turns down returns to its earlier volume unless its control moved
+  or its volume changed outside Apptrol meanwhile, and quiet streams stay untouched.
+  If an earlier level is unknown, the control's position is used
+  (INPUT-04, INPUT-06, PRIO-02, ADR 0020, #291).
+- Reconnecting to the audio server and running `apptrol list` no longer hang when
+  a server in `PULSE_SERVER` drops packets or stops answering during setup: each
+  candidate address is bounded to 5 seconds (with 2 seconds per handshake request)
+  before moving on to the next one, and stopping Apptrol or pressing Ctrl-C during
+  `apptrol list` cancels the attempt at once (`apptrol list` exits quietly with
+  status 130) (SVC-04, CFG-10, ADR 0055, #338).
+- Switching to another user and straight back no longer looks like an unplugged
+  controller. Before, Apptrol could log `controller disconnected` for its own release,
+  reset the LEDs and held buttons once more, and log an error instead of quietly
+  retrying while the other user's Apptrol still held the controller. Now this always
+  counts as a release, and the 5 seconds of quiet retries after taking the controller
+  back always apply (SVC-09, SVC-11,
+  [ADR 0029](docs/adr/0029-controller-follows-the-user-in-front.md), #337).
 - A slider or knob moved while Apptrol waits for its first valid configuration is
   now saved after the usual short delay, so the move is not lost if Apptrol stops
   before the configuration is fixed (STATE-02, STATE-08, ADR 0025, #295).

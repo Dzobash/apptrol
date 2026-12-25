@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,9 @@ func cmdList(configPath string, stdout io.Writer, list func() (*pulse.Listing, e
 func cmdListSection(configPath string, stdout io.Writer, list func() (*pulse.Listing, error), section listSection) error {
 	l, err := list()
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
 		return fmt.Errorf("%w\n  Is PipeWire (pipewire-pulse) or PulseAudio running for this user?", err)
 	}
 

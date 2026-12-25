@@ -111,7 +111,7 @@ func waitStream(t *testing.T, name string, ok func(StreamInfo) bool) {
 	t.Helper()
 	var last StreamInfo
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		l, err := List("")
+		l, err := List(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +131,7 @@ func waitSource(t *testing.T, name string, ok func(SourceInfo) bool) {
 	t.Helper()
 	var last SourceInfo
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		l, err := List("")
+		l, err := List(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestIntegration_List(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		l, err := List("")
+		l, err := List(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +251,7 @@ func waitSink(t *testing.T, name string, ok func(SinkInfo) bool) {
 	var last SinkInfo
 	var seen []int
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		l, err := List("")
+		l, err := List(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -504,7 +504,7 @@ func TestIntegration_MEDIA10_Cork(t *testing.T) {
 	// library's high-level PlaybackStream is not used: it has data races of
 	// its own, which -race reports.)
 	name := unique("TestCork")
-	k, err := dial("")
+	k, err := dial(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -695,7 +695,7 @@ func setDefaultSink(t *testing.T, name string) {
 //	default A ─ slider 30 %, M ─► A 30 % muted ─ switch to B ─► A 30 % unmuted, B own volume, muted ─ slider 100 % ─► B 100 %
 func TestIntegration_OUT03_DefaultOutputFollowsASwitch(t *testing.T) {
 	needServer(t)
-	before, err := List("")
+	before, err := List(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,7 +725,7 @@ func TestIntegration_OUT03_DefaultOutputFollowsASwitch(t *testing.T) {
 			t.Errorf("restoring the default output: %v %s", err, out)
 			return
 		}
-		if l, err := List(""); err != nil || l.DefaultSink != before.DefaultSink {
+		if l, err := List(context.Background(), ""); err != nil || l.DefaultSink != before.DefaultSink {
 			t.Errorf("the default output was not restored (err %v)", err)
 		}
 	})
@@ -791,7 +791,7 @@ func TestIntegration_OUT03_DefaultOutputFollowsASwitch(t *testing.T) {
 //	D appears: knob1 80 % ─ default ─► D muted ─ 30 %, unmute (window) ─► 30 %, muted again
 func TestIntegration_OUT03_NewOutputBecomesTheDefault(t *testing.T) {
 	needServer(t)
-	before, err := List("")
+	before, err := List(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +819,7 @@ func TestIntegration_OUT03_NewOutputBecomesTheDefault(t *testing.T) {
 			t.Errorf("restoring the default output: %v %s", err, out)
 			return
 		}
-		if l, err := List(""); err != nil || l.DefaultSink != before.DefaultSink {
+		if l, err := List(context.Background(), ""); err != nil || l.DefaultSink != before.DefaultSink {
 			t.Errorf("the default output was not restored (err %v)", err)
 		}
 	})

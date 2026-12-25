@@ -608,7 +608,10 @@ before talk-over started (or to its control's position if its earlier level was 
 or it appeared during talk-over). A volume changed outside Apptrol during talk-over is
 not reverted. An app whose control you have not moved yet is muted instead, because
 Apptrol does not know its volume. Moving a control during talk-over wins: its position is capped at the talk-over volume
-while talk-over is active and applied in full when talk-over ends.
+while talk-over is active and applied in full when talk-over ends. An app may stay at
+the talk-over level if the audio server restarts during talk-over, or if a configuration
+reload removes the app or moves it to another control during talk-over. To restore it,
+move its control, or set its volume on the desktop if it no longer has one.
 
 ### Marker Set
 
