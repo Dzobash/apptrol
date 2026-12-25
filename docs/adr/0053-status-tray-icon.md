@@ -265,3 +265,20 @@ re-registration (5); tray work off the event loop, with the shared-connection li
 - StatusNotifierItem spec: <https://specifications.freedesktop.org/status-notifier-item/latest/status-notifier-item.html> (`Status`, attention icons, `ItemIsMenu`), <https://specifications.freedesktop.org/status-notifier-item/latest/icon-pixmap.html> (`a(iiay)`, ARGB32 network byte order).
 - Plasma `v6.2.0` watcher: <https://raw.githubusercontent.com/KDE/plasma-workspace/v6.2.0/statusnotifierwatcher/statusnotifierwatcher.cpp> (kded module; `/StatusNotifierWatcher`; path registration keyed on the sender plus path, after checking the item answers; cleanup when the sender leaves).
 - GNOME AppIndicator extension: <https://github.com/ubuntu/gnome-shell-extension-appindicator> (README "missing features": no tooltips), <https://raw.githubusercontent.com/ubuntu/gnome-shell-extension-appindicator/master/statusNotifierWatcher.js> (owns `org.kde.StatusNotifierWatcher`; path registration uses the sender), <https://raw.githubusercontent.com/ubuntu/gnome-shell-extension-appindicator/master/appIndicator.js> (attention icon; accessible name).
+
+## Notes
+
+- 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
+  2026-12-25) adds a fifth condition to §2, §3 and §6: a detected LED write fault that
+  has lasted **2 s** without a complete active LED frame delivered (the same moment as
+  the desktop warning; OS write acceptance only — not LED mode `"Internal"`, a broken
+  LED, or a controller that accepts writes and hangs). Level: **Warning** (`Active`,
+  yellow triangle "!"); fixed line: `Controller LED output is failing`;
+  `apptrol.tray.reason`: `led_output_failing` (constant in `internal/logattr` and row
+  in `docs/log-attributes.md` added on implementation). Priority order in §2/§3/§6
+  becomes `audio_outage`, `no_config`, `controller_missing`, `led_output_failing`,
+  `reload_rejected` (after `controller_missing` and before `reload_rejected`). Cleared
+  on one complete active LED frame delivered; superseded immediately on disconnect with
+  no 5 s grace (so `controller_missing` and `led_output_failing` do not coexist) and
+  cleared/suppressed on deliberate release (SVC-09) or shutdown. Status line (SVC-13)
+  unchanged.
