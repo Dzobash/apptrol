@@ -35,6 +35,9 @@ type fakePulsePeer struct {
 
 func listenFakePulse(t *testing.T, transport string) (net.Listener, string) {
 	t.Helper()
+	// Isolate fake-peer tests from the developer's real ~/.config/pulse/cookie
+	// or PULSE_COOKIE environment variable (SVC-04, #338).
+	t.Setenv("PULSE_COOKIE", "")
 	switch transport {
 	case "tcp":
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -390,6 +393,7 @@ func TestSVC04_DialClosesLateSuccessConnection(t *testing.T) {
 type delayClearConn struct {
 	net.Conn
 	deadline time.Time
+	cleared  atomic.Bool
 }
 
 func (c *delayClearConn) SetDeadline(t time.Time) error {
@@ -397,6 +401,7 @@ func (c *delayClearConn) SetDeadline(t time.Time) error {
 		c.deadline = t
 		return c.Conn.SetDeadline(t)
 	}
+	c.cleared.Store(true)
 	if wait := time.Until(c.deadline); wait > 0 {
 		time.Sleep(wait + 10*time.Millisecond)
 	}
@@ -437,13 +442,15 @@ func TestSVC04_DialFailsWhenDeadlinePassesBeforeClear(t *testing.T) {
 		peerErr <- peer.expectClosed()
 	}()
 
-	k, err := dialWith(context.Background(), server, 80*time.Millisecond,
+	var wrapped *delayClearConn
+	k, err := dialWith(context.Background(), server, 500*time.Millisecond,
 		func(ctx context.Context, network, addr string) (net.Conn, error) {
 			nc, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
-			return &delayClearConn{Conn: nc}, nil
+			wrapped = &delayClearConn{Conn: nc}
+			return wrapped, nil
 		})
 	if k != nil {
 		k.shutdown()
@@ -451,6 +458,9 @@ func TestSVC04_DialFailsWhenDeadlinePassesBeforeClear(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("dial err = %v, want context.DeadlineExceeded", err)
+	}
+	if wrapped == nil || !wrapped.cleared.Load() {
+		t.Error("handshake did not reach SetDeadline(time.Time{}) before the setup budget expired")
 	}
 	if err := <-peerErr; err != nil {
 		t.Errorf("peer: %v", err)
@@ -492,7 +502,6 @@ func (c *injectReadTimeoutOnClearConn) SetDeadline(t time.Time) error {
 // finishes, dial must close the socket and return an error rather than
 // returning a dead connection (SVC-04, ADR 0003, #338).
 func TestSVC04_DialFailsWhenReadLoopRecordsError(t *testing.T) {
-	t.Setenv("PULSE_COOKIE", "")
 	ln, server := listenFakePulse(t, "tcp")
 	peerErr := make(chan error, 1)
 	go func() {
@@ -613,7 +622,6 @@ func TestSVC04_DialFallbackAuthAndOutlivesSetupContext(t *testing.T) {
 	if err := os.WriteFile(cookieFile, wantCookie, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PULSE_COOKIE", cookieFile)
 	host, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
@@ -622,6 +630,7 @@ func TestSVC04_DialFallbackAuthAndOutlivesSetupContext(t *testing.T) {
 	for _, transport := range []string{"tcp", "unix"} {
 		t.Run(transport, func(t *testing.T) {
 			ln, goodServer := listenFakePulse(t, transport)
+			t.Setenv("PULSE_COOKIE", cookieFile)
 			badUnix := "unix:" + filepath.Join(t.TempDir(), "missing.sock")
 			serverList := "{other.example.com}unix:/nonexistent " + badUnix + " {" + host + "}" + goodServer
 
@@ -700,7 +709,6 @@ func TestSVC04_DialFallbackAuthAndOutlivesSetupContext(t *testing.T) {
 // with no extra machine, host, user or language keys (SVC-04, CFG-10,
 // ADR 0003, ADR 0055, #338).
 func TestSVC04_DialClientPropertiesParity(t *testing.T) {
-	t.Setenv("PULSE_COOKIE", "")
 	ln, server := listenFakePulse(t, "tcp")
 
 	type propResult struct {
@@ -1092,10 +1100,10 @@ func TestSVC04_DialUnreadableCookieMovesToNextCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(cookieFile, 0o600) })
-	t.Setenv("PULSE_COOKIE", cookieFile)
 
 	ln1, srv1 := listenFakePulse(t, "tcp")
 	ln2, srv2 := listenFakePulse(t, "tcp")
+	t.Setenv("PULSE_COOKIE", cookieFile)
 
 	var accepted1, accepted2 atomic.Bool
 	peerDone := make(chan error, 1)
@@ -1143,9 +1151,9 @@ func TestSVC04_DialEmptyPulseCookieSendsZeroBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("PULSE_COOKIE", "")
 
 	ln, server := listenFakePulse(t, "tcp")
+	t.Setenv("PULSE_COOKIE", "")
 	type cookieResult struct {
 		cookie []byte
 		err    error
@@ -1196,4 +1204,234 @@ func TestSVC04_DialEmptyPulseCookieSendsZeroBytes(t *testing.T) {
 	if !bytes.Equal(res.cookie, want) {
 		t.Fatalf("Auth cookie with PULSE_COOKIE=\"\" = %q (len %d), want 256 zero bytes", res.cookie, len(res.cookie))
 	}
+}
+
+// Each server candidate gets its own dial and handshake timeout budget: a
+// stalled first candidate (dropped packets or silent handshake) must not starve
+// a working second candidate (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
+func TestSVC04_DialFallsBackAfterStalledCandidate(t *testing.T) {
+	serveGoodPeer := func(ln net.Listener, errCh chan<- error) {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+
+		seq, _, _, err := peer.readAuth()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if err := peer.replyAuth(seq, 35); err != nil {
+			errCh <- err
+			return
+		}
+		seq, _, err = peer.readSetClientName()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if err := peer.replySetClientName(seq); err != nil {
+			errCh <- err
+			return
+		}
+		op, seq, _, err := peer.readRequest()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if op != proto.OpSubscribe {
+			errCh <- fmt.Errorf("post-dial opcode = %d, want OpSubscribe (%d)", op, proto.OpSubscribe)
+			return
+		}
+		errCh <- peer.replyEmpty(seq)
+	}
+
+	t.Run("stalled-dial-then-working-unix", func(t *testing.T) {
+		ln, goodUnix := listenFakePulse(t, "unix")
+		peerErr := make(chan error, 1)
+		go serveGoodPeer(ln, peerErr)
+
+		var attempts atomic.Int32
+		k, err := dialWith(t.Context(), "tcp:192.0.2.10:4713 "+goodUnix, 250*time.Millisecond,
+			func(ctx context.Context, network, addr string) (net.Conn, error) {
+				attempts.Add(1)
+				if network == "tcp" && addr == "192.0.2.10:4713" {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			})
+		if err != nil {
+			t.Fatalf("dialWith failed after stalled first candidate: %v", err)
+		}
+		defer k.shutdown()
+
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("dial attempts = %d, want 2", got)
+		}
+		if err := k.subscribe(); err != nil {
+			t.Errorf("post-dial subscribe failed: %v", err)
+		}
+		if err := <-peerErr; err != nil {
+			t.Errorf("good peer: %v", err)
+		}
+	})
+
+	t.Run("stalled-handshake-then-working-tcp", func(t *testing.T) {
+		stalledLn, stalledServer := listenFakePulse(t, "tcp")
+		goodLn, goodServer := listenFakePulse(t, "tcp")
+
+		stalledErr := make(chan error, 1)
+		go func() {
+			peer, err := acceptFakePulse(stalledLn)
+			if err != nil {
+				stalledErr <- err
+				return
+			}
+			defer func() { _ = peer.close() }()
+			if _, _, _, err := peer.readAuth(); err != nil && !errors.Is(err, io.EOF) {
+				stalledErr <- err
+				return
+			}
+			stalledErr <- peer.expectClosed()
+		}()
+
+		goodErr := make(chan error, 1)
+		go serveGoodPeer(goodLn, goodErr)
+
+		k, err := dialWith(t.Context(), stalledServer+" "+goodServer, 250*time.Millisecond, nil)
+		if err != nil {
+			t.Fatalf("dialWith failed after stalled handshake candidate: %v", err)
+		}
+		defer k.shutdown()
+
+		if err := k.subscribe(); err != nil {
+			t.Errorf("post-dial subscribe failed: %v", err)
+		}
+		if err := <-stalledErr; err != nil {
+			t.Errorf("stalled peer: %v", err)
+		}
+		if err := <-goodErr; err != nil {
+			t.Errorf("good peer: %v", err)
+		}
+	})
+}
+
+// When all candidates fail (including timeouts) or the caller cancels after an
+// earlier candidate failed, dial's error names every tried endpoint and keeps
+// earlier errors without ever including the cookie (SVC-04, ADR 0055, #338).
+func TestSVC04_DialErrorIncludesEndpointsAndEarlierErrors(t *testing.T) {
+	t.Run("timeout-after-earlier-failure", func(t *testing.T) {
+		stalledLn, stalledServer := listenFakePulse(t, "tcp")
+		const secretCookie = "secret-pulse-cookie-sentinel-do-not-leak"
+		cookieFile := filepath.Join(t.TempDir(), "cookie")
+		if err := os.WriteFile(cookieFile, []byte(secretCookie), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PULSE_COOKIE", cookieFile)
+
+		stalledErr := make(chan error, 1)
+		go func() {
+			peer, err := acceptFakePulse(stalledLn)
+			if err != nil {
+				stalledErr <- err
+				return
+			}
+			defer func() { _ = peer.close() }()
+			if _, _, _, err := peer.readAuth(); err != nil && !errors.Is(err, io.EOF) {
+				stalledErr <- err
+				return
+			}
+			stalledErr <- peer.expectClosed()
+		}()
+
+		errFirst := errors.New("connection refused by first candidate")
+		k, err := dialWith(context.Background(), "tcp:192.0.2.10:4713 "+stalledServer, 250*time.Millisecond,
+			func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr == "192.0.2.10:4713" {
+					return nil, errFirst
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			})
+		if k != nil {
+			k.shutdown()
+			t.Fatal("dialWith unexpectedly returned a connection")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want context.DeadlineExceeded", err)
+		}
+		if !errors.Is(err, errFirst) {
+			t.Errorf("err = %v, want earlier error %v preserved", err, errFirst)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "tcp:192.0.2.10:4713") {
+			t.Errorf("err = %q, want first endpoint tcp:192.0.2.10:4713", msg)
+		}
+		if !strings.Contains(msg, stalledServer) {
+			t.Errorf("err = %q, want second endpoint %s", msg, stalledServer)
+		}
+		if strings.Contains(msg, secretCookie) {
+			t.Errorf("err leaked cookie contents: %q", msg)
+		}
+		if pErr := <-stalledErr; pErr != nil {
+			t.Errorf("stalled peer: %v", pErr)
+		}
+	})
+
+	t.Run("cancel-after-earlier-failure", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		errFirst := errors.New("first candidate refused")
+		secondStarted := make(chan struct{})
+		var attempts atomic.Int32
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := dialWith(ctx, "tcp:192.0.2.10:4713 tcp:192.0.2.20:4713 tcp:192.0.2.30:4713", 5*time.Second,
+				func(ctx context.Context, _, addr string) (net.Conn, error) {
+					attempts.Add(1)
+					if addr == "192.0.2.10:4713" {
+						return nil, errFirst
+					}
+					if addr == "192.0.2.20:4713" {
+						close(secondStarted)
+					}
+					<-ctx.Done()
+					return nil, ctx.Err()
+				})
+			done <- err
+		}()
+
+		select {
+		case <-secondStarted:
+		case <-time.After(time.Second):
+			t.Fatal("second candidate did not start")
+		}
+		cancel()
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			if !errors.Is(err, errFirst) {
+				t.Errorf("err = %v, want earlier error %v preserved", err, errFirst)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "tcp:192.0.2.10:4713") || !strings.Contains(msg, "tcp:192.0.2.20:4713") {
+				t.Errorf("err = %q, want both tried endpoints", msg)
+			}
+			if strings.Contains(msg, "tcp:192.0.2.30:4713") {
+				t.Errorf("err = %q, unexpected third endpoint after cancel", msg)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("dialWith did not return promptly after cancel")
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("attempts = %d, want 2 (must stop after caller cancel)", got)
+		}
+	})
 }

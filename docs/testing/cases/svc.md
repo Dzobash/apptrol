@@ -175,8 +175,10 @@ Test: `TestSVC04_DialCancelsDuringHandshake`, `TestSVC04_DialDeadlineExpiresDuri
 `TestSVC04_DialUnclosedBraceReturnsError`, `TestSVC04_RunCancelsStalledDial`,
 `TestCFG10_ListCancelsStalledDialAndRequest`, `TestSVC04_ParseServerString`,
 `TestSVC04_ResolveEndpointsEnvOrder`, `TestSVC04_LoadPulseCookieOrder`,
-`TestSVC04_DialUnreadableCookieMovesToNextCandidate`, and
-`TestSVC04_DialEmptyPulseCookieSendsZeroBytes` in `internal/audio/pulse/conn_test.go`,
+`TestSVC04_DialUnreadableCookieMovesToNextCandidate`,
+`TestSVC04_DialEmptyPulseCookieSendsZeroBytes`,
+`TestSVC04_DialFallsBackAfterStalledCandidate`, and
+`TestSVC04_DialErrorIncludesEndpointsAndEarlierErrors` in `internal/audio/pulse/conn_test.go`,
 plus `TestCFG10_ListCanceledExitsQuietlyWith130` in `cmd/apptrol/main_test.go` (`make check`).
 
 **Result:** Pass / Fail / Blocked

@@ -34,7 +34,8 @@ import (
 const requestTimeout = 2 * time.Second
 
 // dialTimeout bounds opening the socket and completing the PulseAudio
-// authentication and client-name handshake (SVC-04, CFG-10, ADR 0003, #338).
+// authentication and client-name handshake for each candidate server (SVC-04,
+// CFG-10, ADR 0003, ADR 0055, #338).
 const dialTimeout = 5 * time.Second
 
 const (
@@ -64,6 +65,24 @@ type pulseEndpoint struct {
 	addr    string
 }
 
+func (ep pulseEndpoint) String() string {
+	return ep.network + ":" + ep.addr
+}
+
+// dialErrors joins per-candidate connection errors on one line while
+// preserving errors.Is and errors.As across every tried candidate.
+type dialErrors []error
+
+func (e dialErrors) Error() string {
+	parts := make([]string, len(e))
+	for i, err := range e {
+		parts[i] = err.Error()
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (e dialErrors) Unwrap() []error { return e }
+
 // readTrackingRW records the first read error seen by proto.Client's readLoop.
 // proto.Client only calls Callback(&ConnectionClosed{}) on io.EOF, so another
 // error such as os.ErrDeadlineExceeded leaves k.closed open even though
@@ -82,17 +101,18 @@ func (r *readTrackingRW) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// dial connects to the server with a bounded deadline that also honors ctx
-// cancellation for both the socket dial and the authentication/setup handshake
-// (SVC-04, CFG-10, ADR 0003, #338). An empty server means the default: the
-// PULSE_SERVER variable, or the socket in $XDG_RUNTIME_DIR/pulse/.
+// dial connects to the server, giving each candidate its own dialTimeout bound
+// for the socket dial and authentication/setup handshake while honoring ctx
+// cancellation across the whole attempt (SVC-04, CFG-10, ADR 0003, ADR 0055,
+// #338). An empty server means the default: the PULSE_SERVER variable, or the
+// socket in $XDG_RUNTIME_DIR/pulse/.
 func dial(ctx context.Context, server string) (*conn, error) {
 	return dialWith(ctx, server, dialTimeout, nil)
 }
 
 func dialWith(ctx context.Context, server string, timeout time.Duration,
 	dialContext func(context.Context, string, string) (net.Conn, error)) (*conn, error) {
-	if err := ctx.Err(); err != nil {
+	if err := callerExpired(ctx); err != nil {
 		return nil, fmt.Errorf("connecting to the audio server: %w", err)
 	}
 	endpoints, err := resolveEndpoints(server)
@@ -103,34 +123,55 @@ func dialWith(ctx context.Context, server string, timeout time.Duration,
 		dialContext = (&net.Dialer{}).DialContext
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	deadline, hasDeadline := dialCtx.Deadline()
-
-	var lastErr error
+	var errs []error
 	for _, ep := range endpoints {
-		k, err := dialEndpoint(dialCtx, dialContext, ep)
+		if err := callerExpired(ctx); err != nil {
+			errs = append(errs, err)
+			return nil, fmt.Errorf("connecting to the audio server: %w", dialErrors(errs))
+		}
+		k, err := dialCandidate(ctx, timeout, dialContext, ep)
 		if err == nil {
 			return k, nil
 		}
-		// Netpoll can report os.ErrDeadlineExceeded from nc.SetDeadline
-		// slightly before context.WithTimeout flips dialCtx.Err().
-		if dialCtx.Err() != nil || (hasDeadline && !time.Now().Before(deadline)) || errors.Is(err, os.ErrDeadlineExceeded) {
-			return nil, fmt.Errorf("connecting to the audio server: %w", dialContextErr(ctx, dialCtx))
+		if cErr := callerExpired(ctx); cErr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", ep, cErr))
+			return nil, fmt.Errorf("connecting to the audio server: %w", dialErrors(errs))
 		}
-		lastErr = err
+		errs = append(errs, fmt.Errorf("%s: %w", ep, err))
 	}
-	return nil, fmt.Errorf("connecting to the audio server: %w", lastErr)
+	return nil, fmt.Errorf("connecting to the audio server: %w", dialErrors(errs))
 }
 
-func dialContextErr(parent, dialCtx context.Context) error {
-	if err := parent.Err(); err != nil {
+func callerExpired(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := dialCtx.Err(); err != nil {
-		return err
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
 	}
-	return context.DeadlineExceeded
+	return nil
+}
+
+func dialCandidate(ctx context.Context, timeout time.Duration,
+	dialContext func(context.Context, string, string) (net.Conn, error), ep pulseEndpoint) (*conn, error) {
+	epCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	deadline, hasDeadline := epCtx.Deadline()
+
+	k, err := dialEndpoint(epCtx, dialContext, ep)
+	if err == nil {
+		return k, nil
+	}
+	if cErr := callerExpired(ctx); cErr != nil {
+		return nil, cErr
+	}
+	// Netpoll can report os.ErrDeadlineExceeded from nc.SetDeadline slightly
+	// before context.WithTimeout flips epCtx.Err(), and AfterFunc can close
+	// the socket with net.ErrClosed once epCtx expires.
+	if epCtx.Err() != nil || (hasDeadline && !time.Now().Before(deadline)) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, context.DeadlineExceeded
+	}
+	return nil, err
 }
 
 func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, string, string) (net.Conn, error),
