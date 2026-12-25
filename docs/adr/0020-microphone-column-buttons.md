@@ -125,3 +125,21 @@ microphone is live (LED-04). Push-to-talk is another way to use that same button
   starts no talk-over ducking; a rejected cough S release or reload open latches
   `m.muted[c] = true` as a saved user mute (ending M `talk_over`). A cough ended by
   disconnect, release, device switch or stop stays ungated (INPUT-07).
+
+### 2026-12-25 — Talk-over returns each stream to its earlier level (#291)
+
+Point 6 is updated so talk-over never raises a stream when it starts, while its level
+changes, or when it ends:
+
+- Each stream is tracked separately. A stream already at or below the active talk-over
+  volume is left alone and not written when talk-over starts or ends.
+- When talk-over ends, a stream it turned down returns to the volume it had before
+  talk-over started (for example, 50 % on a slider at 80 %), unless its control was moved
+  meanwhile (which wins, INPUT-06) or its volume was changed outside Apptrol meanwhile
+  (which is not reverted, PRIO-02).
+- A stream whose earlier level is unknown, or that appeared during talk-over above the
+  lower of its control's position and the talk-over volume, returns to its control's
+  position as before. Unknown control positions stay muted during talk-over (PRIO-04).
+- Echoes of Apptrol's own stream volume writes are filtered in the PulseAudio adapter
+  (mirroring `muteWant` with a short per-stream queue) so they are never mistaken for
+  outside volume changes.

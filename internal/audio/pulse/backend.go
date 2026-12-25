@@ -109,6 +109,49 @@ type muteWant struct {
 	until time.Time
 }
 
+// ownVolume is how long Apptrol waits to see the notification caused by its
+// own stream volume write. Unlike muteWant, it keeps a short queue so two
+// writes in flight (e.g. a slider moved 10 -> 25 % during talk-over, or
+// talk-over released to 80 % and pressed again to 25 %) are each recognized as
+// Apptrol's own echo (PRIO-02, INPUT-04, #291).
+const ownVolume = time.Second
+
+// volumeEchoSlack matches a write rounded to PulseAudio's volume units
+// (1/65536 ≈ 1.5e-5) without hiding a real 1 % or 0.1 % outside change.
+const volumeEchoSlack = 1e-4
+
+// maxOwnVolumes bounds the per-stream queue of expected volume echoes if a
+// server stops echoing writes.
+const maxOwnVolumes = 32
+
+type volumeWant struct {
+	volume float64
+	until  time.Time
+}
+
+func pruneVolumeWant(q []volumeWant, now time.Time) []volumeWant {
+	out := q[:0]
+	for _, w := range q {
+		if !now.After(w.until) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func streamVolumes(streams []StreamInfo) map[uint32]float64 {
+	if len(streams) == 0 {
+		return nil
+	}
+	vols := make(map[uint32]float64, len(streams))
+	for _, s := range streams {
+		if s.Channels > 0 {
+			vols[s.ID] = s.Volume
+		}
+	}
+	return vols
+}
+
 // outsideMute reports whether a mute change to muted was made outside
 // Apptrol, and uses up what Apptrol expected for key. It is called with
 // Backend.mu held.
@@ -151,9 +194,10 @@ type Backend struct {
 	// notifications (OUT-05, ADR 0027, #166).
 	recheck chan string
 
-	muteWant    map[uint32]muteWant // the mute Apptrol last set on a stream
-	devMuteWant map[string]muteWant // the mute Apptrol last set on a device
-	outMuteWant map[string]muteWant // own output mute echoes (OUT-05, ADR 0027)
+	muteWant    map[uint32]muteWant     // the mute Apptrol last set on a stream
+	volWant     map[uint32][]volumeWant // recent stream volumes Apptrol wrote (#291)
+	devMuteWant map[string]muteWant     // the mute Apptrol last set on a device
+	outMuteWant map[string]muteWant     // own output mute echoes (OUT-05, ADR 0027)
 
 	// wire makes mute writes and event handling take turns, so a mute read by
 	// handle is never older than the expected value it is compared with
@@ -258,6 +302,7 @@ type tracker struct {
 	streams map[uint32]mixer.Stream
 	devices map[uint32]mixer.Device // by source index
 	muted   map[uint32]bool         // last seen mute, by stream
+	vol     map[uint32]float64      // last read volume, by stream (PRIO-02, INPUT-04)
 	devMute map[uint32]bool         // last seen mute, by source index
 	outputs map[uint32]mixer.Device // by sink index (OUT-12, ADR 0027)
 	outMute map[uint32]bool         // last observed output mute (OUT-05, ADR 0027)
@@ -314,12 +359,13 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) 
 			return err
 		}
 		t = tracker{streams: map[uint32]mixer.Stream{}, devices: map[uint32]mixer.Device{},
-			muted: map[uint32]bool{}, devMute: map[uint32]bool{}, outputs: map[uint32]mixer.Device{}, outMute: map[uint32]bool{},
+			muted: map[uint32]bool{}, vol: map[uint32]float64{}, devMute: map[uint32]bool{}, outputs: map[uint32]mixer.Device{}, outMute: map[uint32]bool{},
 			defaultSink: info.DefaultSinkName, defaultSource: info.DefaultSourceName}
 		chans, devChans, outChans := map[uint32]int{}, map[string]int{}, map[string]int{}
 		for _, s := range streams {
 			t.streams[s.ID] = s.Stream
 			t.muted[s.ID] = s.Muted
+			t.vol[s.ID] = s.Volume
 			chans[s.ID] = s.Channels
 		}
 		b.mu.Lock()
@@ -347,11 +393,14 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event) 
 		b.cur, b.channels, b.devChans, b.outChans = k, chans, devChans, outChans
 		b.guards, b.devGuard, b.outGuard = map[uint32]*guard{}, map[string]*guard{}, map[string]*guard{}
 		b.muteWant, b.devMuteWant = map[uint32]muteWant{}, map[string]muteWant{}
+		b.volWant = map[uint32][]volumeWant{}
 		b.outMuteWant = map[string]muteWant{}
 		b.mu.Unlock()
 		b.wire.Unlock()
 		locked = false
-		return send(Snapshot(streams, sources, sinks, t.defaultSink, t.defaultSource))
+		snap := Snapshot(streams, sources, sinks, t.defaultSink, t.defaultSource)
+		snap.StreamVolumes = streamVolumes(streams)
+		return send(snap)
 	}
 	if err := resync(); err != nil {
 		return err
@@ -456,14 +505,21 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 				b.mu.Unlock()
 				wasMuted := t.muted[s.ID]
 				t.muted[s.ID] = s.Muted
+				wasVolume, volumeSeen := t.vol[s.ID]
+				t.vol[s.ID] = s.Volume
 				t.streams[s.ID] = s.Stream
 				if known && mixer.SameStream(old, s.Stream) {
-					if err := b.defend(k, s); err != nil { // a volume change and the like
+					defendedVol, err := b.defend(k, s) // a volume change and the like
+					if err != nil {
 						return nil, err
 					}
-					return streamChanges(old, wasMuted, s, b.outsideStreamMute), nil
+					return streamUpdate(old, wasMuted, wasVolume, volumeSeen, defendedVol,
+						s, b.outsideStreamMute, b.outsideStreamVolume), nil
 				}
-				return []mixer.Event{mixer.StreamAdded{Stream: s.Stream}}, nil
+				b.mu.Lock()
+				delete(b.volWant, s.ID)
+				b.mu.Unlock()
+				return []mixer.Event{mixer.StreamAdded{Stream: s.Stream, Volume: s.Volume, VolumeKnown: s.Channels > 0}}, nil
 			case !IsGone(err):
 				return nil, err
 			}
@@ -474,10 +530,12 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 		}
 		delete(t.streams, e.Index)
 		delete(t.muted, e.Index)
+		delete(t.vol, e.Index)
 		b.mu.Lock()
 		delete(b.channels, e.Index)
 		delete(b.guards, e.Index)
 		delete(b.muteWant, e.Index)
+		delete(b.volWant, e.Index)
 		b.mu.Unlock()
 		return []mixer.Event{mixer.StreamRemoved{ID: e.Index}}, nil
 
@@ -677,9 +735,43 @@ func streamChanges(old mixer.Stream, wasMuted bool, s StreamInfo, outsideMute fu
 	return evs
 }
 
+// streamUpdate returns the events for a known stream that changed. A volume
+// that defend set again is not reported: it is the level the server restored
+// and Apptrol rejected, and reporting it would let talk-over clamp a stream to
+// a level it does not have; the rewrite's own notification settles the level
+// instead, as a mute the guard holds back is settled (PRIO-03, PRIO-02, #291).
+// outsideVolume filters out echoes of Apptrol's own writes so they are never
+// mistaken for outside volume changes (INPUT-04, #291).
+func streamUpdate(old mixer.Stream, wasMuted bool, wasVolume float64, volumeSeen, defendedVol bool,
+	s StreamInfo, outsideMute func(id uint32, muted bool) bool,
+	outsideVolume func(id uint32, vol float64) bool) []mixer.Event {
+	evs := streamChanges(old, wasMuted, s, outsideMute)
+	if defendedVol || (volumeSeen && wasVolume == s.Volume) {
+		return evs
+	}
+	if outsideVolume != nil && !outsideVolume(s.ID, s.Volume) {
+		return evs
+	}
+	return append(evs, streamLevel(s, wasVolume, volumeSeen)...)
+}
+
+// streamLevel reports a stream's volume when it differs from the previous
+// read, and nothing when it does not. wasVolume is that read; seen says whether
+// there was one. Apptrol never reverts a change made outside itself (PRIO-02),
+// but talk-over keeps a stream that is already below its volume where it is, so
+// the mixer needs the level (#291, INPUT-04).
+func streamLevel(s StreamInfo, wasVolume float64, seen bool) []mixer.Event {
+	if seen && wasVolume == s.Volume {
+		return nil
+	}
+	return []mixer.Event{mixer.StreamVolumeChanged{ID: s.ID, Volume: s.Volume}}
+}
+
 // defend sets the volume and mute Apptrol chose for a new stream again if the
-// server changed them within newGuard.
-func (b *Backend) defend(k *conn, s StreamInfo) error {
+// server changed them within newGuard. defendedVol reports that it set the
+// volume again: the read that made it do so is the level the server restored,
+// not the one Apptrol wants, so the caller does not report it (PRIO-03, #291).
+func (b *Backend) defend(k *conn, s StreamInfo) (defendedVol bool, err error) {
 	var vol *float64
 	var muted *bool
 	b.mu.Lock()
@@ -695,8 +787,9 @@ func (b *Backend) defend(k *conn, s StreamInfo) error {
 		b.log.Debug("audio server changed the volume of a new stream; setting it again",
 			logattr.KeyStreamID, s.ID, logattr.KeyStreamName, s.AppName,
 			logattr.KeyVolume, percent(s.Volume), logattr.KeyWanted, percent(*vol))
+		defendedVol = true
 		if err := b.setStreamVolume(k, s.ID, s.Channels, *vol); err != nil && !IsGone(err) {
-			return err
+			return defendedVol, err
 		}
 	}
 	if muted != nil {
@@ -704,10 +797,10 @@ func (b *Backend) defend(k *conn, s StreamInfo) error {
 			logattr.KeyStreamID, s.ID, logattr.KeyStreamName, s.AppName,
 			logattr.KeyMuted, s.Muted, logattr.KeyWantMut, *muted)
 		if err := k.setStreamMute(s.ID, *muted); err != nil && !IsGone(err) {
-			return err
+			return defendedVol, err
 		}
 	}
-	return nil
+	return defendedVol, nil
 }
 
 // defendDevice waits for input ownership before restoring volume and mute;
@@ -1083,6 +1176,48 @@ func (b *Backend) outsideStreamMute(id uint32, muted bool) bool {
 	return outsideMute(b.muteWant, id, muted)
 }
 
+// outsideStreamVolume reports whether a stream's volume changing to vol was
+// made outside Apptrol, and consumes a matching unexpired own write if any
+// (PRIO-02, INPUT-04, #291).
+func (b *Backend) outsideStreamVolume(id uint32, vol float64) bool {
+	now := time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	q := pruneVolumeWant(b.volWant[id], now)
+	for i, w := range q {
+		if math.Abs(vol-w.volume) <= volumeEchoSlack {
+			q = append(q[:i], q[i+1:]...)
+			if len(q) == 0 {
+				delete(b.volWant, id)
+			} else {
+				b.volWant[id] = q
+			}
+			return false
+		}
+	}
+	if len(q) == 0 {
+		delete(b.volWant, id)
+	} else {
+		b.volWant[id] = q
+	}
+	return true
+}
+
+func (b *Backend) recordVolumeWant(id uint32, v float64) {
+	clamped := math.Max(0, math.Min(mixer.MaxBoost, v))
+	now := time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.volWant == nil {
+		b.volWant = map[uint32][]volumeWant{}
+	}
+	q := pruneVolumeWant(b.volWant[id], now)
+	if len(q) >= maxOwnVolumes {
+		q = q[1:]
+	}
+	b.volWant[id] = append(q, volumeWant{volume: clamped, until: now.Add(ownVolume)})
+}
+
 // outsideDeviceMute is outsideStreamMute for capture devices.
 func (b *Backend) outsideDeviceMute(name string, muted bool) bool {
 	b.mu.Lock()
@@ -1345,12 +1480,19 @@ func (b *Backend) setOutputMute(k *conn, name string, muted bool) error {
 }
 
 // setStreamVolume writes a stream's volume, through streamWrite in tests
-// (CTRL-04, #158).
+// (CTRL-04, #158), and remembers an accepted write so its notification is not
+// mistaken for an outside change (INPUT-04, PRIO-02, #291).
 func (b *Backend) setStreamVolume(k *conn, id uint32, channels int, v float64) error {
+	var err error
 	if b.streamWrite != nil {
-		return b.streamWrite(id, channels, v)
+		err = b.streamWrite(id, channels, v)
+	} else {
+		err = k.setStreamVolume(id, channels, v)
 	}
-	return k.setStreamVolume(id, channels, v)
+	if err == nil {
+		b.recordVolumeWant(id, v)
+	}
+	return err
 }
 
 // setSourceVolume writes an input's volume while holding wire (CTRL-05, #158).

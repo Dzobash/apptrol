@@ -192,6 +192,9 @@ func (w *world) forgetGone(ev Event) {
 				delete(w.streamVol, id)
 			}
 		}
+		for id, v := range e.StreamVolumes {
+			w.streamVol[id] = v
+		}
 		devs := map[string]bool{}
 		for _, d := range e.Devices {
 			devs[d.Name] = true
@@ -213,12 +216,17 @@ func (w *world) forgetGone(ev Event) {
 		}
 	case StreamMuteChanged: // someone else changed it on the server (MUTE-07)
 		w.streamMute[e.ID] = e.Muted
+	case StreamVolumeChanged: // the stream now has this volume (PRIO-02, INPUT-04)
+		w.streamVol[e.ID] = e.Volume
 	case DeviceMuteChanged:
 		w.devMute[e.Name] = e.Muted
 	case StreamAdded:
-		if _, known := w.m.streams[e.Stream.ID]; !known {
+		if info, known := w.m.streams[e.Stream.ID]; !known || !SameStream(info.Stream, e.Stream) {
 			delete(w.streamVol, e.Stream.ID)
 			delete(w.streamMute, e.Stream.ID)
+			if e.VolumeKnown {
+				w.streamVol[e.Stream.ID] = e.Volume
+			}
 		}
 	}
 }
@@ -230,6 +238,12 @@ func (w *world) move(k ControlKind, col, value int) *world {
 func (w *world) press(b ButtonKind, col int) *world { return w.do(ButtonPressed{b, col}) }
 
 func (w *world) release(b ButtonKind, col int) { w.do(ButtonReleased{b, col}) }
+
+// elsewhere models a volume changed outside Apptrol, e.g. by the desktop's
+// volume applet: the server has it now, and the mixer hears of it (PRIO-02).
+func (w *world) elsewhere(id uint32, volume float64) {
+	w.do(StreamVolumeChanged{ID: id, Volume: volume})
+}
 
 func (w *world) volume(id uint32) (float64, bool) {
 	v, ok := w.streamVol[id]
@@ -288,6 +302,15 @@ func (w *world) noActionFor(id uint32) {
 			if a.StreamID == id {
 				w.t.Errorf("unexpected %v", a)
 			}
+		}
+	}
+}
+
+func (w *world) noVolumeFor(id uint32) {
+	w.t.Helper()
+	for _, a := range w.last {
+		if v, ok := a.(SetStreamVolume); ok && v.StreamID == id {
+			w.t.Errorf("unexpected %v", v)
 		}
 	}
 }

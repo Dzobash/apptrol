@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- Talk-over no longer makes an app louder when it starts, changes level, or ends.
+  Each stream it turns down returns to its earlier volume unless its control moved
+  or its volume changed outside Apptrol meanwhile, and quiet streams stay untouched.
+  If an earlier level is unknown, the control's position is used
+  (INPUT-04, INPUT-06, PRIO-02, ADR 0020, #291).
 - Reconnecting to the audio server and running `apptrol list` no longer hang when
   a server in `PULSE_SERVER` drops packets or stops answering during setup: each
   candidate address is bounded to 5 seconds (with 2 seconds per handshake request)
