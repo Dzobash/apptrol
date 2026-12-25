@@ -53,9 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pull requests, and a weekly scheduled workflow scans `main` even in weeks
   without changes (QA-01, QA-05,
   [ADR 0050](docs/adr/0050-pin-govulncheck-in-a-tools-module.md), #303).
-- Release builds and local packaging targets now require GoReleaser v2.20.6. CI
-  verifies snapshot checksums and checks that Debian and RPM snapshots sort
-  before the matching stable packages (QA-01, NFR-05, #312).
+- Release builds and local packaging targets now require GoReleaser v2.20.7,
+  whose dependencies fix known vulnerabilities in those of v2.20.6. CI verifies
+  snapshot checksums and checks that Debian and RPM snapshots sort before the
+  matching stable packages (QA-01, NFR-05, ADR 0013, #312).
 - Failed controller LED writes are retried at increasing intervals even when
   nothing else happens, and reloading the configuration sends every LED again
   (LED-10, ADR 0051).

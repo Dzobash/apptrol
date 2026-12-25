@@ -278,5 +278,20 @@
       "Read(~/.ssh/**)",
       "Edit(~/.ssh/**)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|Task|Workflow|SendMessage|RemoteTrigger|mcp__.*__(delegate_task|create_threads|t3_thread_launch|t3_thread_send|t3_thread_send_attachments|t3_thread_configure|t3_queue|schedule_task|run_scheduled_task_now|tool_call))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-$GROK_WORKSPACE_ROOT}/.agents/hooks/quota-start.sh\" claude",
+            "timeout": 60,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
   }
 }

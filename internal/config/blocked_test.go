@@ -196,6 +196,44 @@ func TestLAUNCH12_BlockedCommandsMakeTheConfigurationInvalid(t *testing.T) {
 	requireProblem(t, problems, "layouts.default.buttons.r1.command: blocked: deletes all your files")
 }
 
+func TestLAUNCH12_HomeDirectoryTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  []string
+		want string // a fragment of the reason, or "" when allowed
+	}{
+		{"rm -rf /home/<user>", []string{"rm", "-rf", "/home/you"}, "deletes all your files"},
+		{"rm -rf /home/<user>/", []string{"rm", "-rf", "/home/you/"}, "deletes all your files"},
+		{"rm -rf /home/<user>/*", []string{"rm", "-rf", "/home/you/*"}, "deletes all your files"},
+		{"rm -rf ${HOME}/", []string{"rm", "-rf", "${HOME}/"}, "deletes all your files"},
+		{"rm -rf ${HOME}/*", []string{"rm", "-rf", "${HOME}/*"}, "deletes all your files"},
+		{"chmod -R /home/<user>", []string{"chmod", "-R", "777", "/home/you"}, `"chmod -R" on everything`},
+		{"chown -R /home/<user>/", []string{"chown", "-R", "nobody", "/home/you/"}, `"chown -R" on everything`},
+		{"chmod -R ${HOME}/*", []string{"chmod", "-R", "755", "${HOME}/*"}, `"chmod -R" on everything`},
+		{"descendant /home/<user>/.cache allowed", []string{"rm", "-rf", "/home/you/.cache"}, ""},
+		{"descendant /home/<user>/Downloads/old allowed", []string{"rm", "-rf", "/home/you/Downloads/old"}, ""},
+		{"descendant /home/<user>/sub/* allowed", []string{"rm", "-rf", "/home/you/sub/*"}, ""},
+		{"descendant ~/.ssh allowed", []string{"rm", "-rf", "~/.ssh"}, ""},
+		{"descendant ~/Downloads/old allowed", []string{"rm", "-rf", "~/Downloads/old"}, ""},
+		{"descendant ${HOME}/.cache allowed", []string{"rm", "-rf", "${HOME}/.cache"}, ""},
+		{"descendant chmod -R /home/<user>/project allowed", []string{"chmod", "-R", "u+w", "/home/you/project"}, ""},
+		{"rm -r without -f on /home/<user> allowed", []string{"rm", "-r", "/home/you"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := blockedCommand(tc.cmd)
+			if tc.want == "" {
+				if got != "" {
+					t.Errorf("blockedCommand(%q) = %q, want it allowed", tc.cmd, got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) || !strings.HasSuffix(got, blockedSuffix) {
+				t.Errorf("blockedCommand(%q) = %q, want it to contain %q and point to the docs", tc.cmd, got, tc.want)
+			}
+		})
+	}
+}
+
 // FuzzBlockedCommand: no command, however odd, may crash the check (QA-08).
 func FuzzBlockedCommand(f *testing.F) {
 	for _, s := range []string{

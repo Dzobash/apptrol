@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "sh .agents/hooks/quota-start.sh cursor",
+        "matcher": "^(Task|MCP:(delegate_task|create_threads|t3_thread_launch|t3_thread_send|t3_thread_send_attachments|t3_thread_configure|t3_queue|schedule_task|run_scheduled_task_now|tool_call))$",
+        "timeout": 60,
+        "failClosed": true
+      }
+    ]
+  }
+}

@@ -106,8 +106,8 @@ green CI (QA-02).
 
 Coding agents follow [AGENTS.md](AGENTS.md) on top of these steps: local reviews before pushing
 ([Review](AGENTS.md#7-review)), asking before a push and draft pull requests
-([Publish](AGENTS.md#publish)), and deleting a merged branch, also in a worktree
-([Clean up](AGENTS.md#ready--clean-up)).
+([Publish](AGENTS.md#8-publish-ready-clean-up--handoffs)), and deleting a merged branch, also in
+a worktree ([Clean up](.agents/publishing.md#clean-up-a-merged-branch)).
 
 ## Commits and pull requests
 

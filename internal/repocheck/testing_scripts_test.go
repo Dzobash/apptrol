@@ -1198,6 +1198,341 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 	}
 }
 
+// TestReleaseHelperCaseChecksAnchorTheFullMessage runs the documented release
+// checks of the three case files (#342, ADR 0031) — with the argument
+// grouping their commands quote, --allow-errors included — against fake
+// journals. The patterns anchor on the full message field of both journald
+// formats (LOG-04): journalctl prefixes each record with a timestamp and a
+// host and then `apptrol[<pid>]: `; after that the text format carries
+// `LEVEL message apptrol.attr=…` — so the anchor starts at the beginning of
+// the line and stops before the first quoted attribute value — and logfmt
+// carries the message as a complete `msg="…"` field. Neither branch can
+// start inside a record's textual attribute, and an opposite message that
+// only contains the expected words — the "not connected to the audio
+// server" error text, an "unmuted outside Apptrol" (and its solo variant),
+// the "solo on an app that is not playing" warning — does not satisfy them
+// either. Each case file's documented command is compared byte for byte,
+// so a loosened pattern or grouping fails here too.
+func TestReleaseHelperCaseChecksAnchorTheFullMessage(t *testing.T) {
+	anchor := func(message string) string {
+		return `^[^"]*apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) ` + message + `( [a-z.]+=|$)|(^| )msg="` + message + `"( |$)`
+	}
+	connected, muted := anchor("connected to the audio server"), anchor("muted outside Apptrol")
+	unmuted, soloOn := anchor("unmuted outside Apptrol"), anchor("solo on")
+
+	// One journal line as journalctl prints it: the prefix, then the record
+	// in the text format (level, message, attributes) or the logfmt format.
+	textLine := func(level, message, attrs string) string {
+		return "2026-12-15T10:00:02Z host apptrol[4242]: " + level + " " + message + " " + attrs + "\n"
+	}
+	logfmtLine := func(level, message, attrs string) string {
+		return "2026-12-15T10:00:02Z host apptrol[4242]: level=" + level + ` msg="` + message + `" ` + attrs + "\n"
+	}
+	// An unrelated record whose textual attribute carries a message-like
+	// value: a whole record embedded in a quoted attribute (text), and an
+	// attribute value that carries the message field's bytes without being
+	// the message field (logfmt — malformed on purpose, to pin the field
+	// boundary).
+	embedded := func(message string) string {
+		return textLine("INFO", "configuration reloaded",
+			`apptrol.component=config exception.message="unreadable line: apptrol[4242]: INFO `+message+` apptrol.component=mixer"`)
+	}
+	msgShaped := func(message string) string {
+		return logfmtLine("info", "configuration reloaded",
+			`apptrol.component=config apptrol.player_evidence=msg="`+message+`"`)
+	}
+
+	const audioAttrs = `apptrol.component=audio error.type=audio_change_failed exception.message="not connected to the audio server"`
+	const lostAttrs = `apptrol.component=audio error.type=audio_connection_lost exception.message="connection lost"`
+	const serverAttrs = `apptrol.component=audio apptrol.audio.server="pulseaudio 17.0"`
+	const mixerAttrs = "apptrol.component=mixer apptrol.layout=default apptrol.control=slider1 " +
+		"apptrol.app.id=apptrol-test-a apptrol.app.name=apptrol-test-a apptrol.app.type=app"
+	const soloAttrs = mixerAttrs + " apptrol.button=S1"
+	const warningAttrs = mixerAttrs + " apptrol.solo.app_state=not_running"
+
+	// The solo check names both test streams; the stub's default data holds
+	// only tone A, so its scenarios get sink inputs with both.
+	bothTones := "Sink Input #97\n" +
+		"\tDriver: PipeWire\n" +
+		"\tVolume: front-left: 65536 / 100%\n" +
+		"\tMute: no\n" +
+		"\tCorked: no\n" +
+		"\tapplication.name = \"apptrol-test-a\"\n" +
+		"\n" +
+		"Sink Input #99\n" +
+		"\tDriver: PipeWire\n" +
+		"\tVolume: front-left: 32768 / 50%\n" +
+		"\tMute: no\n" +
+		"\tCorked: no\n" +
+		"\tapplication.name = \"apptrol-test-b\"\n"
+
+	// A window is one fake journal the stub journalctl answers with, and
+	// what the documented check must report about it.
+	type window struct {
+		name       string
+		journal    string
+		sinkInputs string // "" keeps the stub's default stream data
+		code       int
+		want       []string
+	}
+	for _, ck := range []struct {
+		name      string
+		caseFile  string
+		quoted    string // the documented arguments, byte for byte as the case file quotes them
+		args      []string
+		scenarios []window
+	}{
+		{
+			name:     "state",
+			caseFile: "state.md",
+			quoted: "check --allow-errors --expect-log 'lost the connection to the audio server' " +
+				"--expect-log '" + connected + "'",
+			args: []string{
+				"--allow-errors",
+				"--expect-log", "lost the connection to the audio server",
+				"--expect-log", connected,
+			},
+			scenarios: []window{
+				{
+					name: "the not-connected error text does not satisfy the reconnect (text)",
+					journal: textLine("ERROR", "lost the connection to the audio server; reconnecting", lostAttrs) +
+						textLine("DEBUG", "audio change not applied", audioAttrs),
+					code: 1,
+					want: []string{
+						"SKIP errors: ERROR lines allowed for this step",
+						"PASS expect-log: matched: lost the connection to the audio server",
+						"FAIL expect-log: not in the journal: " + connected,
+					},
+				},
+				{
+					name: "the not-connected error text does not satisfy the reconnect (logfmt)",
+					journal: logfmtLine("error", "lost the connection to the audio server; reconnecting", lostAttrs) +
+						logfmtLine("debug", "audio change not applied", audioAttrs),
+					code: 1,
+					want: []string{
+						"SKIP errors: ERROR lines allowed for this step",
+						"PASS expect-log: matched: lost the connection to the audio server",
+						"FAIL expect-log: not in the journal: " + connected,
+					},
+				},
+				{
+					name: "a reconnect satisfies it (text)",
+					journal: textLine("ERROR", "lost the connection to the audio server; reconnecting", lostAttrs) +
+						textLine("INFO", "connected to the audio server", serverAttrs),
+					code: 0,
+					want: []string{
+						"SKIP errors: ERROR lines allowed for this step",
+						"PASS expect-log: matched: lost the connection to the audio server",
+						"PASS expect-log: matched: " + connected,
+					},
+				},
+				{
+					name: "a reconnect satisfies it (logfmt)",
+					journal: logfmtLine("error", "lost the connection to the audio server; reconnecting", lostAttrs) +
+						logfmtLine("info", "connected to the audio server", serverAttrs),
+					code: 0,
+					want: []string{
+						"SKIP errors: ERROR lines allowed for this step",
+						"PASS expect-log: matched: lost the connection to the audio server",
+						"PASS expect-log: matched: " + connected,
+					},
+				},
+				{
+					name:    "a record embedded in a textual attribute does not satisfy it (text)",
+					journal: embedded("connected to the audio server"),
+					code:    1,
+					want:    []string{"FAIL expect-log: not in the journal: " + connected},
+				},
+				{
+					name:    "a msg-shaped attribute value does not satisfy it (logfmt)",
+					journal: msgShaped("connected to the audio server"),
+					code:    1,
+					want:    []string{"FAIL expect-log: not in the journal: " + connected},
+				},
+			},
+		},
+		{
+			name:     "mute",
+			caseFile: "mute.md",
+			quoted: "check --expect-log '" + muted + "' --expect-log '" + unmuted +
+				"' --stream apptrol-test-a --source apptrol-test-mic",
+			args: []string{
+				"--expect-log", muted,
+				"--expect-log", unmuted,
+				"--stream", toneA,
+				"--source", "apptrol-test-mic",
+			},
+			scenarios: []window{
+				{
+					name:    "an unmute alone does not satisfy the mute expectation (text)",
+					journal: textLine("INFO", "unmuted outside Apptrol", mixerAttrs),
+					code:    1,
+					want: []string{
+						"FAIL expect-log: not in the journal: " + muted,
+						"PASS expect-log: matched: " + unmuted,
+					},
+				},
+				{
+					name:    "an unmute alone does not satisfy the mute expectation (logfmt)",
+					journal: logfmtLine("info", "unmuted outside Apptrol", mixerAttrs),
+					code:    1,
+					want: []string{
+						"FAIL expect-log: not in the journal: " + muted,
+						"PASS expect-log: matched: " + unmuted,
+					},
+				},
+				{
+					name:    "the solo variant does not satisfy the unmute expectation (text)",
+					journal: textLine("INFO", "unmuted outside Apptrol, but solo keeps it silent", mixerAttrs),
+					code:    1,
+					want: []string{
+						"FAIL expect-log: not in the journal: " + muted,
+						"FAIL expect-log: not in the journal: " + unmuted,
+					},
+				},
+				{
+					name:    "the solo variant does not satisfy the unmute expectation (logfmt)",
+					journal: logfmtLine("info", "unmuted outside Apptrol, but solo keeps it silent", mixerAttrs),
+					code:    1,
+					want: []string{
+						"FAIL expect-log: not in the journal: " + muted,
+						"FAIL expect-log: not in the journal: " + unmuted,
+					},
+				},
+				{
+					name:    "an outside mute and unmute satisfy it (text)",
+					journal: textLine("INFO", "muted outside Apptrol", mixerAttrs) + textLine("INFO", "unmuted outside Apptrol", mixerAttrs),
+					code:    0,
+					want: []string{
+						"PASS expect-log: matched: " + muted,
+						"PASS expect-log: matched: " + unmuted,
+						"PASS stream apptrol-test-a:",
+						"PASS source apptrol-test-mic:",
+					},
+				},
+				{
+					name:    "an outside mute and unmute satisfy it (logfmt)",
+					journal: logfmtLine("info", "muted outside Apptrol", mixerAttrs) + logfmtLine("info", "unmuted outside Apptrol", mixerAttrs),
+					code:    0,
+					want: []string{
+						"PASS expect-log: matched: " + muted,
+						"PASS expect-log: matched: " + unmuted,
+						"PASS stream apptrol-test-a:",
+						"PASS source apptrol-test-mic:",
+					},
+				},
+				{
+					name:    "a record embedded in a textual attribute does not satisfy it (text)",
+					journal: embedded("muted outside Apptrol"),
+					code:    1,
+					want:    []string{"FAIL expect-log: not in the journal: " + muted},
+				},
+				{
+					name:    "a msg-shaped attribute value does not satisfy it (logfmt)",
+					journal: msgShaped("muted outside Apptrol"),
+					code:    1,
+					want:    []string{"FAIL expect-log: not in the journal: " + muted},
+				},
+			},
+		},
+		{
+			name:     "solo",
+			caseFile: "solo.md",
+			quoted: "check --expect-log '" + soloOn + "' --expect-log 'solo moved' --expect-log 'solo off' " +
+				"--stream apptrol-test-a --stream apptrol-test-b",
+			args: []string{
+				"--expect-log", soloOn,
+				"--expect-log", "solo moved",
+				"--expect-log", "solo off",
+				"--stream", toneA,
+				"--stream", toneB,
+			},
+			scenarios: []window{
+				{
+					name:       "the inactive-app warning does not satisfy the solo-on expectation (text)",
+					journal:    textLine("INFO", "solo on an app that is not playing; every other app is silent", warningAttrs),
+					sinkInputs: bothTones,
+					code:       1,
+					want:       []string{"FAIL expect-log: not in the journal: " + soloOn},
+				},
+				{
+					name:       "the inactive-app warning does not satisfy the solo-on expectation (logfmt)",
+					journal:    logfmtLine("info", "solo on an app that is not playing; every other app is silent", warningAttrs),
+					sinkInputs: bothTones,
+					code:       1,
+					want:       []string{"FAIL expect-log: not in the journal: " + soloOn},
+				},
+				{
+					name: "all three transitions satisfy it (text)",
+					journal: textLine("INFO", "solo on", soloAttrs) +
+						textLine("INFO", "solo moved", soloAttrs) +
+						textLine("INFO", "solo off", soloAttrs),
+					sinkInputs: bothTones,
+					code:       0,
+					want: []string{
+						"PASS expect-log: matched: " + soloOn,
+						"PASS expect-log: matched: solo moved",
+						"PASS expect-log: matched: solo off",
+						"PASS stream apptrol-test-a:",
+						"PASS stream apptrol-test-b:",
+					},
+				},
+				{
+					name: "all three transitions satisfy it (logfmt)",
+					journal: logfmtLine("info", "solo on", soloAttrs) +
+						logfmtLine("info", "solo moved", soloAttrs) +
+						logfmtLine("info", "solo off", soloAttrs),
+					sinkInputs: bothTones,
+					code:       0,
+					want: []string{
+						"PASS expect-log: matched: " + soloOn,
+						"PASS expect-log: matched: solo moved",
+						"PASS expect-log: matched: solo off",
+						"PASS stream apptrol-test-a:",
+						"PASS stream apptrol-test-b:",
+					},
+				},
+				{
+					name:       "a record embedded in a textual attribute does not satisfy it (text)",
+					journal:    embedded("solo on"),
+					sinkInputs: bothTones,
+					code:       1,
+					want:       []string{"FAIL expect-log: not in the journal: " + soloOn},
+				},
+				{
+					name:       "a msg-shaped attribute value does not satisfy it (logfmt)",
+					journal:    msgShaped("solo on"),
+					sinkInputs: bothTones,
+					code:       1,
+					want:       []string{"FAIL expect-log: not in the journal: " + soloOn},
+				},
+			},
+		},
+	} {
+		if !strings.Contains(string(readRepoFile(t, "docs", "testing", "cases", ck.caseFile)), ck.quoted) {
+			t.Errorf("%s does not quote its documented check as:\n%s", ck.caseFile, ck.quoted)
+		}
+		for _, sc := range ck.scenarios {
+			t.Run(ck.name+"/"+sc.name, func(t *testing.T) {
+				e := newScriptEnv(t)
+				e.write(t, e.journalFile, sc.journal, 0o644)
+				if sc.sinkInputs != "" {
+					e.write(t, e.sinkInputs, sc.sinkInputs, 0o644)
+				}
+				out, code := e.run(t, "release-helper.sh", append([]string{"check", "--since", "cursor-1"}, ck.args...)...)
+				if code != sc.code {
+					t.Errorf("check exited %d, want %d:\n%s", code, sc.code, out)
+				}
+				for _, want := range sc.want {
+					if !strings.Contains(out, want) {
+						t.Errorf("check output lacks %q:\n%s", want, out)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestReleaseHelperCheckNeedsACursor checks check's guard: with no --since and
 // no cursor saved by mark, it refuses instead of reading the whole journal.
 func TestReleaseHelperCheckNeedsACursor(t *testing.T) {

@@ -60,7 +60,10 @@ Was: H-15, H-16, H-17, H-18, H-19, H-48
   do the two restarts and fix, then
   `docs/testing/release-helper.sh check --allow-errors --expect-log 'invalid configuration; waiting for a valid one' --expect-log 'saved state kept until a valid configuration is loaded' --expect-log 'saved state applied' --stream apptrol-test-a --stream apptrol-test-b`
 - [ ] Around the PipeWire restart: `docs/testing/release-helper.sh mark`, restart PipeWire,
-  then `docs/testing/release-helper.sh check --allow-errors --expect-log 'lost the connection to the audio server' --expect-log 'connected to the audio server'`
+  then `docs/testing/release-helper.sh check --allow-errors --expect-log 'lost the connection to the audio server' --expect-log '^[^"]*apptrol(\[[0-9]+\])?: (DEBUG|INFO|WARN|ERROR) connected to the audio server( [a-z.]+=|$)|(^| )msg="connected to the audio server"( |$)'` →
+  the reconnect is matched on the full log message — the record at the start of the journal
+  line (text format) or the message field (logfmt) — so neither the `not connected` error
+  text nor a message-like value inside an attribute can satisfy it (#342)
 
 **Result:** Pass / Fail / Blocked
 **Notes:** Edit `config.toml` in place for the `STATE-08` invalid-config restart step; applying a new fixture clears `state.json`.

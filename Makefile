@@ -19,7 +19,7 @@ COVERAGE_MIN ?= 75
 GO_LICENSES := github.com/google/go-licenses/v2@v2.0.1
 
 # The workflow pins mirror this version (QA-01, ADR 0013).
-override GORELEASER_VERSION := v2.20.6
+override GORELEASER_VERSION := v2.20.7
 
 .PHONY: all check check-portable appstream build test test-audio test-desktop test-launcher cover vet fmt lint vulncheck third-party-licenses snapshot release-check clean help
 

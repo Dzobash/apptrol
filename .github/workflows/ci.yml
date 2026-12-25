@@ -295,7 +295,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: v2.20.6
+          version: v2.20.7
           install-only: true
       - name: Check .goreleaser.yaml
         run: make release-check
