@@ -941,10 +941,14 @@ GNOME lock-screen behaviour on versions other than 47.0.
   `locked`/`inactive`/`unknown`** (amending OD-1 B entry items 2–3 and the reply-table
   marking rules to exempt it alongside LED-12), and is withdrawn via
   `CloseNotification` (with outstanding calls marked for reply-table row 4) when the
-  fault clears or is superseded. If the notification was shown and is gone (closed or
-  expired) while the fault still lasts, the first rejected microphone open
-  (ADR 0054 §4) shows it once more — at most one repeat per fault; while still visible
-  (or before 2 s), nothing is sent again. Possible limit (unverified, checked in the
+  fault clears or is superseded. If the fault is due and the first notification could
+  not be shown (no daemon yet or error reply), rejected opens keep trying whenever no
+  copy is visible or still outstanding (including a call past its timeout under the
+  reply table) until one is confirmed shown, without spending the repeat. Once
+  confirmed shown and gone (closed or expired) while the fault still lasts, the first
+  rejected microphone open (ADR 0054 §4) shows it once more — at most one repeat per
+  fault; while still visible or outstanding (or before 2 s), nothing is sent again.
+  Possible limit (unverified, checked in the
   GNOME trial): detecting "gone" relies on `NotificationClosed`, so if GNOME Shell
   moves an expired banner to its message list without that signal, the repeat will not
   show (owner decision if confirmed). Detection is OS write acceptance only (not

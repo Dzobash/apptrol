@@ -949,8 +949,9 @@ wait on it. Each PR adds manual test cases for what it makes visible.
 
 - 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
   2026-12-25) amends §3's release rule and §11's `LED-11` wording for one case:
-  while the controller is connected and owned, releasing S in `mode = "cough"` while M
-  is not muted is gated on a direct M-on write (Option A with cough model A1). When
+  while the controller is connected and owned, releasing S in `mode = "cough"` while
+  `held[S]` is still set and M is not muted is gated on a direct M-on write (Option A
+  with cough model A1). When
   that write fails, the cough ends (`held[S]` clears), but reopening the microphone is
   withheld and the column is latched muted as a saved user mute (`m.muted[c] = true`)
   until a fresh M press whose direct M-on write succeeds; a cough ended by disconnect,

@@ -21,7 +21,7 @@ At a glance:
 | D1 | Tray level and priority-table slot | A: `Warning` (yellow `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
 | D2 | Notification urgency, `expire_timeout` and lock screen | A: normal urgency, daemon default `expire_timeout`, dismissible, unchanged across `locked`/`inactive`/`unknown` | 2 |
 | D3 | When do the notification and tray line appear? | A: after 2 s without a complete frame delivered (both surfaces share that moment); section 4's mic gate is immediate | 1 |
-| D4 | Rejected microphone open while the fault lasts | A: if the notification was shown and is gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |
+| D4 | Rejected microphone open while the fault lasts | A: if the notification was not yet confirmed shown (no daemon / error), try again on the next rejected open; once shown and gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |
 | §4 | Deliberate microphone open while M-on cannot be sent *(2026-12-19)* | Option A with cough model A1: reject the open per press via direct M-on write; latch cough S release and reload opens as saved user mutes | 4 |
 
 ## Context
@@ -98,12 +98,14 @@ The service — which owns the LED driver, clocks and I/O (ADR 0015) — disting
   never disagree. Section 4's microphone gate is **not** delayed by this timer: it
   depends only on that action's own direct M-on write. `driver.go`'s exponential
   backoff retries land at about 0.1 s, 0.3 s, 0.7 s, 1.5 s and 3.1 s after the first
-  failure, so a controller that recovers at 1.6 s still triggers the warning at 2 s
-  until the 3.1 s retry delivers a complete frame and clears it — an accepted
-  consequence of keeping the existing backoff schedule.
+  failure when writes fail immediately, or about 0.1 s, 0.4 s, 0.9 s, 1.8 s and 3.5 s
+  when each write hits the 100 ms timeout; in either case a controller that recovers
+  after the fourth retry (e.g. at 1.6 s or 1.9 s) still triggers the warning at 2 s
+  until the fifth retry (~3.1 s or ~3.5 s) delivers a complete frame and clears it — an
+  accepted consequence of keeping the existing backoff schedule.
   - *Rejected alternative (D3 B):* warn at the first failed write. *Cost:* warns and
-    pops up on tiny transient hiccups that `driver.go`'s early retries (at about 0.1 s,
-    0.3 s, 0.7 s and 1.5 s) resolve within 2 s.
+    pops up on tiny transient hiccups that `driver.go`'s first four retries (within 2 s:
+    ~0.1–1.5 s on immediate errors, or ~0.1–1.8 s on 100 ms timeouts) resolve.
 - **Cleared only on verified frame recovery:** one complete active `Draw()` frame
   delivered with no failed and no pending writes — the same moment
   `internal/leds/driver.go` resets its whole-frame backoff — ends the fault (cancelling
@@ -136,7 +138,8 @@ Draw() non-unplug failure ── fault opens (2 s service timer starts; mic gate
   └── 2 s without a complete Draw()     ──▶ fault becomes DUE:
                                               • tray Warning line active (section 3)
                                               • desktop notification sent once (section 2)
-        ├── rejected mic open after popup shown & gone ──▶ notification shown once more (max 1 repeat)
+        ├── rejected mic open before any popup confirmed shown (none outstanding) ──▶ retry send (repeat untouched)
+        ├── rejected mic open after popup confirmed shown & gone (none outstanding) ──▶ shown once more (max 1 repeat)
         └── complete active Draw() / disconnect / release / shutdown
                                         ──▶ fault ends: tray line cleared, notification withdrawn
 ```
@@ -171,19 +174,32 @@ the logs.
   - **Before 2 s (fault open, not yet due):** a rejected open (section 4) is only
     logged; nothing is sent and the repeat budget is untouched. If the fault lasts to
     2 s, the normal warning follows.
-  - **While still visible (or in flight):** while a stored notification id is live on
-    the current owner for this fault, or a `Notify` call for it is currently in flight,
-    a rejected open sends nothing (logged only).
-  - **After the notification was shown and is gone:** if the initial notification for
-    this fault was confirmed delivered and is now gone — `NotificationClosed` arrived
-    for it (expired, dismissed, or closed externally, including reply-table row 3), or
-    the daemon owner was replaced / session bus reconnected — while the fault still
-    lasts (still due), the **first** rejected open after that sends the notification
-    **once more** (`replaces_id = 0`). That is **at most one repeat per fault**; any
-    further rejected open during the same fault is only logged. *(Conservative reading:
-    if the initial send at 2 s was never confirmed delivered — no daemon, error or
-    timeout — it was not "shown", so a rejected open does not stack another call behind
-    an unanswered one.)* **Possible limit (unverified):** detecting "gone" relies on
+  - **While still visible or awaiting its reply:** while a stored notification id is
+    live on the current owner for this fault, or any `Notify` call for this fault is
+    still **outstanding** under ADR 0052 (from send until its reply arrives, its owner
+    is replaced or the session bus reconnects — a call past its timeout remains
+    outstanding until one of those happens, handled by ADR 0052's reply table), a
+    rejected open sends nothing (logged only), so no duplicate is stacked behind a
+    timed-out call.
+  - **If not yet confirmed shown (decided 2026-12-25: Option A):** if the fault is due
+    and the initial notification could not be shown (no daemon yet, or a D-Bus error
+    reply — leaving no stored id and no outstanding call), the next rejected open tries
+    to show it (`replaces_id = 0`). Rejected opens keep trying whenever no notification
+    is visible or outstanding until one is confirmed shown (reply-table row 5 stores an
+    id, or row 3 reports it closed before its reply). Attempts that were not shown do
+    **not** use up the one-repeat budget.
+    - *Rejected alternative (Option B — log only when initial send failed):* never
+      retry on rejected opens if the initial send failed. *Cost:* a fault that becomes
+      due at login, before the notification service is running, would leave later M
+      presses silently blocked without any popup even after the desktop is ready.
+  - **After the notification was confirmed shown and is gone:** once a notification for
+    this fault was confirmed shown and is now gone — `NotificationClosed` arrived for
+    it (expired, dismissed, or closed externally, including reply-table row 3), or the
+    daemon owner was replaced / session bus reconnected — and no call for this fault is
+    outstanding while the fault still lasts (still due), the **first** rejected open
+    after that sends the notification **once more** (`replaces_id = 0`). That is **at
+    most one repeat per fault**; any further rejected open during the same fault is
+    only logged. **Possible limit (unverified):** detecting "gone" relies on
     `NotificationClosed`. GNOME Shell may move an expired banner into its message list
     without emitting `NotificationClosed`; if so, the repeat would not show. Checked in
     the GNOME trial; if confirmed, any change is an owner decision.
@@ -232,10 +248,12 @@ menu, no click action, no dependence of the notification on the tray. The Status
 "confirmed muted" (LED-04, ADR 0051 §3.1). A deliberate open on a microphone column —
 pressing M in `mode = "mute"` while muted only by M (during a cough, pressing M clears
 `m.muted[c]` while `effectiveMute` stays true, so nothing opens), pressing M in
-`mode = "hold_to_talk"` to start a hold, **releasing S** in `mode = "cough"` **while M
-is not muted** (pressing S mutes and wants M dark, ADR 0020 §3, INPUT-02; releasing S
-while M is already muted is not an open), or a config reload that would make a muted
-mic live — wants M lit. If that M-on write fails, M stays dark while the mic goes live.
+`mode = "hold_to_talk"` to start a hold, **releasing S** in `mode = "cough"` **while
+`held[S]` is still set and M is not muted** (pressing S mutes and wants M dark, ADR
+0020 §3, INPUT-02; releasing S while M is already muted, or after a device switch or
+other event already ended the cough and cleared `held[S]`, is not an open and changes
+nothing), or a config reload that would make a muted mic live — wants M lit. If that
+M-on write fails, M stays dark while the mic goes live.
 
 **Decided (2026-12-19, after a five-model council): Option A with cough model A1.**
 While the controller is connected and owned (not unplugged and not released, SVC-09),
@@ -243,7 +261,11 @@ a deliberate microphone open is rejected when that column's M-on cannot be sent;
 mic stays muted and recovery never opens it by itself. **This gate is immediate and
 per-press:** it is **not** delayed by section 1's 2 s timer, and the open goes ahead
 exactly when that action's own direct M-on write succeeds — never because an earlier
-fault cleared.
+fault cleared. **Unplug errors on direct M-on:** if the direct M-on write returns an
+unplug error (`rawmidi.ErrNotConnected`, `ENODEV` or `EOF`, section 1's classification),
+it is **not** an LED write fault — do not latch `m.muted[c] = true` and do not log
+`microphone open rejected; LED output is failing`; the cough or open ends as it does
+today for a disconnected controller.
 
 **Cough model A1 (decided).** When releasing S at the end of a cough cannot get M-on,
 the cough still ends (`held[S]` clears) and the column is latched muted as a saved user
@@ -267,21 +289,26 @@ mic.
    backoff (`retryAt`, up to 3.2 s), a gated open never waits out the backoff or queues
    behind recovery: it makes the single direct M-on write of rule 1. A failed direct
    M-on write does not itself open a fault or change the driver's retry schedule
-   (`retryAt`/`retryDelay`), and its success does not reset the backoff. On a failed
-   direct M-on write, the service **MUST** then call one normal `Draw()` in the same
-   event-loop turn. Because rule 1 deleted M's `sent` entry, that frame writes M's
-   current pattern again: on an idle controller with no fault open yet, if it fails,
-   the fault opens and the 2 s timer starts; during backoff `Draw()` skips immediately
-   because the fault is already open. Worst-case event-loop cost of a rejected open is
-   therefore **two bounded writes** — about **204 ms** (each at most one 2 ms
-   `defaultLEDGap` plus 100 ms `defaultLEDWriteTimeout`): the direct M-on attempt plus
-   the follow-up `Draw()` write when idle (or one write, about 102 ms, during backoff).
+   (`retryAt`/`retryDelay`), and its success does not reset the backoff. On a
+   non-unplug failed direct M-on write, the service **MUST** then call one normal
+   `Draw()` in the same event-loop turn. Because rule 1 deleted M's `sent` entry, that
+   frame writes M's current pattern again: on an idle controller with no fault open
+   yet, if it fails, the fault opens and the 2 s timer starts; during backoff `Draw()`
+   skips immediately because the fault is already open. Worst-case event-loop cost of a
+   single-column rejected open is therefore **two bounded writes** — about **204 ms**
+   (each at most one 2 ms `defaultLEDGap` plus 100 ms `defaultLEDWriteTimeout`): the
+   direct M-on attempt plus the follow-up `Draw()` write when idle (or one write, about
+   102 ms, during backoff). A configuration reload that would open several microphone
+   columns costs up to one direct bounded write per gated column plus the follow-up
+   `Draw()`.
 3. **Every rejected open is logged** at warning level as one fixed message:
    `microphone open rejected; LED output is failing`, carrying LOG-14's existing
    attributes (layout, control, app, button) and `error.type=led_failed` (LOG-12) — no
-   new attribute keys. For desktop feedback on a rejected open, section 2's one-repeat
-   rule (D4 A) applies: before 2 s log only; while the fault is due and the
-   notification was shown and is gone, the first rejected open shows it once more.
+   new attribute keys (unplug errors are not LED faults and do not log this record).
+   For desktop feedback on a rejected open, section 2's rule (D4 A) applies: before 2 s
+   log only; while the fault is due and none is visible or outstanding, retry until one
+   is confirmed shown (without spending the repeat), then show at most one repeat once
+   confirmed shown and gone.
 4. **Other open paths are covered.** `S` held → `M` press → `S` release during a fault
    still gates the S release and latches `m.muted[c] = true` (A1). While the controller
    is connected and owned, any configuration reload that would make a muted microphone
@@ -293,8 +320,9 @@ mic.
    (no latch and no `LED output is failing` record). A microphone removed from the
    layout or moved to a knob by the reload has no M LED and follows INPUT-09 as today.
 
-- **No queued unmute and no lingering intent.** The one or two bounded writes finish
-  within the same event-loop turn, so no open intent outlives that event. Clearing the
+- **No queued unmute and no lingering intent.** The direct write per gated column (and
+  the follow-up `Draw()` of rule 2 on failure) finish within the same event-loop turn,
+  so no open intent outlives that event. Clearing the
   fault never opens a microphone spontaneously (including while a `hold_to_talk` M is
   still held); a fresh action whose direct M-on write succeeds is required. A rejected
   `hold_to_talk` M press **MUST NOT** leave `held[M]` set (otherwise the next
@@ -320,9 +348,10 @@ mic.
   - **Non-release cough endings (INPUT-07):** a cough ended by disconnect, release,
     device switch or stop stays ungated and reopens the microphone as today.
 - **Costs and architecture:** when M-on fails, deliberate opens are rejected until a
-  fresh action's M-on write succeeds; healthy-path opens add one direct write (~1–2 ms
-  typical, ≤ 102 ms worst case), and a rejected open on an idle controller costs at
-  most two bounded writes (~204 ms: direct M-on plus follow-up `Draw()`). The mixer
+  fresh action's M-on write succeeds; healthy-path opens add one direct write per gated
+  column (~1–2 ms typical, ≤ 102 ms worst case), and a rejected open on an idle
+  controller costs up to one direct write per gated column plus the follow-up `Draw()`
+  (~204 ms worst case for one column). The mixer
   stays pure and the service owns clocks and I/O (ADR 0015): the service gates the
   event synchronously within the same event-loop turn before applying the open in the
   mixer. Exit cost: relaxing the gate is one condition, but changing shipped press
@@ -343,13 +372,15 @@ mic.
 
 Applied with acceptance on 2026-12-25:
 
+- **ADR 0020** (`docs/adr/0020-microphone-column-buttons.md`): dated note amending
+  §1–§3 for the per-press M-on gate, A1 cough latch and talk-over interaction.
 - **ADR 0051** (`docs/adr/0051-the-controllers-led-language.md`): dated note amending
   §3's release rule and §11's `LED-11` for A1's gated cough S release.
 - **ADR 0052** (`docs/adr/0052-on-screen-display.md`): dated note adding this fault to
   problem notifications (normal urgency, daemon default `expire_timeout`, 2 s due
   delay, unchanged across `locked`/`inactive`/`unknown` — amending OD-1 B entry items
-  2–3 and the reply-table marking rules — withdrawn on clear/supersession, at most one
-  repeat on rejected open after shown and gone).
+  2–3 and the reply-table marking rules — withdrawn on clear/supersession, retry on
+  rejected open until confirmed shown, then at most one repeat once shown and gone).
 - **ADR 0053** (`docs/adr/0053-status-tray-icon.md`): dated note adding the 2 s-delayed
   `Warning` condition (`Controller LED output is failing`), priority slot after
   `controller_missing` and before `reload_rejected`, immediate supersession on
@@ -357,8 +388,9 @@ Applied with acceptance on 2026-12-25:
   `led_output_failing`.
 - **`docs/requirements.md`:** planned Phase 1.7 rows `LED-13`, `LED-14` and `OSD-31`
   added (`LED-12` stays reserved for ADR 0051 / #100); `TRAY-02`, `TRAY-03`, `TRAY-07`,
-  `OSD-17`, `OSD-19`, `OSD-20` updated; planned ADR 0054 notes added to `LED-04`,
-  `LED-11`, `INPUT-02`, `INPUT-04`, `INPUT-05`, `STATE-01` and `STATE-03`.
+  `OSD-05`, `OSD-17`, `OSD-19`, `OSD-20` updated; planned ADR 0054 notes added to
+  `MUTE-01`, `LED-04`, `LED-11`, `INPUT-02`, `INPUT-04`, `INPUT-05`, `STATE-01` and
+  `STATE-03`.
 - **`docs/roadmap.md`** and **`docs/adr/README.md`**: Phase 1.7 updated (built after
   #100, #346 and #31) and index status set to Accepted.
 - **`docs/log-attributes.md`** is checked against `internal/logattr` by
@@ -381,23 +413,30 @@ Applied with acceptance on 2026-12-25:
   notification untouched (never withdrawn, replaced or re-sent).
 - **One repeat on rejected open:** a rejected open before 2 s is logged only (no popup,
   repeat budget untouched; normal popup still fires at 2 s if the fault lasts). While
-  the popup is visible (stored id live or call in flight), a rejected open sends
-  nothing. Once the popup was shown and is gone (closed or expired), the first rejected
-  open sends it once more; a second rejected open in the same fault is logged only.
+  the popup is visible (stored id live) or a call is still outstanding (including past
+  its call timeout), a rejected open sends nothing. If the initial send at 2 s failed
+  (no daemon or error reply), the next rejected open tries to show it without using up
+  the repeat budget until one is confirmed shown. Once confirmed shown and gone (closed
+  or expired), the first rejected open sends it once more; a second rejected open in
+  the same fault is logged only.
 - **Immediate per-press mic gate and idle controller:** a deliberate open is gated
   immediately (even before 2 s) on its own direct M-on write; on an idle controller
   with no fault open yet, a failed direct M-on write deletes M's `sent` entry and
   triggers one normal `Draw()` in the same event-loop turn, which opens the fault and
   starts the 2 s timer if it fails (during backoff `Draw()` skips). Recovery never
   opens spontaneously; a rejected `hold_to_talk` M press does not leave `held[M]` set
-  (so a later `applyChange` does not open the mic); cough S release while M is muted is
-  not an open, while M is unmuted is gated and latches `m.muted[c] = true` (saved); a
-  cough ended by disconnect, release, device switch or stop stays ungated (INPUT-07).
-  Gated config-reload opens latch `m.muted[c] = true` only while connected and owned
-  and only for microphones on a slider column after the reload (disconnected/released
-  reloads and microphones removed or moved to a knob behave as today). Mute,
-  `hold_to_talk` re-mute, app/output controls, volume moves, solo, standalone S
-  `talk_over`, guard defence and `AudioSnapshot` recovery never wait on MIDI.
+  (so a later `applyChange` does not open the mic); cough S release while M is muted,
+  or after a device switch or other event already cleared `held[S]`, is not gated and
+  changes nothing, while S release with `held[S]` set and M unmuted is gated and
+  latches `m.muted[c] = true` (saved); a cough ended by disconnect, release, device
+  switch or stop stays ungated (INPUT-07). An unplug error (`ErrNotConnected`,
+  `ENODEV`, `EOF`) on the direct M-on write is not an LED fault (no latch, no
+  `LED output is failing` log; ends as for a disconnected controller). Gated
+  config-reload opens latch `m.muted[c] = true` only while connected and owned and only
+  for microphones on a slider column after the reload (disconnected/released reloads
+  and microphones removed or moved to a knob behave as today). Mute, `hold_to_talk`
+  re-mute, app/output controls, volume moves, solo, standalone S `talk_over`, guard
+  defence and `AudioSnapshot` recovery never wait on MIDI.
 - **Disconnect, release, unplug windows:** disconnect supersedes immediately (before or
   after 2 s) with no 5 s grace; `rawmidi.ErrNotConnected` and `ENODEV`/`EOF` in the
   unplug windows do not open a fault; release clears/suppresses with no tray condition;
