@@ -944,5 +944,8 @@ GNOME lock-screen behaviour on versions other than 47.0.
   fault clears or is superseded. If the notification was shown and is gone (closed or
   expired) while the fault still lasts, the first rejected microphone open
   (ADR 0054 §4) shows it once more — at most one repeat per fault; while still visible
-  (or before 2 s), nothing is sent again. Detection is OS write acceptance only (not
+  (or before 2 s), nothing is sent again. Possible limit (unverified, checked in the
+  GNOME trial): detecting "gone" relies on `NotificationClosed`, so if GNOME Shell
+  moves an expired banner to its message list without that signal, the repeat will not
+  show (owner decision if confirmed). Detection is OS write acceptance only (not
   LED mode `"Internal"`, a broken LED, or a controller that accepts writes and hangs).
