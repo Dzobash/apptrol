@@ -130,8 +130,8 @@ in a single second-user round-trip (plus one quick cancel-back check for
   few times, press ▶, press ■ and press R1
 - [ ] From that same login screen, log in as the second user; press M1 and move slider 1;
   then *Switch user* back to the login screen and log in as yourself again; press ▶
-- [ ] Set `[controller] at_login_screen = "release"`, save; *Switch user* to the login
-  screen, move slider 1, then cancel back to your session
+- [ ] Set `[controller] at_login_screen = "release"`, save; run `date +%T` and note the
+  time; *Switch user* to the login screen, move slider 1, then cancel back to your session
 - [ ] If an SSH server is installed: while logged in at the desk, log in as the second user
   over SSH (`ssh <second user>@localhost`) and start its Apptrol; use the controller
 
@@ -153,6 +153,14 @@ in a single second-user round-trip (plus one quick cancel-back check for
   every transition is logged with `apptrol.seat.front=other_user` / `login_screen` (and
   `check` verifies no `ERROR` lines, permission errors or busy errors); also verify
   `TC-SVC-001`'s `status line sent` order in the journal
+- [ ] For the `release` cancel-back, run
+  `journalctl --user -u apptrol --since <time noted before it> | grep -E 'controller (released|disconnected|connected)|controller\.grace='` →
+  `controller released`, then `controller connected` (in records and status lines), and no
+  `controller disconnected`: a deliberate release is no disconnect, even when you cancel
+  back at once (SVC-09). If the controller was not ready at once, the retry before the
+  connect is a `DEBUG` line with `apptrol.controller.grace=taken_back` (SVC-11). The exact
+  Release/Take race cannot be forced by hand; the fake-controller tests in
+  `internal/controller/rawmidi` cover it
 - [ ] The second user's log since the noted time (as an administrator:
   `journalctl _SYSTEMD_USER_UNIT=apptrol.service _UID=<id>`) has no `ERROR` either; at
   debug it may have `controller not accessible yet` with `apptrol.controller.grace=started`
