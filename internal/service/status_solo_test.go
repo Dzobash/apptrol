@@ -1,7 +1,9 @@
 package service
 
 import (
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
@@ -202,4 +204,84 @@ func TestSVC13_DESK02_StatusSoloClearsStalePlayerOnBusDisconnect(t *testing.T) {
 	})
 	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 2})
 	e.waitStatus(statusLine("controller connected · solo on slider 2 (Browser not playing)"))
+}
+
+// A configured display name with embedded line breaks or control characters
+// must still produce a single readable Status line without altering the name
+// kept in the mixer or config (SVC-13, ADR 0007).
+func TestSVC13_StatusSoloKeepsMultilineNamesOnOneLine(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rawName  string
+		wantName string
+	}{
+		{name: "line feed", rawName: "Player\nOne", wantName: "Player One"},
+		{name: "carriage return and crlf", rawName: "Player\rTwo\r\n\nThree", wantName: "Player Two Three"},
+		{name: "unicode with line break", rawName: "Café\nМузыка 🎵", wantName: "Café Музыка 🎵"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := mixer.Setup{
+				Targets:     map[string]mixer.Target{"app": {Name: tc.rawName, Match: []string{"example"}}},
+				Assignments: map[mixer.Control]string{{Kind: mixer.Slider, Column: 5}: "app"},
+			}
+			f := &fakeStatus{}
+			s := &service{m: mixer.New(setup, mixer.State{Solo: 5}), connected: true, controls: 1, o: Options{Status: f}}
+
+			s.updateStatus()
+			wantPaused := statusLine("controller connected · solo on slider 5 (" + tc.wantName + " not playing)")
+			if got := f.last(); got != wantPaused {
+				t.Fatalf("paused status = %q, want %q", got, wantPaused)
+			}
+			if strings.ContainsFunc(f.last(), func(r rune) bool {
+				return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+			}) {
+				t.Fatalf("paused status contains a line break or control: %q", f.last())
+			}
+
+			// Duplicate suppression: a second update or unrelated stream must not resend.
+			s.m.Handle(mixer.StreamAdded{Stream: mixer.Stream{ID: 9, AppName: "unrelated"}})
+			s.updateStatus()
+			if got := len(f.list()); got != 1 {
+				t.Fatalf("after unchanged update: sent %d lines, want 1", got)
+			}
+
+			// Active playback drops the "not playing" suffix and sends once.
+			s.m.Handle(mixer.StreamAdded{Stream: mixer.Stream{ID: 1, AppName: "example"}})
+			s.updateStatus()
+			wantPlaying := statusLine("controller connected · solo on slider 5 (" + tc.wantName + ")")
+			if got := f.last(); got != wantPlaying {
+				t.Fatalf("playing status = %q, want %q", got, wantPlaying)
+			}
+			if got := len(f.list()); got != 2 {
+				t.Fatalf("after playback start: sent %d lines, want 2", got)
+			}
+
+			s.updateStatus()
+			if got := len(f.list()); got != 2 {
+				t.Fatalf("after duplicate playing update: sent %d lines, want 2", got)
+			}
+
+			if _, gotRaw, _ := s.m.SoloStatus(); gotRaw != tc.rawName {
+				t.Fatalf("mixer SoloStatus name = %q, want unchanged %q", gotRaw, tc.rawName)
+			}
+		})
+	}
+}
+
+// Every kind of line break and control becomes one space, and ordinary Unicode
+// (combining marks, right-to-left text, joined emoji) is kept as it is
+// (SVC-13, ADR 0007).
+func TestSVC13_OneLineNameRules(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"A\tB", "A B"},
+		{"A\u0085B", "A B"}, // NEL is a C1 control
+		{"A\u2028B\u2029C", "A B C"},
+		{"A\v\fB", "A B"},
+		{"\nA\n", "A"},
+		{"e\u0301 \u05E9\u05DC\u05D5\u05DD 👩‍💻", "e\u0301 \u05E9\u05DC\u05D5\u05DD 👩‍💻"},
+	} {
+		if got := oneLineName(tc[0]); got != tc[1] {
+			t.Errorf("oneLineName(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
 }

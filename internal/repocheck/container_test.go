@@ -1626,7 +1626,13 @@ func exists(path string) bool {
 // inside this checkout's .tmp/, and that runs.log keeps its lines and gains one
 // (QA-18, ADR 0034).
 func TestQA18_CleanRemovesOnlyKeptRunsAndLogs(t *testing.T) {
-	root := containerFixture(t)
+	// A checkout path holding the digits 999 must not trip the rejected-value
+	// check below: the parent is synthetic so the case is deterministic (QA-18).
+	parent := filepath.Join(t.TempDir(), "parent-999")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := containerFixtureAt(t, filepath.Join(parent, "checkout"), true)
 	gone := []string{
 		".tmp/run-AbCd1234/out/deep/file",
 		".tmp/run-Zz99Zz99/file",
@@ -1684,8 +1690,13 @@ func TestQA18_CleanRemovesOnlyKeptRunsAndLogs(t *testing.T) {
 	if unshares != 2 {
 		t.Errorf("want 2 folders removed through unshare, got %d: %s", unshares, calls)
 	}
+	// The checkout path may itself hold the digits 999, so scan only what the
+	// cleanup asked Podman for, with the path redacted: the rejection stays
+	// precise (no rejected flag value may reach Podman) without matching a
+	// parent path (QA-18).
+	asked := strings.ReplaceAll(string(calls), root, "<checkout>")
 	for _, forbidden := range []string{"create", "start", "--mount", "--privileged", "999"} {
-		if strings.Contains(string(calls), forbidden) {
+		if strings.Contains(asked, forbidden) {
 			t.Errorf("cleanup reached Podman with %q: %s", forbidden, calls)
 		}
 	}

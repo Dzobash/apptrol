@@ -111,15 +111,19 @@ The configuration file is checked once a second; after a change the loop reloads
 (CFG-06). File metadata is compared before contents are read:
 
 ```
-Linux:         inode + size + modification time ──► changed? ──► settle, read
-Other systems:        size + modification time ──► changed? ──► settle, read
+Linux:         inode + size + modification time + mode ──► changed? ──► settle, read
+Other systems:        size + modification time + mode ──► changed? ──► settle, read
 ```
 
 Linux retains the inode check, including replacements with equal size and time.
-Other systems use only size and modification time and can miss a replacement
-preserving both (NFR-11, ADR 0013). After a file it
-could not read, the watcher reads it again every second until it can: fixing the
-permissions changes none of those (#120). Its first check after start also settles and
+Other systems use only size, modification time and mode and can miss a replacement
+preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod, or an ACL change
+that alters the mode bits: size, modification time and inode all stay the
+same, so without them the transition would never be detected or logged (CFG-06,
+ADR 0013, #344). After a file it
+could not read, the watcher reads it again every second until it can: some permission
+fixes (a directory's search bit, an ACL entry that leaves the mode bits unchanged)
+change no stamp field (#120). Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
 metadata changes while the file is read, that read is dropped, and the file is read again
@@ -505,13 +509,19 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   changes:
 
   ```
-  connect ──► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
+  start or a connected attempt ends ──► AudioLost
+  connect or a full re-read ───────────► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
   later   ──► StreamAdded / StreamRemoved    a playback stream
               DeviceAdded / DeviceRemoved    an input
               OutputAdded / OutputRemoved    an output (also when its description changes)
               OutputMuteChanged              an outside output mute (own echoes filtered)
               DefaultInputChanged            the server's default microphone changed
   ```
+- The first `AudioLost` opens an outage, even when subscription or the initial read
+  failed. Failed dials send no event. The mixer retains its stream list for the
+  existing controls and Status text, but solo feedback treats it as unknown until
+  the next `AudioSnapshot`. Repeated losses in the same outage leave the mixer state
+  as it is (SVC-04, SOLO-08, ADR 0051).
 - Output devices (OUT-12, [ADR 0027](adr/0027-output-volume.md)): the adapter reports
   each sink's unique name and description; a volume-only change is not an event.
   Mute changes are reported separately, including when the description changes in the
@@ -652,6 +662,12 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   `$XDG_RUNTIME_DIR/bus`. Apptrol never starts a bus, and calls players with
   `FlagNoAutoStart`, so it never starts a service by accident (DESK-03). Without a bus,
   everything except media players keeps working; Apptrol reconnects (DESK-02).
+  The reconnect wait starts at 500 ms and doubles with each failure up to 30 s; it
+  resets to 500 ms only after a session has stayed up for `stableAfter` (5 s) after its
+  scan, not on every successful connect. The first loss of an outage is logged at ERROR
+  (`desktop_bus_lost`); repeated losses are logged at debug after the first error,
+  `session bus connection lost again; reconnecting`, until a stable session makes the
+  next loss an ERROR again (DESK-02, #328).
   When a connection breaks, the adapter reports it at once and the mixer forgets every
   player until the reconnect's snapshot. The playback LEDs (R and ▶) go dark, also while
   a stream still plays, and the solo Status line counts only uncorked streams as playing
@@ -666,7 +682,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   connection can own several player names on the same object: the adapter keeps every
   name per connection, so a change reaches all of them and one name going leaves the
   others followed. Signals reach the session in the order they arrive, also when it
-  falls behind (godbus's sequential signal handler) (MEDIA-01, ADR 0018, #254).
+  falls behind: the adapter uses its own ordered `dbus.SignalHandler` (`signalQueue`)
+  that appends directly on godbus's reader goroutine (`inWorker`) without blocking it
+  and without a second delivery goroutine, so every signal received before a scan reply
+  is immediately visible before the startup snapshot is built (MEDIA-01, MEDIA-07,
+  ADR 0018, #254, #277, #278).
 
   ```
   connection :1.7 owns  org.mpris.MediaPlayer2.a  and  org.mpris.MediaPlayer2.b
@@ -674,18 +694,178 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   b released (NameOwnerChanged b, :1.7 → "")  →  b removed; a still followed
   PropertiesChanged from :1.7 (Paused)   →  a: Paused
   ```
+  After the startup scan, a name that joins a followed connection is published with the
+  status the connection's other names hold, not the status its read returned: the read
+  is newer than the connection's changes still queued, and those then reach every name
+  in order, so the media keys and R still see which player started last (MEDIA-06,
+  MEDIA-07, #278). During the scan each name keeps its own read, as the other names were
+  read before the queued changes too; of two players started while the scan runs, the
+  order can be off until one of them changes again (ADR 0018, known limits).
+
+  ```
+  a paused;  queued: other player Playing, :1.7 Playing;  b taken by :1.7, read: Playing
+  b published Paused (as a)  →  other player Playing  →  a: Playing, b: Playing
+  ```
   At connect, the players already running are listed (`ListNames`, then `GetNameOwner`
-  and their properties for each). Every player's read (its `Identity`, `DesktopEntry` and
-  `PlaybackStatus` together) and every `GetNameOwner` has its own 2-second timeout, so a
-  player that does not answer is left out (a warning) without using up the time of the
-  players after it (MEDIA-01, #119).
+  and their properties for each). Each startup `GetNameOwner` and each player's
+  property-read batch (`Identity`, `DesktopEntry` and `PlaybackStatus`) has its own full
+  2-second timeout (`callTimeout`), and once `Identity` answers, the post-read
+  `GetNameOwner` confirmation runs on its own fresh 250 ms timeout (`confirmTimeout`),
+  so a player whose `Identity` does not answer is left out (a warning) after 2 seconds
+  without using up the time of the players after it, and one publish's combined
+  reply-wait budget is 2.25 seconds (`callTimeout + confirmTimeout`) (MEDIA-01, #119).
+  The read goes to the owner's unique name, not the player name, so a name that moved
+  to another program before the read cannot bring that program's status (MEDIA-01,
+  #278). A name belongs to one connection at a time, and a signal only changes the
+  names whose player is on the sender's connection (MEDIA-01, ADR 0018, #278).
+  The adapter subscribes to `NameOwnerChanged` before the scan, so changes from before
+  the scan are still queued when it ends. godbus numbers every signal and answer of a
+  connection in arrival order, and the bus sends them in the order it handled them, so
+  a change that arrived before one of the scan's answers is already in that answer.
+  Each name gets a fence: the number of the bus's answer to its `GetNameOwner`, also
+  `NameHasNoOwner`, or the `ListNames` answer's for any other name. A change numbered below its name's fence
+  is a replay and is skipped whole (debug `media player name change already seen;
+  skipped`): no removal, no read, no event, and a wait of the known owner goes on. This
+  also covers a name taken and released before the scan answered, whether `ListNames`
+  missed it or `GetNameOwner` answered `NameHasNoOwner`: its former owner is never
+  published, even while it still answers. After the fence the adapter remembers each
+  name's owner (the scan's answer, then the new owner of every change it applies, also
+  for a player that waits or does not answer; no owner for a name it does not hold),
+  and a change applies only when its old owner is that owner, as a second line. Only a
+  name whose owner the scan could not get (`GetNameOwner` failed otherwise) takes its first
+  change from any old owner, so that owner is not lost. Only the bus's own
+  `NameOwnerChanged`, with the sender `org.freedesktop.DBus`, counts: a client can send
+  one straight to Apptrol, which the bus delivers whatever the match rules say, and
+  such a copy is ignored (debug `media player name change not sent by the bus;
+  ignored`). No bus call is made for any of this (MEDIA-01, MEDIA-07, ADR 0018, #277,
+  #278).
+  The fence covers what happened before an answer. A change the adapter has not
+  handled yet, still queued behind the turn that reads a player, is caught by one more
+  `GetNameOwner` after each successful read, before the player is published: the
+  startup scan's, a new owner's and a retry's. It is asked after the read, so a
+  handover during the read is caught too. Property reads (`Identity`, `DesktopEntry`,
+  `PlaybackStatus`) keep their full 2-second timeout (`callTimeout`) on their own
+  context so replies arriving near the 2-second mark are not dropped, and `GetNameOwner`
+  then runs on its own fresh 250 ms timeout (`confirmTimeout`) created right before the
+  call is sent (the bus daemon itself answers `GetNameOwner` in well under a millisecond
+  on a healthy bus). Because confirmation starts fresh right before sending, neither a
+  slow player nor process descheduling during the property read can starve or skip
+  `GetNameOwner`, while keeping the combined reply-wait budget of one publish at 2.25
+  seconds (`callTimeout + confirmTimeout`) instead of ~4 seconds (two full 2-second
+  timeouts). These deadlines (2 seconds for reads, 250 ms for confirmation; 2.25
+  seconds combined) bound the reply waits of one publish — not the total time a queued
+  signal can wait, because process descheduling, a blocked send of an event to the
+  mixer, or a socket write blocked because the bus daemon stops reading the socket
+  (godbus sends messages synchronously under its output lock, so in that case the whole
+  session bus is stalled and every D-Bus client is affected) can extend how long a
+  queued signal waits. The bus handles one request at a time and sends its messages in
+  that order, so a change it handled before this answer is already queued, with a lower
+  number:
+  - the same owner: the player is published, and the answer becomes the name's fence,
+    so a handover and back during the read is skipped; once an accepted release of
+    that name is later processed on the ordered signal stream, its fence is dropped so
+    per-process names do not grow the fence table without bound (every signal older
+    than the fence has already passed on the ordered stream);
+  - another owner, or `NameHasNoOwner`: the player is not published (debug `media
+    player not published; its name has another owner now`); the known owner and the
+    fence stay, so the queued change from that owner still applies next and reads the
+    new owner, or ends the name;
+  - session ending — shutting down (the tracker's lifetime context is cancelled) or the
+    connection closed (its context is cancelled, which godbus does before it fails the
+    waiting calls): the player is not published, so an unconfirmed player is never
+    emitted during shutdown or from a closed connection before `DesktopDisconnected`
+    (DESK-02);
+  - the call failed on the connection itself (an error that is neither the bus's answer
+    nor a timeout, such as a failed write, which godbus reports without closing the
+    connection): the player is not published (debug `media player skipped; its owner is
+    unknown`) and the session ends, so Apptrol reconnects and its new scan finds the
+    player again (DESK-02). A failed owner question during the startup scan ends the
+    session the same way. A property read in `add` (`Identity`, `DesktopEntry`,
+    `PlaybackStatus`) that fails on the connection itself ends the session the same way
+    (debug `media player read failed on the session bus connection`), so the reconnect's
+    scan finds the player again; a reply decode error, where the call itself succeeded
+    but its answer did not store, stays with that one player and never ends the session
+    (DESK-02, #328, #344). Player events still waiting for room in the event channel are
+    dropped when the connection closes, so a full channel does not hold a closed
+    connection's event back for later. A close already seen always wins; one that
+    happens at the very moment the channel takes the event may let it go out, as one
+    sent an instant earlier would, and `DesktopDisconnected` follows it and resets the
+    players;
+  - an error the bus answered, or no answer within `confirmTimeout` (250 ms), while the
+    session is alive: the player is published (fail-open; debug `media player owner check
+    failed; publishing it`). Because confirmation creates its own fresh 250 ms context
+    right before sending `GetNameOwner`, neither a slow player nor descheduling during
+    the read can force fail-open on a healthy bus; fail-open remains only when the
+    session is alive and the bus daemon itself fails or does not answer `GetNameOwner`
+    within 250 ms, so player discovery does not die when the bus answers badly.
+
+  Before publishing the startup `PlayerSnapshot`, the scan also inspects the signals
+  already queued in `signalQueue` without blocking or removing them. Because
+  `signalQueue` appends synchronously on `inWorker` before later replies reach
+  `Call.Done`, every `NameOwnerChanged` the bus sent before the scan's last reply (as
+  well as any that arrived while a slow final read timed out) is already queued. Any
+  earlier-confirmed player whose queued bus-sent `NameOwnerChanged` passes `follows` is
+  dropped from the snapshot (debug `media player not published; its name has another
+  owner now`) while its known owner, fence, and queued signal remain untouched; the
+  session loop immediately processes the signal after the snapshot, emitting no
+  spurious `PlayerRemoved` and reading the new owner without delaying startup or
+  opening a new read window during snapshot construction (MEDIA-01, MEDIA-07, ADR 0018,
+  #277, #278).
+
+  ```text
+  bus:      "" → A,  A → B  (both queued)    scan: GetNameOwner(x) = B → x on B, fence after them
+  replay:   "" → A   before the fence → skipped    A is never published again
+            A → B    before the fence → skipped    B kept, not read twice
+  live:     B → C    old B  = B → applied          x removed from B, C read, x on C
+  forged:   B → D    sender :1.66, not the bus → ignored
+  ```
+  ```text
+  queued:  x "" → A,  x A → B     (A still answers through its unique name)
+  "" → A   applied: A read, GetNameOwner(x) = B → A not published
+  A → B    old A = known A → applied: x removed (no event, A was never published),
+           B read, GetNameOwner(x) = B → B published
+  ```
+  The session loop handles one signal or one due retry per turn and sends its events
+  before the next turn, so a release reaches the mixer as soon as it is handled. Within
+  a handover's turn, the old owner's `PlayerRemoved` goes out before the new owner is
+  read, so while that read and its owner check wait up to 2.25 seconds
+  (`callTimeout + confirmTimeout`), R cannot reach the old owner through the name it
+  lost; the new owner's `PlayerAdded` follows after its read and confirmation. A retry
+  reads only while its owner is still the known one, so a handover already handled ends
+  the wait; one still queued, also when the loop takes the retry first, is caught by the
+  owner check unless the bus daemon itself fails or stalls.
+  Three limits remain:
+  - **Changes made after confirmation** (as for every D-Bus client): a change the bus
+    handles after its answer to the owner check cannot be known yet. A player confirmed
+    by that answer is published, and until the change's signal is handled R's command
+    goes to that owner's connection; the change applies when its signal arrives. Nothing
+    on the client side can know a change the bus has not made yet.
+  - **Confirmation failure (fail-open):** when the session is still alive and the bus
+    daemon itself fails `GetNameOwner` (any error other than `NameHasNoOwner`) or does
+    not answer within its 250 ms timeout (`confirmTimeout`) — which the session bus
+    daemon normally never does, and neither a slow player read nor descheduling during
+    the read can cause on a healthy bus (and shutdown skips publishing instead) — the
+    adapter still publishes the player so discovery never breaks. With a handover
+    `A → B` (or release) already queued (for example when a retry or earlier acquisition
+    reads `A` first), `A` is published briefly and removed as soon as the queued handover
+    is processed; an R press in that brief window goes to `A`'s connection.
+  - **Blocked socket write, mixer send, or descheduling:** the context deadlines (2
+    seconds for reads, 250 ms for confirmation; 2.25 seconds combined) bound only the
+    reply waits of one publish. Process descheduling, a blocked send of an event to the
+    mixer, or a socket write blocked because the bus daemon stopped reading the socket
+    (godbus sends D-Bus calls synchronously under its output lock; in that case the whole
+    session bus is stalled and every D-Bus client is affected) can extend how long a
+    queued signal waits.
   A player can take its name a moment before it exports its object. When its
   `Identity` read answers that the object, interface or property is not there yet,
   the name waits in `pending` and is read again after 50, 100, 250 and 500 ms; then it
   is given up with the usual warning. The reads run on the session's own loop, between
   signals, driven by one timer, so a read and a signal never overlap; one waiting player
-  per turn, so a ready player's event goes out before the next read starts. Each read
-  that times out still holds the loop for its 2 seconds, as a first read does.
+  per turn, so a ready player's event goes out before the next read starts. An
+  `Identity` read that times out has a 2-second reply-wait budget (`callTimeout`,
+  skipping confirmation), and a publish whose optional reads and owner check both stall
+  has a combined 2.25-second reply-wait budget (`callTimeout + confirmTimeout`), as a
+  first read does.
   A name that goes or changes owner meanwhile ends its wait quietly (MEDIA-01,
   ADR 0018, #254).
 
@@ -695,19 +875,44 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   timer  →  read x: Identity, DesktopEntry, PlaybackStatus  →  PlayerAdded x
   ```
 - **Commands** (`Play`, `Pause`, `Stop`, `Next`, `Previous`) are sent without waiting;
-  a player that refuses is logged when its answer arrives.
+  a player that refuses is logged when its answer arrives. A `PlayerCommand` carries the
+  bus name and the unique name of the connection that owned it when the mixer chose the
+  command; the adapter sends it to the connection, and to the bus name only for a
+  player without one. R sends one command per program, so a name that moved to another
+  program before the mixer handled the handover must not take the command with it
+  (MEDIA-04, MEDIA-07, ADR 0018, #278). Unique names are unique only on one bus: Run
+  numbers each connection, every player and its commands carry that number, and
+  `Apply` drops a command from an earlier connection with a debug log. After a bus
+  restart a button press can still be queued before `DesktopDisconnected`, and the
+  new bus may have given the old unique name to another program (DESK-02, MEDIA-04,
+  ADR 0018, #278).
+
+  ```text
+  bus 1: player P is :1.5  →  restart  →  bus 2: another program is :1.5
+  R chosen for P (session 1), applied while session 2 runs  →  dropped
+  ```
 - **LEDs from players:** R and ▶ follow the players' `PlaybackStatus`, which arrives
   milliseconds after a command, not the audio stream, which apps pause only seconds
   later (ADR 0018, notes). They go dark only after a player has stayed `Paused` for
   500 ms, so the 60–100 ms pauses a browser makes while you seek with the mouse do not
   blink them (MEDIA-09, ADR 0033). The mixer has no clock: a pause it did not ask for
   requests an `After{Reason, Key, Seq}` wait with reason `WaitPlayerPause` and
-  the bus name as its key. The service runs a timer and returns `Elapsed` with
-  the same fields. The mixer accepts only the pending sequence for that reason
-  and key. Sequences come from one counter for all waits, so a player that comes
-  back under the same bus name never matches its predecessor's timer (ADR 0051).
-  A pause started by R or ▶ darkens the LEDs at once. Buttons always act on
-  the player's actual status.
+  the program's key: its D-Bus connection, or the bus name of a player without
+  one. The service runs a timer and returns `Elapsed` with the same fields. The
+  mixer accepts only the pending sequence for that reason and key. Sequences come
+  from one counter for all waits, so a player that comes back never matches its
+  predecessor's timer (ADR 0051). Player names on one D-Bus connection are one
+  program: they share one status and one wait, which still ends the hold if the
+  name it started under is removed meanwhile (#278). A pause started by R or ▶
+  darkens the LEDs at once. A `PlayerAdded` for a name the mixer already knows is a
+  reread, and a reread can observe a real short pause, such as a seek at that moment.
+  For a program with only that name the status shows at once, with no wait, as before
+  names were grouped. For a program with more names it goes through the pause wait like
+  any change, because the queued `Paused` of the other names finds the status already
+  `Paused` and could no longer start it (MEDIA-09, ADR 0033, #278). The desktop adapter
+  no longer sends rereads: the startup scan's own queued acquisition, which used to
+  cause them, is skipped (see the adapter above). Buttons always act on the player's
+  actual status.
 
 ## LED frames
 
@@ -724,8 +929,11 @@ The mixer decides one underlying pattern per LED. The pattern code in
 and `Driver` owns the timer and device writes, keeping the mixer clockless
 (LED-10, ADR 0051, ADR 0015). The driver shares one 100 ms
 grid across endless patterns and gives each short answer its own first tick. It
-times the 300 ms Record flash (LAUNCH-08) and shows the latest underlying pattern
-when the flash ends. Re-sends clear the driver's record of successful writes,
+times the 300 ms Record flash (LAUNCH-08) and Marker Set's three 400 ms cycles,
+each 200 ms on and 200 ms off (MEDIA-13). A short answer covers one LED, replaces
+any running answer, and shows the latest underlying pattern when it ends. Other
+LEDs, including a blinking solo S, keep their patterns and phase (LED-11).
+Re-sends clear the driver's record of successful writes,
 including on delayed re-sends and when configuration is applied (LED-07,
 LED-09). A failed write ends the draw and schedules a retry even when the frame
 is steady. Retries start at 100 ms and double up to 3.2 s to keep repeated
@@ -734,6 +942,31 @@ frame resets the delay, so a controller that takes one write and stalls on the
 next keeps backing off (SVC-05, ADR 0051). The driver stops waking when there
 is no animation or write to retry, and suspends while the controller is
 disconnected or released (LED-10, ADR 0051).
+
+### Show the media-key player
+
+For Marker Set in `show_player` mode (the default), the mixer uses the same
+selection as ▶. It looks at the selected player's first control match (MEDIA-12)
+and sends `StartLEDAnswer` with `leds.Triple` to R on that slider if it is in
+`play_pause`, or to ▶ otherwise. The pinned target can differ from the matched
+control. The driver draws `●●○○●●○○●●○○` once from the press and leaves the
+underlying playback state live. A repeat press starts a new answer at tick zero
+(MEDIA-13, LED-10, LED-11, ADR 0051).
+
+### Silent solo
+
+The mixer uses current stream cork state and actual player status for the solo S
+LED (SOLO-08, ADR 0051). One uncorked stream or playing MPRIS player matched to the
+app is enough to show steady S. Silence needs both lists: `AudioSnapshot` makes
+streams known until `AudioLost`, and `PlayerSnapshot` makes players known until
+`DesktopDisconnected`. With both lists known, a matched app that has no playback
+is `paused`. An app with no matches is `not_running`.
+
+The mixer sends `After` with reason `WaitSolo` and the soloed slider as the key.
+When the service returns the matching `Elapsed` after two seconds, S takes the
+blink pattern. Playback or unknown state ends the wait or restores steady S.
+Moving or ending solo discards its pending wait. A press that activates solo and a
+saved solo restoration each log the first known state if it is silent.
 
 ## Sleep and wake-up
 
@@ -788,7 +1021,11 @@ unknown          work                        work                        never
   about even without a player. `locked` and `unknown` do not block them: the lock screen
   keeps the speakers, and playing into nothing is harmless. The mixer logs at info once
   when the state turns `inactive` and once when it leaves it (`mediaScreenChanged`).
-  The ▶ and R LEDs still follow the players.
+  The ▶ and R LEDs still follow the players underneath any short answer (LED-11).
+- **Marker Set:** the `show_player` answer works in all four screen states while
+  Apptrol holds the controller. It only changes a display, so it uses the usual
+  warning in `locked` and `inactive` (LAUNCH-15) and skips the media command gate.
+  A launcher configured on Marker Set goes through `launch`.
 - **Audit:** while `locked` or `inactive`, every button press is one warning: launchers
   with what they did, media buttons while `inactive` with MEDIA-11's warning (so
   `lockedPress` skips them), other buttons with their name. Sliders and knobs are not
@@ -918,11 +1155,13 @@ unplugged      controller not found · solo on slider 5 (VLC not playing)
 An active app solo replaces the assignment count and is also appended to the
 controller-not-found or controller-released text. The name comes from configuration,
 not a media title or a player's identity. Playing means at least one matched stream
-is uncorked **or** at least one matched MPRIS player reports `Playing`, as planned for
-#101. Otherwise the name is followed by `not playing`; this does not distinguish a
+is uncorked **or** at least one matched MPRIS player reports `Playing`. Otherwise the
+name is followed by `not playing`; this does not distinguish a
 paused app from a closed one or promise that a playing app is audible. User mute and
 output mute do not change this fact. Raw player status is used, without the LEDs'
-pause delay. Solo, stream, player and configuration events all lead to a fresh text
+pause delay. The Status text uses the lists already reported, including retained
+streams during an audio outage, and updates without the solo LED's two-second wait.
+Solo, stream, player and configuration events all lead to a fresh text
 after the event batch, including restoration of a saved solo. Waiting for valid
 configuration and stopping keep their short texts.
 

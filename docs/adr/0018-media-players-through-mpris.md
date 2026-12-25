@@ -158,7 +158,11 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   Records, all from the desktop adapter: `media player not ready; retrying` (debug;
   bus name, `apptrol.retry.delay_s`, `error.type=media_player_unreadable`,
   `exception.message`), `media player gone before it was ready` (debug; bus name, and
-  the error attributes when a read found the name without an owner), and, after the
+  the error attributes when a read found the name without an owner), `media player
+  read failed on the session bus connection` (debug; the read failed on the connection
+  itself and the session ends, so the reconnect's scan finds the player again, DESK-02,
+  #328, #344), `media player playback status unreadable` (debug; the player is still
+  published without a status, until its first `PropertiesChanged`, #344), and, after the
   last read, the existing `media player does not answer; ignoring it` (warn).
   Known limits, accepted to keep this simple: a player that is not ready by its last
   retry (the waits add up to about a second; reads of other players can make it
@@ -177,3 +181,141 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   x taken ── read: UnknownObject ── wait 50 ms ── read: UnknownObject ── wait 100 ms ── read: OK → added
              x released while waiting  →  wait ends, no event, no warning
   ```
+- 2026-12-14: A queued name change from before the startup scan is skipped, and a
+  later one applies only from the owner Apptrol knows (point 1, MEDIA-01, MEDIA-07,
+  #277, #278). An implementation note; the decision stands. The adapter subscribes to
+  `NameOwnerChanged` before its startup scan, so the changes from before the scan are
+  replayed after it. Before, the replay of an older acquisition could publish a former
+  owner that still exports its object, until the queued handover or release arrived,
+  and R pressed meanwhile paused that program while the current owner played. godbus
+  numbers every signal and answer of a connection in arrival order (`Signal.Sequence`,
+  `Call.ResponseSequence`), and the bus sends them in the order it handled them, so a
+  change that arrived before a scan answer is already in it. Each name's fence is the
+  number of the bus's answer to its `GetNameOwner`, also `NameHasNoOwner`, or the
+  `ListNames` answer's for any other name; a change numbered below it is skipped whole,
+  with the debug record `media player name change already seen; skipped` (bus name,
+  `apptrol.player.owner_old`, `apptrol.player.owner_new`,
+  `apptrol.player.owner_known`). A name taken and released before the scan answered is
+  never published, whether `ListNames` missed it or `GetNameOwner` answered
+  `NameHasNoOwner`, and a name handed A → B → A between the subscription and the scan
+  no longer publishes B. After the fence the adapter remembers each name's owner (the
+  scan's answer, then each change it applies, also for a player that waits or does not
+  answer; none for a name it does not hold) and applies a change only when its old
+  owner is that owner, as a second line. Only a name whose owner the scan could not get
+  (`GetNameOwner` failed otherwise) takes its first change from any old owner. Only
+  the bus's own `NameOwnerChanged` counts, with the sender `org.freedesktop.DBus`,
+  which the bus sets and godbus passes on: a client can send one straight to Apptrol,
+  past the match rules, and such a copy is ignored (debug `media player name change not
+  sent by the bus; ignored`). A retry reads only when its owner is still the known
+  one; otherwise its wait ends (debug `media player wait ended; its name has another
+  owner now`). The session loop handles one signal or one retry per turn and sends its
+  events at once, so a release is never held behind later reads. The fence adds no bus call.
+  The scan's own queued acquisition no longer reads a player again, so the extra
+  series of retries of the 2026-11-22 note is gone too.
+
+  ```text
+  queued:  x "" → A,  x A → B        scan: x on B, its answer after both
+  "" → A   before the fence → skipped    (before: A published until A → B)
+  A → B    before the fence → skipped
+  B → C    old B = B → applied           B removed, C read
+  ```
+  Later the same day, after review: before a player is published (the scan's, a new
+  owner's or a retry's), the adapter asks the bus once more for its name's owner
+  (`GetNameOwner`, after the property reads). The property reads (`Identity`,
+  `DesktopEntry`, `PlaybackStatus`) keep their full 2-second `callTimeout` on their own
+  context so slow replies within 2 seconds are not dropped (if `Identity` itself times
+  out, confirmation is skipped and the read holds the loop for 2 seconds). After the
+  reads, `GetNameOwner` runs on its own fresh 250 ms `confirmTimeout` context created
+  right before the call is sent (well above the sub-millisecond reply time of a healthy
+  bus daemon). That keeps the combined reply-wait budget of one publish at 2.25 seconds
+  (`callTimeout + confirmTimeout`) instead of ~4 seconds, without letting a slow player
+  or process descheduling during the read starve or skip the ownership check. These
+  deadlines (2 seconds for reads, 250 ms for confirmation; 2.25 seconds combined) bound
+  only the reply waits of one publish, not the total time a queued signal can wait:
+  process descheduling, a blocked event send to the mixer, or a socket write blocked
+  because the bus daemon stopped reading the socket (godbus sends messages synchronously
+  under its output lock; in that case the whole session bus is stalled and every D-Bus
+  client is affected) can extend how long a queued signal waits. A handover already made
+  but still queued, or made during the read, then has a lower number than this answer.
+  The same owner is published, and the answer becomes the name's fence — later dropped
+  when an accepted release of that name is processed on the ordered signal stream, so
+  per-process names do not grow the fence table without bound while preserving every
+  ordering the fence still needs; another owner, or `NameHasNoOwner`, is not published
+  (debug `media player not published; its name has another owner now`), and the queued
+  change from the known owner then applies and reads the new owner; if the session is
+  ending — shutting down, or the connection closed (godbus cancels the connection's
+  context before it fails the waiting calls) — confirmation skips publishing rather
+  than failing open, so no unconfirmed player is emitted during shutdown or from a
+  closed connection before `DesktopDisconnected` (DESK-02), and an event still waiting
+  for room in the event channel is dropped when the connection closes (one whose send
+  happens at the very moment of the close may still go out, as one sent an instant
+  earlier would, and `DesktopDisconnected` follows it); a call (whether a property
+  read or the owner check) that
+  failed on the connection itself (a transport-level `Call.Err` that is neither the
+  bus's answer nor a timeout, e.g. a failed write — local reply decode failures after
+  `Call.Err == nil` stay per-player and never end the session) is not published either,
+  and it ends the session so the reconnect's
+  scan finds the player again (while a non-connection `PlaybackStatus` read error is
+  logged at debug and still publishes the player without a status until its first
+  `PropertiesChanged`); an error the bus answered, or no answer within `confirmTimeout`
+  (250 ms), while the session is alive publishes the player (fail-open; debug `media player owner
+  check failed; publishing it`), so discovery never dies when the bus daemon itself
+  fails or stalls (neither a slow player nor descheduling during the read can force
+  fail-open on a healthy bus). It costs one short bus call per published player. Before
+  publishing the startup `PlayerSnapshot`, the adapter also checks the signals already
+  queued in its ordered `signalQueue` (which appends synchronously on godbus's `inWorker`
+  rather than through a separate delivery goroutine, eliminating delivery lag relative
+  to call replies): any earlier-confirmed player whose name already moved or was
+  released in a queued post-fence `NameOwnerChanged` while later players were scanned
+  is dropped from the snapshot (leaving its known owner, fence, and queued signal intact
+  for the session loop to publish the new owner or finish the release with no spurious
+  `PlayerRemoved`). A handover's `PlayerRemoved` now reaches the mixer before the new
+  owner's read starts, not after it, so R cannot reach the old owner through a lost name
+  while that read and its owner check wait up to their 2.25-second reply-wait budget
+  (`callTimeout + confirmTimeout`). Only the bus's `NameOwnerChanged` counts, and only a
+  `PropertiesChanged` from `/org/mpris/MediaPlayer2`.
+
+  ```text
+  queued:  x "" → A,  x A → B     (A still answers)
+  "" → A   A read, GetNameOwner(x) = B → not published
+  A → B    applied: B read, GetNameOwner(x) = B → B published
+  ```
+  A name that joins a connection the adapter already follows after the startup scan is
+  published with the
+  status that connection's other names hold, not the status its read returned: the read
+  is newer than the connection's `PropertiesChanged` still queued, and those then reach
+  every name in order. With the read's status, a queued start would reach only the old
+  name, already counted as playing, and another player started before it would count
+  as the last one started for the media keys and R (MEDIA-06, MEDIA-07). During the
+  startup scan each name keeps its own read: the other names were read too, before the
+  queued changes as well. A name the scan left waiting (not ready yet) is published
+  later by a retry, after the scan, and then takes its program's status, as any name
+  added after the scan does.
+  Known limits:
+  - **Players that start during the startup scan:** the scan reads each player at a
+    different moment, after changes that are still queued. A player read as playing
+    takes its place in the order when the snapshot is made, and its queued start
+    changes nothing more; a player read before its start moves to the front when that
+    start is handled. Of two players started while the scan runs, the media keys and R
+    can therefore count the wrong one as last, until one of them changes again. This is
+    as old as the scan and not part of #277 or #278.
+  - A change the bus makes after its answer to the owner check cannot be known yet, as
+    for any D-Bus client. The player that answer confirmed is published, and R's
+    command goes to its connection, until the change's signal is handled.
+  - **Fail-open on confirmation failure:** only when the session is still alive and the
+    bus daemon itself fails `GetNameOwner` (an error other than `NameHasNoOwner`) or
+    does not answer within its 250 ms timeout (`confirmTimeout`) — which the session bus
+    daemon normally never does, and neither a slow player read nor descheduling during
+    the read can cause on a healthy bus (and shutdown, a closed connection or a failed
+    write skip publishing instead) — the
+    adapter still publishes the player so discovery does not die. If a handover `A → B`
+    (or release) is already queued (e.g., a retry or earlier acquisition reading `A`
+    first), `A` is published briefly and removed when the queued handover is processed;
+    an R press in that brief window goes to `A`'s connection.
+  - **Blocked socket write, mixer send, or descheduling:** the context deadlines (2
+    seconds for reads, 250 ms for confirmation; 2.25 seconds combined) bound only the
+    reply waits of one publish. Process descheduling, a blocked event send to the mixer,
+    or a socket write blocked because the bus daemon stopped reading the socket (godbus
+    sends D-Bus calls synchronously under its output lock; in that case the whole
+    session bus is stalled and every D-Bus client is affected) can extend how long a
+    queued signal waits.

@@ -2,6 +2,7 @@ package mixer
 
 import (
 	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -307,6 +308,71 @@ func TestOUT02_ChosenDeviceIsKeptWhileItMatches(t *testing.T) {
 	w.wantOutputVolume(speakers.Name, 1)
 }
 
+// A snapshot keeps a still-matching device by name and reapplies saved state
+// using the new snapshot's ownership generation (OUT-02, OUT-05, SVC-04,
+// CTRL-06, ADR 0027, ADR 0035).
+func TestOUT02_SnapshotKeepsMatchingOutputAndReappliesState(t *testing.T) {
+	first := Device{Name: "a-output", Description: "Test audio", Generation: 42}
+	held := Device{Name: "z-output", Description: "Test audio", Generation: 43}
+	renamed := held
+	renamed.Description = "Other audio"
+	for _, tt := range []struct {
+		name        string
+		outputs     []Device
+		want        Device
+		released    Device
+		releaseMute bool
+		matches     int
+	}{
+		{name: "still matches", outputs: []Device{held, first}, want: held, released: first},
+		{name: "gone", outputs: []Device{first}, want: first, matches: 1},
+		{name: "no longer matches", outputs: []Device{renamed, first}, want: first, released: renamed, releaseMute: true, matches: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := outputSetup()
+			s.Targets["main"] = Target{ID: "main", Name: "Main", Kind: Output, Match: []string{"test audio"}}
+			control := Control{Slider, 7}
+			w := newWorld(t, s, State{Positions: map[Control]int{control: 64}, Muted: map[Control]bool{control: true}})
+			old := held
+			old.Generation = 41
+			w.do(AudioSnapshot{Outputs: []Device{old}})
+			if got := w.m.OutputDevice("main"); got != old.Name {
+				t.Fatalf("initial device = %q, want %q", got, old.Name)
+			}
+
+			w.notices = nil
+			w.do(AudioSnapshot{Outputs: tt.outputs})
+			if got := w.m.OutputDevice("main"); got != tt.want.Name {
+				t.Errorf("snapshot chose %q, want %q", got, tt.want.Name)
+			}
+			want := []Action{
+				SetOutputVolume{Device: tt.want.Name, Volume: Volume(64)},
+				SetOutputMute{Device: tt.want.Name, Muted: true},
+			}
+			if tt.releaseMute {
+				want = append(want, SetOutputMute{Device: tt.released.Name, Muted: false})
+			}
+			if tt.released.Name != "" {
+				want = append(want, ReleaseOutput{Device: tt.released.Name, Generation: tt.released.Generation})
+			}
+			want = append(want, KeepOutput{Device: tt.want.Name, Generation: tt.want.Generation})
+			var got []Action
+			for _, a := range w.last {
+				switch a.(type) {
+				case SetOutputVolume, SetOutputMute, KeepOutput, ReleaseOutput, ForgetOutputVolume:
+					got = append(got, a)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("snapshot output actions = %+v, want %+v", got, want)
+			}
+			if matches := w.noticesNamed("output matched"); len(matches) != tt.matches {
+				t.Errorf("snapshot logged %d matches, want %d", len(matches), tt.matches)
+			}
+		})
+	}
+}
+
 // Until the control is moved, an output's volume is left alone: at connect,
 // when its device appears, and on a reload (OUT-05, PRIO-04).
 func TestOUT05_UnknownPositionLeavesVolumeAlone(t *testing.T) {
@@ -460,6 +526,10 @@ func TestOUT04_FirstMatchingControlOwnsDevice(t *testing.T) {
 	w.do(OutputAdded{Device: Device{Name: "alsa_output.other", Description: "Other"}})
 	if got := w.noticesNamed(conflict); len(got) != 1 {
 		t.Errorf("logged again while it went on: %v", got)
+	}
+	w.do(AudioSnapshot{Outputs: []Device{speakers, headphones}})
+	if got := w.noticesNamed(conflict); len(got) != 1 {
+		t.Errorf("snapshot logged an unchanged conflict again: %v", got)
 	}
 	// It ends, and begins again: logged again.
 	w.do(OutputRemoved{Name: speakers.Name}, OutputAdded{Device: speakers})

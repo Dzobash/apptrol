@@ -15,12 +15,14 @@ media titles. Use placeholders (`<pid>`, `<device>`, `/home/you`).
 | **PipeWire** | e.g. 1.4.x (`pactl info`, *Server Name*) |
 | **Hardware** | e.g. Korg nanoKONTROL2, USB 2 port |
 | **Install** | `.deb`, `.rpm` or built from source |
+| **Pre-flight** | the `SUMMARY:` line of `docs/testing/release-helper.sh preflight [--deb …]`, plus `make test-systemd` / `make test-install` / `make test-launcher` results (runbook Pass 0, [journeys.md](../journeys.md)) |
 | **Scope** | *Full* (MINOR), or *Patch*: the changed IDs, the cases they gave, the smoke set, and any case added with its reason ([ADR 0032](../../adr/0032-patch-releases-test-what-changed.md)); always also the 30-minute exploratory session |
 
 ## Results
 
-One row per case, in the order run. Result: `Pass`, `Fail` or `Blocked`; a note for
-anything but a plain pass, with the issue for a failure.
+One row per case, in the order run (the passes of [journeys.md](../journeys.md)). Result:
+`Pass`, `Fail` or `Blocked`; a note for anything but a plain pass, with the issue for a
+failure.
 
 | ID | Fixture | Result | Notes |
 |---|---|---|---|

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Marker Set blinks R three times to show the player the media keys control, or
+  blinks ▶ when there is no R for that player. This is the new default for every
+  configuration that does not set `marker_set`, where Marker Set did nothing before;
+  `marker_set = { mode = "off" }` turns it off again. A configured Marker Set launcher
+  still starts its app (MEDIA-13, ADR 0051, #103).
+- S blinks when the soloed app has gone two seconds without playing and lights
+  steadily again as soon as the app plays. If you solo an app that is paused or
+  closed, the log says that the other apps are silent. This also applies when
+  Apptrol restores a saved solo (SOLO-08, ADR 0051, #101).
 - Inputs can follow the desktop's default microphone with `device = "default"`.
   Mute follows the control; volume stays with the microphone until the control moves.
   Switching microphones ends held button states, so hold-to-talk needs a fresh press.
@@ -44,9 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pull requests, and a weekly scheduled workflow scans `main` even in weeks
   without changes (QA-01, QA-05,
   [ADR 0050](docs/adr/0050-pin-govulncheck-in-a-tools-module.md), #303).
-- Release builds and local packaging targets now require GoReleaser v2.20.6. CI
-  verifies snapshot checksums and checks that Debian and RPM snapshots sort
-  before the matching stable packages (QA-01, NFR-05, #312).
+- Release builds and local packaging targets now require GoReleaser v2.20.7,
+  whose dependencies fix known vulnerabilities in those of v2.20.6. CI verifies
+  snapshot checksums and checks that Debian and RPM snapshots sort before the
+  matching stable packages (QA-01, NFR-05, ADR 0013, #312).
 - Failed controller LED writes are retried at increasing intervals even when
   nothing else happens, and reloading the configuration sends every LED again
   (LED-10, ADR 0051).
@@ -61,6 +71,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A slider or knob moved while Apptrol waits for its first valid configuration is
+  now saved after the usual short delay, so the move is not lost if Apptrol stops
+  before the configuration is fixed (STATE-02, STATE-08, ADR 0025, #295).
+- An app name with a line break or other control character no longer splits the
+  systemd Status line while that app is soloed: the break shows as one space there,
+  and the configured name stays unchanged everywhere else (SVC-13, #299).
+- A failed background save of the state no longer races with the first log record
+  of another part of Apptrol, which could stop the service (STATE-02, SVC-05,
+  ADR 0015, #293).
 - A launcher press for an app whose `.desktop` file cannot be read (a read error or more
   than the 4 MiB cap, #260) now logs the same `desktop file could not be read` warning
   as startup and a reload, so the `app could not be started` record that follows is
@@ -160,6 +179,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A media player that takes its name a moment before it is ready is found: Apptrol
   asks it again for about a second (`media player not ready; retrying` at debug).
   Before, R and the media keys ignored it until it restarted (MEDIA-01, #254).
+- R and ▶ go dark at once when Apptrol pauses a program that has several media player
+  names, and R or ▶ pressed between the names' updates sends `Play`. Before, a second
+  name's `Paused` ran the 500 ms delay, and such a press sent `Pause` (MEDIA-09,
+  [ADR 0033](docs/adr/0033-r-and-play-ignore-short-pauses.md), #278).
+- A program with several media player names counts as one player: R sends it one
+  command, to the program it chose, and the media keys still pick the player that
+  started last. Before, each name counted separately (MEDIA-06, MEDIA-07, #278).
+- Apptrol no longer finds a media player under the program that gave its name away:
+  not when the name moves while Apptrol reads the player, and not when name changes
+  queued while Apptrol connects are handled after its scan. Before, R could then pause
+  that program while the name's new owner played. A name change Apptrol has already
+  seen is skipped (`media player name change already seen; skipped` at debug), and a
+  player whose name moved during its read is not published (MEDIA-01, MEDIA-07, #277).
 
 ## [0.3.0] - 2026-11-02
 

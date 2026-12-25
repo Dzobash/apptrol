@@ -28,7 +28,7 @@ type ButtonReleased struct {
 	Column int
 }
 
-// TransportPressed reports a transport button press. Ignored in Phase 1.
+// TransportPressed reports a transport button press.
 type TransportPressed struct{ Button TransportButton }
 
 // ControllerConnected reports that the controller (re)appeared; all LEDs are
@@ -95,6 +95,10 @@ type AudioSnapshot struct {
 	DefaultOutput string
 	DefaultInput  string // server's default capture device (INPUT-09, ADR 0038)
 }
+
+// AudioLost reports that the audio adapter started or a connection ended.
+// Only an AudioSnapshot makes stream observations current again (ADR 0051).
+type AudioLost struct{}
 
 // StreamAdded reports a playback stream that appeared or changed its properties.
 type StreamAdded struct{ Stream Stream }
@@ -199,6 +203,7 @@ func (SystemResumed) isEvent()          {}
 func (ScreenChanged) isEvent()          {}
 func (SeatChanged) isEvent()            {}
 func (AudioSnapshot) isEvent()          {}
+func (AudioLost) isEvent()              {}
 func (StreamAdded) isEvent()            {}
 func (StreamRemoved) isEvent()          {}
 func (DeviceAdded) isEvent()            {}
@@ -231,9 +236,22 @@ type SetStreamVolume struct {
 
 // PlayerCommand sends a command to a media player. Play and pause are always
 // one of the two, never the toggle PlayPause (MEDIA-04).
+//
+// Connection is the unique name of the D-Bus connection that owned BusName
+// when the mixer chose it, "" for a player without one. The adapter sends the
+// command there, so it still reaches the chosen program when BusName has moved
+// to another one that the mixer has not heard of yet (MEDIA-04, MEDIA-07,
+// ADR 0018, #278).
+//
+// BusSession is the player's Player.BusSession. The adapter drops a command
+// whose bus session is not its current one: after a bus restart, the old
+// Connection can belong to another program (DESK-02, MEDIA-04, ADR 0018,
+// #278).
 type PlayerCommand struct {
-	BusName string
-	Command string // one of the Command constants
+	BusName    string
+	Connection string
+	BusSession uint64
+	Command    string // one of the Command constants
 }
 
 // LaunchApp starts an app for a launcher button (LAUNCH-01). The service
@@ -249,6 +267,8 @@ type WaitReason uint8
 const (
 	// WaitPlayerPause holds the playback LEDs through short pauses (MEDIA-09, ADR 0033).
 	WaitPlayerPause WaitReason = iota + 1
+	// WaitSolo waits for sustained silence on the soloed app (SOLO-08, ADR 0051).
+	WaitSolo
 	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
 	WaitReasonCount
 )

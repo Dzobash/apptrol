@@ -77,7 +77,14 @@ const (
 	ButtonR                   // reserved (BTN-01)
 )
 
-func (b ButtonKind) String() string { return [...]string{"S", "M", "R"}[b] }
+var buttonNames = [...]string{"S", "M", "R"}
+
+func (b ButtonKind) String() string {
+	if b >= 0 && int(b) < len(buttonNames) {
+		return buttonNames[b]
+	}
+	return fmt.Sprintf("button%d", int(b))
+}
 
 // LED identifies one LED: a column button (S/M/R in column 1–8) or a
 // transport button (Transport set, Column 0).
@@ -94,8 +101,7 @@ func (l LED) String() string {
 	return fmt.Sprintf("%s%d", l.Button, l.Column)
 }
 
-// TransportButton identifies a non-column button. They do nothing in Phase 1
-// (BTN-01); their LEDs are kept off (LED-06).
+// TransportButton identifies a non-column button (BTN-01, LED-06).
 type TransportButton int
 
 // Transport buttons of the nanoKONTROL2.
@@ -117,7 +123,7 @@ const (
 var transportNames = [...]string{"none", "track◀", "track▶", "cycle", "marker set", "marker◀", "marker▶", "◀◀", "▶▶", "■", "▶", "●"}
 
 func (t TransportButton) String() string {
-	if int(t) < len(transportNames) {
+	if t >= 0 && int(t) < len(transportNames) {
 		return transportNames[t]
 	}
 	return fmt.Sprintf("transport%d", int(t))
@@ -174,13 +180,13 @@ type Target struct {
 const DefaultTalkOverVolume = 25
 
 // Mode is what a button does: M and S on an input column (INPUT-01, ADR 0020),
-// R on any column (MEDIA-07).
+// R on any column (MEDIA-07), or Marker Set (MEDIA-13).
 type Mode int
 
 // Button modes. ModeDefault is the button's default: on an input column mute
 // for M, cough for S (off when M is in hold-to-talk) and off for R; on an app
 // column, and on an output column with a player list, play_pause for R
-// (MEDIA-07, MEDIA-12, ADR 0045).
+// (MEDIA-07, MEDIA-12, ADR 0045). Marker Set defaults to show_player (CFG-25).
 const (
 	ModeDefault    Mode = iota
 	ModeOff             // the button does nothing
@@ -189,14 +195,15 @@ const (
 	ModeCough           // S: muted while held
 	ModeTalkOver        // S: apps go down while held
 	ModePlayPause       // R: play or pause the column's app, or its output's players
-	ModeLauncher        // R: starts an app (LAUNCH-01, a later step)
+	ModeLauncher        // R: starts an app (LAUNCH-01)
+	ModeShowPlayer      // Marker Set: shows which player the media keys control
 )
 
-var modeNames = [...]string{"default", "off", "mute", "hold_to_talk", "cough", "talk_over", "play_pause", "launcher"}
+var modeNames = [...]string{"default", "off", "mute", "hold_to_talk", "cough", "talk_over", "play_pause", "launcher", "show_player"}
 
 // String is the name the configuration uses, e.g. "hold_to_talk".
 func (m Mode) String() string {
-	if int(m) < len(modeNames) {
+	if m >= 0 && int(m) < len(modeNames) {
 		return modeNames[m]
 	}
 	return fmt.Sprintf("mode%d", int(m))
@@ -207,8 +214,8 @@ type Setup struct {
 	Layout      string             // name of the active layout, for the log; "" = "default"
 	Targets     map[string]Target  // by id
 	Assignments map[Control]string // control -> target id
-	// Buttons sets the column buttons, keyed by button (Column 1–8); a
-	// missing entry is the default.
+	// Buttons sets the column buttons (Column 1–8) and Marker Set's mode
+	// (Transport: MarkerSet). A missing entry is the default.
 	Buttons map[LED]Button
 	// MediaPlayer is the id of the app, or of an output with a player list,
 	// the media keys are pinned to, "" for the player that most recently
@@ -231,7 +238,7 @@ type Launch struct {
 	WhenLocked    bool // when_locked = true: also while locked (LAUNCH-14, ADR 0024)
 }
 
-// Button is the setting of an M or S button on an input column.
+// Button is the configured mode of a button and its options.
 type Button struct {
 	Mode Mode
 	// TalkOver, on M: apps go down while the input is live through M (INPUT-04).
@@ -255,7 +262,17 @@ func SameStream(a, b Stream) bool {
 
 // Player is a media player on the session bus (MPRIS, ADR 0018).
 type Player struct {
-	BusName      string // org.mpris.MediaPlayer2.<name>
+	BusName string // org.mpris.MediaPlayer2.<name>
+	// Connection is the unique D-Bus connection name that owns BusName, e.g.
+	// ":1.7". Names with the same non-empty Connection belong to one program
+	// and share one MPRIS object (MEDIA-01, MEDIA-09, ADR 0018, #278).
+	Connection string
+	// BusSession numbers the session bus connection on which the desktop
+	// adapter found the player; a new connection after a bus restart gets a
+	// new number. Connection names are unique only within one bus, so a new
+	// bus can give a used one to another program (DESK-02, MEDIA-04, ADR 0018,
+	// #278).
+	BusSession   uint64
 	Identity     string // a name for people, e.g. "Spotify"
 	DesktopEntry string // its desktop ID, if it reports one
 	Status       string // PlaybackStatus: Playing, Paused or Stopped

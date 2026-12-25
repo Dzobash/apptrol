@@ -120,7 +120,7 @@ func TestLED06_PlayIsLitWhileTheMediaKeyPlayerPlays(t *testing.T) {
 func TestBTN01_OtherTransportButtonsHaveNoFunctionYet(t *testing.T) {
 	w := started(t)
 	w.do(PlayerSnapshot{Players: []Player{spotifyPlayer}})
-	for _, b := range []TransportButton{Record, MarkerSet, Cycle, TrackPrev} {
+	for _, b := range []TransportButton{Record, MarkerPrev, MarkerNext, Cycle, TrackPrev} {
 		w.key(b)
 	}
 	w.wantCommands()

@@ -127,6 +127,47 @@ func TestOUT12_ListShowsOutputDevices(t *testing.T) {
 	}
 }
 
+// Switching the server's default output moves `*` to the new default and back,
+// keeping exactly one marked output and no `.monitor` sources in inputs or
+// outputs (OUT-12, ADR 0027, ADR 0038).
+func TestOUT12_ListExcludesMonitorsAndMarksSwitchedDefault(t *testing.T) {
+	listing := testListing()
+	for _, wantDefault := range []struct {
+		sink  string
+		other string
+	}{
+		{"alsa_output.speakers", "alsa_output.goxlr-music"},
+		{"alsa_output.goxlr-music", "alsa_output.speakers"},
+		{"alsa_output.speakers", "alsa_output.goxlr-music"},
+	} {
+		listing.DefaultSink = wantDefault.sink
+		var out bytes.Buffer
+		if err := printListing(&out, listing, nil, "", sectionAll); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if strings.Contains(got, ".monitor") {
+			t.Errorf("default %s: listing contains a monitor source:\n%s", wantDefault.sink, got)
+		}
+		var marked []string
+		var sawOtherUnmarked bool
+		for _, line := range strings.Split(got, "\n") {
+			if strings.HasPrefix(line, "  * ") {
+				marked = append(marked, line)
+			}
+			if strings.HasPrefix(line, "    ") && strings.Contains(line, wantDefault.other) {
+				sawOtherUnmarked = true
+			}
+		}
+		if len(marked) != 1 || !strings.Contains(marked[0], wantDefault.sink) {
+			t.Errorf("default %s: marked lines = %q, want exactly one for %s:\n%s", wantDefault.sink, marked, wantDefault.sink, got)
+		}
+		if !sawOtherUnmarked {
+			t.Errorf("default %s: non-default output %s not shown unmarked:\n%s", wantDefault.sink, wantDefault.other, got)
+		}
+	}
+}
+
 // The CONTROL column names the control each output device is on: its one
 // owner, also when another output matched the same device before yielding;
 // the yielding control is not shown (OUT-12, OUT-04, ADR 0035, ADR 0038).

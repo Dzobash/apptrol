@@ -85,7 +85,7 @@ Config: outputs-table
 Type: Automated
 
 Test: `TestCFG20_OutputsLoadWithEitherSelector`, `TestCFG20_RejectsInvalidSelectors`,
-`TestCFG20_DeviceRejectedOutsideOutputs`, `TestCFG20_OutputRulesAndDiagnostics`,
+`TestCFG20_DeviceRejectedOnApps`, `TestCFG20_OutputRulesAndDiagnostics`,
 `TestOUT04_OutputOverlapWarnsFirstControlWins` in `internal/config/outputs_test.go`,
 `TestCFG20_CheckShowsOutputSelectors` in `cmd/apptrol/main_test.go`, and
 `TestCFG20_InvalidOutputReloadKeepsConfiguration` in `internal/service/service_test.go`.
@@ -144,7 +144,7 @@ names outputs too (OUT-12).
 
 Covers: CFG-20, CFG-11 · Phase 1.6
 Config: outputs-table
-Type: Manual
+Type: Manual + Automated
 
 **Setup**
 - [ ] A candidate with the outputs table is installed
@@ -153,9 +153,14 @@ Type: Manual
 - [ ] Run `apptrol check` → no error; slider 7 shows `output: device = "default"`, knob 7 shows `output: apptrol-test-mic-sink`, both with `max 80 %`; no warning about either output (both work, ADR 0038)
 - [ ] Add a comment line (`echo '# reload test' >> ~/.config/apptrol/config.toml`; `touch` alone changes no contents and reloads nothing) → the journal reports `configuration reloaded` without an invalid-configuration error, and no line says `not implemented yet`
 
-This case checks parsing and reload only, without moving output controls. Output
-volume is covered by [TC-OUT-003](out.md); following the default output by
-[TC-OUT-008](out.md).
+Automated: `TestCFG20_OutputsLoadWithEitherSelector` in `internal/config/outputs_test.go`,
+`TestCFG20_CheckShowsOutputSelectors` in `cmd/apptrol/main_test.go`, and
+`TestCFG20_InvalidOutputReloadKeepsConfiguration` in `internal/service/service_test.go`
+cover parsing, `apptrol check` formatting and invalid-output reload retention on inline
+configurations. The installed-binary `apptrol check` step is also covered by
+`release-helper.sh preflight` (see [journeys.md](../journeys.md) Pass 0). This case checks
+parsing, check and reload only, without moving output controls. Output volume is covered
+by [TC-OUT-003](out.md); following the default output by [TC-OUT-008](out.md).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -185,6 +190,40 @@ warning: outputs "main" (slider1) and "aux" (slider2) both follow the default ou
 A default and a fixed target, defaults of different kinds, and defaults in two layouts
 get no such warning; the mixer handles a default/fixed overlap at runtime (OUT-04,
 ADR 0038). `TestCFG12_OverlapWarnings` keeps the match-overlap warning unchanged.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-CFG-010 — Overlapping match lists warn in `apptrol check` and at load
+
+Covers: CFG-12 · Phase 1
+Config: none (Go test)
+Type: Automated
+Scope: release
+Was: H-21
+
+Test: `TestCFG12_OverlapWarnings` in `internal/config/maxvolume_test.go` (two apps whose
+match lists overlap — `"fire"` and `"firefox"` — warn with both apps named and which one
+gets the streams, for apps, inputs and knobs alike), and `TestCFG11_Check` in
+`cmd/apptrol/main_test.go` for the `apptrol check` output that prints the warnings
+(`make check`).
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-CFG-011 — `--log-level` overrides the configured level for one run without changing the file
+
+Covers: LOG-16 · Phase 1.5
+Config: none (Go test)
+Type: Automated
+Scope: release
+Was: H-41
+
+Test: `TestLOG16_OverrideWinsOverConfiguredLevel` and
+`TestLOG16_OverrideSurvivesReconfigureOnEveryOutput` in `internal/logging/logging_test.go`,
+and `TestLOG16_StartRecordNamesLevelSource` in `internal/service/service_test.go` (the
+start record says the level came from the flag; the configuration file is unchanged; the
+service still logs at the configured level) (`make check`).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

@@ -370,7 +370,12 @@ exercise solo on, off and moved, stream cork/uncork and removal/addition, MPRIS
 play/pause and removal, the session bus disconnecting (players are forgotten until
 the reconnect's snapshot, #297), and controller disconnect/release (SVC-13). The
 adapter side of a bus outage is `TestDESK02_BusDisconnectClearsStalePlaybackIndicators`,
-which drives `Bus.Run` through fake connect and session hooks. Playing means
+which drives `Bus.Run` through fake connect and session hooks,
+`TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug` (the reconnect backoff with
+repeated losses at debug, and its `a stable real session resets the backoff and error
+logging` subtest, which drives the real session past its startup scan),
+`TestMEDIA01_FollowToleratesNilSignalQueue`, and `TestMEDIA01_APlaybackStatusReadErrorIsLogged`
+(`make check`). Playing means
 any matched uncorked stream or any matched player reporting `Playing`; unrelated
 apps do not count, and changes that leave the text unchanged send no Status line.
 Saved solo is covered with the same read-only mixer state. Run
@@ -400,7 +405,9 @@ over 64 KiB with keys before and after it, read errors, the warning and debug lo
 records, startup logging in the service, first-folder-wins over a rejected file, the
 cap's boundary and a last line without a trailing newline (LAUNCH-02, LAUNCH-03).
 [TC-LAUNCH-004](testing/cases/launch.md#tc-launch-004--a-desktop-file-that-cannot-be-read-counts-as-not-installed)
-runs the same rejection on an installed Apptrol.
+lists the automated Go tests covering startup, CLI warnings, first-folder-wins,
+press-time isolation (`TestLAUNCH02_ButtonPressLogsOnlyPressedRejectedDesktopFileAndRecovers`)
+and recovery.
 
 ## Launcher connections
 
@@ -618,117 +625,21 @@ keep, replace, revive or fall back from the file while records are being written
 write is stuck. The package variables `openFile` and `rename` let the tests make the
 file system fail on demand. [TC-LOG-001 and TC-LOG-002](testing/cases/log.md) list the
 tests; [TC-LOG-003](testing/cases/log.md#tc-log-003--a-deleted-log-file-comes-back-without-a-restart)
-deletes the log file on an installed candidate, with the `log-file` fixture, and checks
-that it comes back without a restart or reload.
+lists `TestLOG06_LOG07_DeletedLogFileRecoversWithoutRestart` in
+`internal/service/log_path_test.go`, which exercises rotation and recovery of a deleted
+log file through the running service without a restart or reload.
 [TC-LOG-004](testing/cases/log.md#tc-log-004--file-logging-protects-the-configuration-and-saved-state)
 lists the tests that reject a log path leading to the configuration or saved-state file,
 or a configuration file at one of the log's archive names (#298).
 
-## Manual hardware checklist
+## Manual test cases
 
-> This checklist is being turned into [test cases](testing/cases/README.md) with fixed
-> configurations and a record of every run ([ADR 0031](adr/0031-manual-test-cases-as-docs.md)):
-> Phase 1 first, then Phase 1.5. Until then, it is what a release is tested with; see
-> [Running the release tests](testing/how-to-run-release-tests.md) for the fixtures and
-> the run record.
-
-Complete this on a real nanoKONTROL2 (CC mode, Momentary buttons, LED mode *External*)
-before each release and note the result in the release description: all of it for a
-MINOR release; for a PATCH release, the smoke set (H-00, H-01, H-03, H-08) and the steps
-whose *Req.* names a requirement changed since the last release
-([Choosing what to run](testing/how-to-run-release-tests.md#choosing-what-to-run),
-ADR 0032). Start from an empty
-state file unless a step says otherwise. For steps about volume, use a player that ties
-its own volume to its stream, such as VLC or Elisa, not Spotify: Spotify resets its
-volume on every track change ([#67](https://github.com/Dzobash/apptrol/issues/67)), which
-would fail a step for a reason outside Apptrol.
-
-After installing a candidate, restart Apptrol in **every** user's session that runs it
-(`systemctl --user restart apptrol`, or log that user out): a running Apptrol keeps the
-version it started with, whatever is installed. Check the running version in the log, not
-only with `apptrol --version`, which shows the installed file:
-`journalctl --user -u apptrol | grep "Apptrol starting"` names `service.version`, and the
-Status line of `systemctl --user status apptrol` starts with it (SVC-13).
-
-For the steps with several users, set `level = "debug"` in every user's configuration, and
-read all users' logs in one timeline (as a member of the `adm` group, as the first user on
-Ubuntu is):
-
-```bash
-journalctl _SYSTEMD_USER_UNIT=apptrol.service --since "18:00" | grep -E "front|releas|taking|stays with|controller (connected|released)|still held|ERROR"
-```
-
-### Phase 1
-
-| # | Step | Expected | Req. |
-|---|---|---|---|
-| H-00 | `apptrol test`: move every slider and knob, press every button twice | Every control is shown with the right name and 0–127; each button's LED turns on, then off (Track and Marker buttons have no LED) | HW-01, HW-02, HW-07 |
-| H-01 | Start the service with the controller unplugged, then plug it in | Log says it is waiting, then connected; LEDs set; no `no permission to open the controller` error (at debug, `controller not accessible yet` may appear) | SVC-03, LED-07, HW-08 |
-| H-02 | Mute two apps, then unplug and replug the controller while running | Disconnect and reconnect logged; within 2 seconds the LEDs show the same state as before (M lit for the muted apps, input column lit) | SVC-03, LED-07 |
-| H-03 | Play music in an app assigned to slider 1; move slider 1 from bottom to top | Volume follows smoothly from 0 % to 100 %; the desktop's volume settings show the same percentage (there is no on-screen popup yet; that comes in Phase 1.7) | CTRL-02 |
-| H-04 | Same with an app on a knob | Volume follows | CTRL-02 |
-| H-05 | Move an unassigned slider | Nothing changes | CTRL-01 |
-| H-06 | Change the app's volume in the desktop mixer, then touch the slider | Volume jumps back to the slider's position | PRIO-01 |
-| H-07 | Set slider 1 to about 30 %, then start the app | App starts at about 30 % | PRIO-03 |
-| H-08 | Press M on slider 1, then again | App mutes (M lit), then unmutes (M off) | MUTE-01, LED-02 |
-| H-09 | Press S on slider 1 | Only that app is audible; S lit on column 1 only; other M LEDs unchanged | SOLO-01, SOLO-02, LED-01, LED-02 |
-| H-10 | With solo on column 1, press S on column 2 | Solo moves to column 2 | SOLO-04 |
-| H-11 | Press S on column 2 again | Solo off; everything audible except user-muted apps | SOLO-05 |
-| H-12 | Mute column 3, solo column 1, end solo | Column 3 is still muted | MUTE-04, SOLO-05 |
-| H-13 | Mic on a slider: check LEDs, press M, speak | S, M, R lit; M turns off and mic is muted | LED-04, CTRL-05 |
-| H-14 | Solo an app column while the mic is on a slider | Mic is not affected | SOLO-03 |
-| H-15 | Edit and save the config (move an app to another slider) | Reload logged; new assignment works without restart | CFG-06 |
-| H-16 | Save an invalid config | Error logged; old config keeps working | CFG-07 |
-| H-17 | Mute an app, solo another (e.g. slider 1), restart the service (`systemctl --user restart apptrol`) | Mute restored; solo restored: S lit on the same column and only that app audible | STATE-03, STATE-04 |
-| H-18 | With an app muted and another soloed: `systemctl --user restart pipewire pipewire-pulse` while running | Reconnect logged; volumes, mutes and solo re-applied to every stream that comes back; within 2 seconds the LEDs show the same state as before. Some apps do not reconnect to the restarted audio server and stay silent until they are restarted themselves; that is outside Apptrol | SVC-04, LED-07 |
-| H-19 | Check `journalctl --user -u apptrol` and the log file, including the lines from H-16 and the button presses from H-08 to H-12 | Entries at the expected levels and formats, as in [`logging.md`](logging.md); every line has `apptrol.component`; each error has `error.type`; each configuration problem is its own single line; mute and solo lines name layout, control, app and button | LOG-* |
-| H-20 | Set `max_volume = 150` under `[apps.tone-a]` for the test app on slider 1, save, move slider 1 to the top | The desktop mixer shows 150 %; with the slider in the middle, 75 %. Misplacing the setting under a layout is covered by [TC-CFG-001](testing/cases/cfg.md#tc-cfg-001--app-settings-under-a-layout-name-the-right-table). | CTRL-03, CFG-06 |
-| H-21 | Assign two apps whose match lists overlap (`"fire"` and `"firefox"`); run `apptrol check` | Warning names both apps and which one gets the streams | CFG-12 |
-| H-22 | With music on slider 1: press M1, then unmute the app in the Plasma volume applet; then mute it there again. Also mute the mic with the desktop (or `pactl set-source-mute`) | M1 turns off, then on again, following the applet; the mic's M LED turns off; each change is logged as "muted/unmuted outside Apptrol" and survives a restart | MUTE-07, LED-02 |
-
-### Phase 1.5
-
-Set the log level to `debug` (`[log] level`, or `apptrol --log-level debug` in a terminal)
-so the reasons in the log can be checked too. Unless a step says otherwise: Spotify on
-slider 1, a browser on slider 2, the microphone on slider 8; for steps about volume (e.g.
-talk-over), VLC or Elisa on slider 1 instead of Spotify.
-
-| # | Step | Expected | Req. |
-|---|---|---|---|
-| H-23 | Play music in Spotify, then a video in the browser. Press ▶, then ▶ again; then ▶▶ | The browser video pauses and ▶'s LED goes off, then it plays and ▶ lights (it started playing most recently); ▶▶ goes to the next item in the browser | MEDIA-05, MEDIA-06, LED-06 |
-| H-24 | Set `[media] player = "spotify"`, save; with the browser video playing last, press ▶; then close Spotify and press ▶ | Spotify pauses, the browser video keeps playing; with Spotify closed, ▶ does nothing | MEDIA-06, CFG-15 |
-| H-25 | Press ■ while VLC plays, then ▶ | VLC stops, then starts the track again from the beginning (Spotify only pauses on ■, see [Known issues](known-issues.md#-only-pauses-spotify)) | MEDIA-05 |
-| H-26 | With Spotify playing, press R1; then R1 again; then pause Spotify in its own window | Spotify pauses and the R1 LED goes off at once; then it plays and R1 lights; pausing in Spotify turns R1 off too, half a second later (ADR 0033) | MEDIA-07, MEDIA-09 |
-| H-27 | Play videos in two browser tabs; press R2; then M2 | R2 pauses only the most recently used tab; the other keeps playing (known issue), R2 goes off. M2 silences both tabs | MEDIA-07, MEDIA-09 |
-| H-28 | Put an app without MPRIS on a slider (e.g. mpv without its plugin, or Discord) and play sound; press its R | Nothing happens; its R LED stays off; the log says there is no media player for the app | MEDIA-08, MEDIA-09 |
-| H-29 | Restart the browser and play a video again; press R2 | R2 pauses it (the player's new instance number is found) | MEDIA-01, MEDIA-03 |
-| H-30 | If KDE Connect is used: **close Spotify on the computer first**, then play Spotify on the phone; press R1 and ▶; then pause on the phone | Neither affects the phone; the log shows the phone's player as ignored (`other_device`). Pausing on the phone logs no `pause shown on the LEDs`: no LED follows an ignored player. With Spotify open on the computer, its R and ▶ pause the phone too: the desktop app controls the phone's playback through Spotify Connect, outside Apptrol; the log then shows the commands going to the desktop's `org.mpris.MediaPlayer2.spotify`, not to the phone's player | MEDIA-02, MEDIA-09, LOG-15 |
-| H-31 | Set `record = { app = "<desktop ID>" }` (find it with `apptrol list apps <name>`), save, press ● | The app starts; the Record LED flashes briefly; the log names the unit | LAUNCH-01, LAUNCH-04, LAUNCH-08, LAUNCH-09 |
-| H-32 | With that app open: `systemctl --user restart apptrol` | The app keeps running | LAUNCH-04 |
-| H-33 | Set `if_running = "skip"`; with the app open from the menu, press ●; then close it, start it from a terminal and press ● again; press ● a few more times in a row with the app closed | Not started a second time either way; the log says how it was found (`unit`, then `process`). Presses in a row all work | LAUNCH-04, LAUNCH-06, LAUNCH-07 |
-| H-43 | Put a Steam game's desktop ID on a launcher, as `apptrol list apps` shows it (Steam games are listed under their own name, not as `steam_app_<number>`), with `if_running = "skip"`; press it twice while the game runs; quit the game, leave Steam open, press it again | Steam does not start the game twice; after quitting, it starts again although Steam still runs | LAUNCH-07 |
-| H-34 | Set `marker_prev = { command = ["konsole", "-e", "htop"] }` (or another terminal) and press Marker ◀ | The command runs in a new window | LAUNCH-05 |
-| H-35 | Set a desktop ID that is not installed; run `apptrol check` | A warning names it; the rest of the configuration is valid | LAUNCH-10 |
-| H-36 | Hold S8 while speaking (watch the desktop's microphone level or a recording), release | The mic is muted only while S8 is held; M8 is off while held, lit after; S8 and R8 stay lit | INPUT-02, LED-04 |
-| H-37 | Set `m8 = { mode = "hold_to_talk" }`, save; speak, then hold M8 and speak; then unmute the mic in the desktop's volume applet | Muted (M8 off) until M8 is held; live (M8 lit) while held; the applet's unmute is undone and logged | INPUT-03, LED-04 |
-| H-38 | In mode `mute`: press M8 (mic muted), then hold and release S8 (cough) | The mic stays muted throughout and after | INPUT-05 |
-| H-39 | Set `s8 = { mode = "talk_over" }`. Music at about 80 %: hold S8; while holding, move slider 1 to the middle; release. Repeat with an app whose slider has not been moved since it was assigned | While held, apps drop to 25 % (desktop mixer); slider 1's move has no effect until release, then Spotify is at its new position. The unmoved app is muted while held, and the log says why | INPUT-04, INPUT-06, CFG-16 |
-| H-40 | Set `m8 = { mode = "hold_to_talk", talk_over = true }`: hold M8 and unplug the controller; then plug it in, and stop Apptrol | While held, the mic is live and the music down; on unplug, the mic is muted, the music back, and the log says the held state ended (`controller_disconnected`). After stopping, the mic is still muted | INPUT-03, INPUT-04, INPUT-07 |
-| H-41 | Run `apptrol --log-level debug` in a terminal (service stopped), then Ctrl+C and start the service | Debug lines in the terminal; the start record says the level came from the flag; the config file is unchanged; the service logs at the configured level | LOG-16 |
-| H-42 | With `debug` set, check the log after H-23 to H-40 | Every player is listed as matched (with `matched_by`), not matched or ignored (with the reason); D-Bus records carry `apptrol.component=desktop` | LOG-10, LOG-15 |
-| H-44 | Mute the app on slider 1 (M1 lit; S8, M8, R8 lit). `systemctl suspend`, wait a minute, wake the computer; look at the controller before touching it (lock screen still up). Repeat with `systemctl hibernate` if hibernation is set up | Within about 5 seconds of waking up, M1 and S8, M8, R8 are lit again without pressing anything. No `controller disconnected` in the log; it shows `system going to sleep` (debug), then `system resumed; sending LEDs again` with `apptrol.component=session`, then (debug) `LEDs sent again after waking up` with `apptrol.session.resend` 1, 2 and 3 | LED-09 |
-| H-45 | Set `record = { app = "<desktop ID>" }`. Lock the screen (Meta+L), press ●, M1 and S1, move slider 1; unlock and read the log | Nothing starts, the Record LED does not flash; M1 and S1 work (M1 lit). The log has `launchers blocked` (`apptrol.screen.state=locked`), one warning `launcher pressed while the screen is locked; nothing started` for ●, one `button pressed while the screen is locked` each for M1 and S1, none for the slider, then `launchers allowed: the screen is unlocked`. After unlocking, ● starts the app | LAUNCH-13, LAUNCH-15 |
-| H-46 | Set `record = { command = ["notify-send", "Apptrol", "started while locked"], when_locked = true }`, save; lock the screen, press ●, unlock | The configuration load warns about `when_locked`; after unlocking, the notification is there; the log has `launcher pressed while the screen is locked; started (when_locked)` | LAUNCH-14 |
-| H-47 | Prepare once: a second user account runs its own Apptrol (`systemctl --user enable --now apptrol` once in its own login; its example configuration puts the microphone on slider 8, so S8, M8 and R8 light up when that Apptrol has the controller). Then: 1. note the time; 2. *Switch user* and log in as the second user; 3. press M1 and move slider 1; 4. *Switch user* again and log in as yourself; 5. read your log since the noted time | Step 2: your LEDs go out, then the second user's S8, M8, R8 light up. Step 3: M1 and slider 1 act on the second user's apps. Step 4: at the login screen the controller stays the second user's (their LEDs); after you log in, your LEDs are back within about 5 seconds. Your log: `another user is in front; releasing the controller` (`apptrol.seat.front=other_user`), `controller released`, `login screen in front; the controller stays with the other user`, `this user is in front again; taking the controller`, `controller connected`, and no ERROR (`no permission`, `in use by another program`). The second user's log since the noted time (as an administrator: `journalctl _SYSTEMD_USER_UNIT=apptrol.service _UID=<id>`) has no ERROR either; at debug level it may have `controller not accessible yet; retrying` with `apptrol.controller.grace=started` | SVC-08, SVC-09, SVC-10, SVC-11, HW-08 |
-| H-48 | Move a few sliders and mute an app (M1). Put an error into the configuration (e.g. `knob3 = "nothing"`), save, and restart Apptrol twice (`systemctl --user restart apptrol`); then fix the error and save | Both starts log `invalid configuration; waiting for a valid one` and `saved state kept until a valid configuration is loaded` with the same counts as before; after fixing, `saved state applied`: the sliders' volumes and M1's mute are back, M1 lit | STATE-08 |
-| H-49 | Default `at_login_screen`. Note the time; play music; *Switch user*, and at the login screen move slider 1, press M1, press ● a few times, press ▶ and press R1; then log in as yourself again | At the login screen your LEDs stay lit, slider 1 and M1 work, and ● starts nothing: one warning per press, `launcher pressed while the screen is locked; nothing started` with `apptrol.screen.state=inactive`; the log has `login screen in front; keeping the controller`. The music pauses when the login screen appears and does not resume by itself: the system takes the speakers from your session (outside Apptrol). ▶ and R1 start nothing either: one warning per press, `media button pressed while this session is not in front; nothing sent`, and no `button pressed while the screen is locked` for them; the log has `media buttons blocked: this session is not in front` at the login screen and `media buttons allowed: this session is in front` after logging in (TC-MEDIA-001) | SVC-10, LAUNCH-13, LAUNCH-15, MEDIA-11 |
-| H-50 | Set `[controller] at_login_screen = "release"`, save. *Switch user*, at the login screen move slider 1; cancel back to your session | At the login screen all LEDs are off and slider 1 does nothing; the log has `another user is in front; releasing the controller` with `apptrol.seat.front=login_screen`. Back in the session, the LEDs return within about 5 seconds | SVC-10, CFG-24 |
-| H-51 | If an SSH server is installed: while you are logged in at the desk, log in as the second user over SSH (`ssh <second user>@localhost`) and start its Apptrol (`systemctl --user start apptrol`); use the controller | The controller stays with you at the desk; the second user's log (`journalctl --user -u apptrol`) has `another user is in front; releasing the controller` and no `controller_busy` errors | SVC-08 |
-
-### Phase 1.6
-
-| # | Step | Expected | Req. |
-|---|---|---|---|
-| H-52 | **Hearing safety: turn the speakers' own knob or amplifier low first, keep headphones off, and put slider 7 at the bottom before saving.** Put your real speakers on slider 7 (`[outputs.speakers]` with `match` = part of their name from `apptrol list`, `max_volume = 100`), save; play music; move slider 7 slowly from the bottom up to the middle, then down; move it to the middle and change the volume with the volume keys | The desktop's volume settings show the speakers' volume following slider 7 (about 50 % in the middle), and the music gets louder and quieter with it; the apps' own volumes do not move. The log has `output matched` with `apptrol.device.selected_by=match`. The volume keys' change stays until slider 7 is moved again. Left/right balance is preserved; the loudest channel follows the control (TC-OUT-010) | OUT-01, OUT-02, OUT-05 |
-| H-53 | With the speakers on slider 7 and music playing: press M7, press S7, press M7 again; then solo an app on another column with its S | M7 lights and the music stops; S7 does nothing and stays dark; the second M7 brings the music back and M7 goes dark. The app solo silences the other apps but not the speakers, and S7 and M7 stay dark | OUT-06, OUT-07, OUT-10, SOLO-03 |
-| H-54 | **Hearing safety: put the headphones' volume low in the desktop's sound settings and keep them off your ears until the step says so; put slider 6 at the bottom before saving.** Add `[outputs.main]` with `device = "default"` on slider 6, save; play music on the speakers; move slider 6 to the middle. Choose the headphones in the desktop's sound settings; put them on and listen before touching slider 6; then move slider 6 a little. Press M6, choose the speakers again, press M6 | The music moves to the headphones at their own low volume: slider 6's middle is not put on them until slider 6 moves, and then it is. M6 mutes the headphones; after switching back, M6 stays lit and the speakers are muted (the mute moves with the control), and the headphones are unmuted again; the second M6 brings the music back on the speakers at the volume they had before. The log has `default output changed` with `apptrol.device.previous_name` for each switch, and `default output keeps its volume until the control is moved` | OUT-03, OUT-06, OUT-13 |
+The release is tested with the manual test cases in [docs/testing/cases/](testing/cases/README.md),
+run in the passes of the [release runbook](testing/journeys.md), with fixtures applied by
+`docs/testing/apply-fixture.sh` and the automated pre-flight of
+`docs/testing/release-helper.sh preflight` ([ADR 0031](adr/0031-manual-test-cases-as-docs.md)).
+Every row of the old hardware checklist, `H-00` to `H-54`, has been migrated to a case in
+`docs/testing/cases/` — find the case for a row by its `Was: H-…` line
+(`git grep 'Was:.*H-' docs/testing/cases/`) — which completes ADR 0031 point 7. The run is
+recorded in `docs/testing/runs/vX.Y.Z-rcN.md`; how to run it is in
+[Running the release tests](testing/how-to-run-release-tests.md).

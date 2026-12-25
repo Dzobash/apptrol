@@ -163,10 +163,11 @@ hold-to-talk needs a fresh press (INPUT-09, CFG-20, #221,
 Split from Phase 1.5 on 2026-10-02, and from output volume on 2026-10-15: the on-screen
 display differs per desktop and needs a trial on GNOME first (#116).
 
-- [ ] Trial: on-screen display on KDE and GNOME, before its decision record
-- [ ] On-screen feedback: KDE volume OSD, notification fallback for other desktops ([#31](https://github.com/Dzobash/apptrol/issues/31))
+- [ ] Trial: on-screen display and tray icon on KDE and GNOME, before the `0.4.0` release ([ADR 0052](adr/0052-on-screen-display.md), accepted 2026-12-19; the tray icon's check from ADR 0053)
+- [ ] On-screen feedback: a desktop notification by default, KDE's native volume OSD as an opt-in ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052](adr/0052-on-screen-display.md))
 - [ ] Config switch to turn on-screen feedback off
 - [ ] Desktop notifications when something needs attention: invalid configuration, controller unplugged ([ADR 0021](adr/0021-no-desktop-gui.md))
+- [ ] Status tray icon: OK, Warning (controller missing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([ADR 0053](adr/0053-status-tray-icon.md))
 - [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (ADR 0020)
 - [ ] Decision record for the LED language: steady, blinking by itself, blinking on request, per screen state
 - [ ] LEDs show problems, solo on a silent app, the media keys' column, and a service menu ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103), [#108](https://github.com/Dzobash/apptrol/issues/108))
@@ -174,8 +175,9 @@ display differs per desktop and needs a trial on GNOME first (#116).
 - [x] Media players: every player name of one program is followed, and a player that is ready a moment after taking its name is found (MEDIA-01, [#254](https://github.com/Dzobash/apptrol/issues/254), [ADR 0018](adr/0018-media-players-through-mpris.md), [media cases](testing/cases/media.md))
 
 **Done when:** all Phase 1.7 MUST requirements are met, volume and mute changes show on
-KDE and as a notification on GNOME, the LED language is decided and built, and the
-hardware checklist passes on an installed release candidate.
+KDE and as a notification on GNOME, the tray icon shows its three levels on KDE (and on
+GNOME with the AppIndicator extension, or its limit is recorded), the LED language is
+decided and built, and the hardware checklist passes on an installed release candidate.
 
 ## Phase 1.8 — We'll Do It Live!
 
@@ -274,7 +276,7 @@ release candidate.
 
 *Setup and tray · `0.8.0` · ⚪ Planned*
 
-**Goal:** set up Apptrol without editing a file, and see its status in the tray.
+**Goal:** set up Apptrol without editing a file, and open it from the tray icon's menu.
 
 No desktop GUI ([ADR 0021](adr/0021-no-desktop-gui.md)): the binary stays pure Go, and
 `config.toml` stays the only place settings live.
@@ -282,10 +284,10 @@ No desktop GUI ([ADR 0021](adr/0021-no-desktop-gui.md)): the binary stays pure G
 - [ ] `apptrol setup` in the terminal (bubbletea, bubbles, huh, lipgloss): the layout as columns, apps picked from what is playing, button settings
 - [ ] Save to `config.toml` keeping its comments and layout (Q-6)
 - [ ] Tests without a terminal (teatest); a GIF of the setup in the README (vhs)
-- [ ] Tray icon in the service (StatusNotifierItem): status, tooltip with the problem, menu with *Open configuration*, *Show log*, *Set up…*
+- [ ] Menu for the tray icon: *Open configuration*, *Show log*, *Set up…* (the status icon ships in 0.4.0, [ADR 0053](adr/0053-status-tray-icon.md))
 
 **Done when:** a layout can be set up completely in `apptrol setup`, saving keeps the
-file's comments, the tray icon shows status on KDE, and the hardware checklist passes on
+file's comments, the tray icon's menu works on KDE, and the hardware checklist passes on
 an installed release candidate.
 
 ## Soon™

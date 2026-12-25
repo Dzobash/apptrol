@@ -16,6 +16,14 @@ example                "pressing S again ends solo"        "S1 goes dark and bot
 when it fails          before merging                      before releasing
 ```
 
+The line is drawn by who can check the result: the **computer** checks the CLI, the
+packages, PipeWire and the logs — in the automated tests on every push and in
+`release-helper.sh` at release time — while the **human** does
+the physical controller actions and judges the LEDs, the sound and the feel. New and
+migrated manual cases use a guided format for this split: `**Do**` for the human,
+`**See & Hear**` for human observables, and `**Auto-check**` naming the read-only check
+for the computer (the [case format](cases/README.md)).
+
 ## What is automated
 
 Everything that can be decided without hardware, a desktop or a person (QA-07, QA-10):
@@ -57,9 +65,12 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 ## How a release is tested
 
 1. The automated tests pass (they gate every merge).
-2. A release candidate is installed, and the manual cases are run with
-   [fixtures](fixtures/): fixed configurations, applied by `apply-fixture.sh`, with two
-   quiet test tones from mpv as the sound sources. Every run starts from the same setup.
+2. A release candidate is installed, and the manual cases are run in the passes of the
+   [release runbook](journeys.md) with [fixtures](fixtures/): fixed configurations,
+   applied by `apply-fixture.sh <fixture> [--tone a|b|both|off]`. Every run starts from
+   the same setup. Fixtures are silent by default (#226); a case that needs sound requests
+   an owner-approved gentle tone with `--tone` (soft low-passed pink noise for A, a
+   330 Hz soft tremolo hum for B).
 3. One **exploratory charter** per release: a short, open session looking for what no case
    describes.
 4. The results are recorded in `runs/vX.Y.Z-rcN.md`, one record per tested candidate,
@@ -67,6 +78,18 @@ risk is covered without hardware, so the list of risks stays complete in one pla
 
 The steps are in [Running the release tests](how-to-run-release-tests.md); the case
 format is in [Test cases](cases/README.md).
+
+## Scopes: release and dev-tooling
+
+Cases carry an optional `Scope:` line. `Scope: release` (the default when omitted)
+checks the shipped binary and packages: all release cases run on a MINOR release, and
+the smoke set plus changed-requirement cases run on a PATCH release
+([ADR 0032](../adr/0032-patch-releases-test-what-changed.md)). `Scope: dev-tooling`
+checks contributor, CI or agent tooling instead, and runs only when its listed trigger
+paths changed since the last release — `test/container/`, `Makefile` container targets,
+`.github/workflows/`, `.github/scripts/systemd-summary.sh`, or an agent permission
+config (`.claude/settings.json`, `.codex/rules/`, `.vibe/config.toml`,
+`opencode.jsonc`). The dev-tooling cases live in [qa.md](cases/qa.md).
 
 ## Keeping the cases current
 

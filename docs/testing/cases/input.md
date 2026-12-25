@@ -1,9 +1,10 @@
 # Input test cases
 
-Following the server's default microphone (INPUT-09,
+The microphone column: its LEDs, M, cough (held S), hold-to-talk (held M), talk-over
+(held S with `talk_over`) and unplug safety ([INPUT-02 to INPUT-07](../../requirements.md#414-input-column-buttons-phase-15),
+LED-04, CTRL-05, CFG-16), and following the server's default microphone (INPUT-09,
 [ADR 0038](../../adr/0038-default-output-follows-the-server.md)). Use silent virtual
 microphones so changing a default never makes a real microphone live unexpectedly.
-Microphone buttons are also covered by the [hardware checklist](../../testing.md#manual-hardware-checklist).
 
 ### TC-INPUT-001 — Default microphone, saved mute, cough and ownership
 
@@ -86,8 +87,10 @@ M release + fresh press ─────────────────► A
 ```
 
 **Setup**
-- [ ] Repeat TC-INPUT-001's setup with `input-default-hold` instead → B default,
-  A available, both silent; M8 dark
+- [ ] Repeat TC-INPUT-001's setup with `input-default-hold` instead, applying the fixture
+  with a tone: `docs/testing/apply-fixture.sh input-default-hold --tone a` → B default,
+  A available, both virtual microphones silent; M8 dark; tone A (slider 1) plays (fixtures
+  are silent by default, so `--tone a` is explicit)
 - [ ] Move slider1 to the middle → tone A plays at that position
 
 **Steps**
@@ -110,6 +113,59 @@ Automated: `TestINPUT09_SwitchEndsHeldStatesAndAllowsFreshPress` and
 `TestIntegration_INPUT09_DefaultInputFollowsASwitch`. Real late restores are covered
 by the deterministic adapter tests listed in TC-INPUT-001; a reported restore is
 imitated by `TestIntegration_INPUT09_NewDefaultDefendsReportedRestores`.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-INPUT-003 — Microphone column LEDs, mute, cough, hold-to-talk, talk-over and unplug safety
+
+Covers: CTRL-05, LED-04, INPUT-02, INPUT-03, INPUT-04, INPUT-05, INPUT-06, INPUT-07, CFG-16 · Phase 1.5
+Config: full-layout
+Type: Manual
+Scope: release
+Was: H-13, H-36, H-37, H-38, H-39, H-40
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone both` (tone A on slider 1,
+  tone B on knob 2, virtual microphone `apptrol-test-mic` on slider 8). Do not touch knob 2
+  yet so tone B stays an unmoved control for the talk-over step below
+- [ ] `full-layout.toml` sets `m8 = { mode = "hold_to_talk", talk_over = true }` and
+  `s8 = { mode = "off" }`; replace those two lines with `m8 = { mode = "mute" }` and
+  `s8 = { mode = "cough" }` and save so column 8 starts in default mute + cough mode
+- [ ] Look at column 8, press M8, and check the desktop's microphone mute state; press M8
+  again to unmute
+- [ ] Hold S8 while watching the desktop's microphone mute state (cough), then release
+- [ ] Set `m8 = { mode = "hold_to_talk" }` and `s8 = { mode = "off" }` (`cough` is rejected
+  with `hold_to_talk`), save; check muted state, hold M8 to open the mic, then try unmuting
+  the mic in the desktop's volume applet while M8 is released
+- [ ] Set `m8 = { mode = "mute" }` and `s8 = { mode = "cough" }`, save; press M8 (mic
+  muted), then hold and release S8 (cough)
+- [ ] Set `s8 = { mode = "talk_over" }`, save. Move slider 1 (tone A) to about 80 %, leaving
+  knob 2 (tone B) unmoved: hold S8; while holding, move slider 1 to the middle; release
+- [ ] Set `m8 = { mode = "hold_to_talk", talk_over = true }`, save; hold M8, unplug the
+  controller, plug it back in, then stop Apptrol
+
+**See & Hear**
+- [ ] In `mute` + `cough` mode: column 8 shows S8, M8 and R8 lit; pressing M8 turns M8 off
+  and mutes the mic
+- [ ] Held S8 (cough): the mic is muted only while S8 is held; M8 is off while held and lit
+  after; S8 and R8 stay lit
+- [ ] `hold_to_talk`: muted (M8 off) until M8 is held; live (M8 lit) while held; the
+  applet's unmute is undone
+- [ ] Cough while muted in mode `mute`: the mic stays muted throughout and after
+- [ ] `talk_over` while held: tone A drops to 25 % in the desktop's volume settings;
+  slider 1's move takes effect only on release, when tone A moves to the middle; unmoved
+  tone B (knob 2) is muted while held, and the log says why
+- [ ] Hold M8, unplug: the mic is muted and tone A is back, and the log says the held state
+  ended (`controller_disconnected`); after plugging in and stopping Apptrol, the mic is
+  still muted
+
+**Auto-check**
+- [ ] `docs/testing/release-helper.sh mark`, run the talk-over hold + release and unplug
+  steps, then
+  `docs/testing/release-helper.sh check --expect-log 'talk-over on' --expect-log 'talk-over off' --expect-log 'held state ended' --source apptrol-test-mic --stream apptrol-test-a` →
+  all three records are present with their reason, and the source and stream report their
+  mute and volume
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
