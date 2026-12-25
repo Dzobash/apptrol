@@ -607,8 +607,8 @@ levels. When talk-over ends, each stream it turned down returns to the volume it
 before talk-over started (or to its control's position if its earlier level was unknown
 or it appeared during talk-over). A volume changed outside Apptrol during talk-over is
 not reverted. An app whose control you have not moved yet is muted instead, because
-Apptrol does not know its volume. Moving a control during talk-over wins and takes
-effect when talk-over ends.
+Apptrol does not know its volume. Moving a control during talk-over wins: its position is capped at the talk-over volume
+while talk-over is active and applied in full when talk-over ends.
 
 ### Marker Set
 

@@ -347,7 +347,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 			m.updateSoloFeedback(&a)
 		}
 	case StreamAdded:
-		m.streamAdded(&a, e.Stream, e.Volume, e.VolumeKnown, false)
+		m.streamAdded(&a, e.Stream, e.Volume, e.VolumeKnown, false, nil)
 		m.updateSoloFeedback(&a)
 	case StreamRemoved:
 		delete(m.streams, e.ID)
@@ -1093,22 +1093,54 @@ func (m *Mixer) setStreamVolume(a *actions, s *streamInfo, vol float64) {
 	a.add(SetStreamVolume{StreamID: s.ID, Volume: vol})
 }
 
-func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLevel bool) {
+// carryTalkOver initializes info's volume and pending talk-over restore from
+// prev when the same stream survives a resync or in-place rename while
+// talk-over is active and its server volume still matches what Apptrol wrote
+// (INPUT-04, PRIO-02, #291).
+func (m *Mixer) carryTalkOver(info, prev *streamInfo, vol float64, volKnown bool) {
+	if !m.talkingOver() || prev == nil || !prev.restoreSet {
+		info.level, info.levelKnown = vol, volKnown
+		info.restore, info.restoreSet = 0, false
+		return
+	}
+	if volKnown && prev.levelKnown && math.Abs(vol-prev.level) > levelSlack {
+		// Changed outside Apptrol while untracked (PRIO-02): keep the new level.
+		info.level, info.levelKnown = vol, true
+		info.restore, info.restoreSet = 0, false
+		return
+	}
+	if volKnown {
+		info.level, info.levelKnown = vol, true
+	} else {
+		info.level, info.levelKnown = prev.level, prev.levelKnown
+	}
+	info.restore, info.restoreSet = prev.restore, true
+}
+
+func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLevel bool, prev *streamInfo) {
 	info, known := m.streams[s.ID]
 	if !known {
 		info = &streamInfo{}
 		m.streams[s.ID] = info
 	}
 	newIdentity := !known || !SameStream(info.Stream, s)
-	if newIdentity {
-		// Another stream has the id now: nothing known about the old one
-		// applies to it (INPUT-04, #291).
-		info.level, info.levelKnown = vol, volKnown
-		info.restore, info.restoreSet = 0, false
-	}
 	oldTarget := info.target
+	newTarget := m.matchStream(s)
+	if newIdentity {
+		// Another stream has the id now: carry over talk-over's pending
+		// restore only for a resync or in-place rename of the same target
+		// whose volume still matches what Apptrol wrote (INPUT-04, #291).
+		carry := prev
+		if carry == nil && known && oldTarget != "" && oldTarget == newTarget {
+			carry = info
+		}
+		if carry != nil && carry.target != newTarget {
+			carry = nil
+		}
+		m.carryTalkOver(info, carry, vol, volKnown)
+	}
 	info.Stream = s
-	info.target = m.matchStream(s)
+	info.target = newTarget
 	if !newIdentity && oldTarget == info.target {
 		return // property change without effect
 	}
@@ -1116,7 +1148,7 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 		c := m.controlOf[info.target]
 		a.notice(slog.LevelInfo, "stream matched", m.about(c, append(streamAttrs(s), logattr.KeyStreamCorked, s.Corked)...)...)
 	}
-	m.applyStream(a, info, keepLevel)
+	m.applyStream(a, info, keepLevel || (known && oldTarget != "" && oldTarget == newTarget))
 }
 
 // applyStream gives a stream its control's position (PRIO-03, or leaves the
@@ -1146,15 +1178,22 @@ func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, keepLevel bool) {
 		return
 	}
 	goal := math.Min(controlVol, float64(m.talkOverPercent())/100)
+	if s.restoreSet {
+		// Bound any pending restore by the current control and max_volume cap,
+		// and never overwrite it with the ducked level (INPUT-04, #291).
+		s.restore = math.Min(s.restore, controlVol)
+	}
 	if s.levelKnown && s.level <= goal+levelSlack {
 		// Already at or below what talk-over allows: leave it alone so it is
 		// neither raised nor rewritten on exit (INPUT-04, #291).
 		return
 	}
-	if keepLevel && s.levelKnown {
-		s.restore, s.restoreSet = s.level, true
-	} else {
-		s.restore, s.restoreSet = controlVol, true
+	if !s.restoreSet {
+		if keepLevel && s.levelKnown {
+			s.restore, s.restoreSet = math.Min(s.level, controlVol), true
+		} else {
+			s.restore, s.restoreSet = controlVol, true
+		}
 	}
 	m.setStreamVolume(a, s, goal)
 }
@@ -1210,6 +1249,7 @@ func (m *Mixer) applyVolumes(a *actions, after talkOverState) {
 
 func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	held := m.deviceFor
+	prevStreams := m.streams
 	m.streams = map[uint32]*streamInfo{}
 	m.devices = map[string]Device{}
 	m.deviceMuteSent = map[string]bool{}
@@ -1242,7 +1282,11 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	}
 	for _, s := range e.Streams {
 		vol, volKnown := e.StreamVolumes[s.ID]
-		m.streamAdded(a, s, vol, volKnown, true)
+		var prev *streamInfo
+		if old := prevStreams[s.ID]; old != nil && SameStream(old.Stream, s) {
+			prev = old
+		}
+		m.streamAdded(a, s, vol, volKnown, true, prev)
 	}
 }
 
@@ -1333,15 +1377,6 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 		if info.target != before || (info.target != "" && m.controlOf[info.target] != beforeControl) || maxChanged(info.target) {
 			if info.target != "" {
 				a.notice(slog.LevelInfo, "stream matched", m.aboutTarget(info.target, streamAttrs(info.Stream)...)...)
-				if maxChanged(info.target) && info.restoreSet {
-					if v, ok := m.positions[m.controlOf[info.target]]; ok {
-						info.restore = math.Min(info.restore, m.volume(info.target, v))
-					}
-				} else if info.target != before || m.controlOf[info.target] != beforeControl {
-					// A different target or control owns the stream now; do not
-					// restore the previous target's level when talk-over ends.
-					info.restore, info.restoreSet = 0, false
-				}
 			}
 			m.applyStream(a, info, true)
 		}

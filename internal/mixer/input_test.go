@@ -337,6 +337,166 @@ func TestINPUT04_TalkOverEndClearsRestore(t *testing.T) {
 	}
 }
 
+// (INPUT-04, PRIO-02, #291)
+//
+// A resync snapshot or in-place stream rename during talk-over keeps the
+// pending restore volume while the stream is still at the ducked level, and
+// drops it if the server reports a different volume.
+func TestINPUT04_ResyncAndRenameDuringTalkOverKeepRestore(t *testing.T) {
+	t.Run("resync keeps ducked stream restore", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102)
+		w.press(ButtonS, 8)
+		w.wantVolume(spotify.ID, 0.25)
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify},
+			StreamVolumes: map[uint32]float64{spotify.ID: 0.25},
+			Devices:       []Device{goxlr},
+		})
+		w.wantVolume(spotify.ID, 0.25)
+		w.noVolumeFor(spotify.ID)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 102.0/127)
+	})
+
+	t.Run("resync keeps control move made during talk-over", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.press(ButtonS, 8)
+		w.move(Slider, 1, 64)
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify},
+			StreamVolumes: map[uint32]float64{spotify.ID: 0.25},
+			Devices:       []Device{goxlr},
+		})
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 64.0/127)
+	})
+
+	t.Run("resync after outside change uses new level", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102)
+		w.press(ButtonS, 8)
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify},
+			StreamVolumes: map[uint32]float64{spotify.ID: 0.50},
+			Devices:       []Device{goxlr},
+		})
+		w.wantVolume(spotify.ID, 0.25)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 0.50)
+	})
+
+	t.Run("in-place rename keeps ducked stream restore", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102)
+		w.press(ButtonS, 8)
+		renamed := Stream{ID: spotify.ID, AppName: "Spotify Premium"}
+		w.do(StreamAdded{Stream: renamed, Volume: 0.25, VolumeKnown: true})
+		w.wantVolume(spotify.ID, 0.25)
+		w.noVolumeFor(spotify.ID)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 102.0/127)
+	})
+
+	t.Run("in-place rename with different volume drops old restore", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102)
+		w.press(ButtonS, 8)
+		renamed := Stream{ID: spotify.ID, AppName: "Spotify Premium"}
+		w.do(StreamAdded{Stream: renamed, Volume: 0.50, VolumeKnown: true})
+		w.wantVolume(spotify.ID, 0.25)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 0.50)
+	})
+}
+
+// (INPUT-04, INPUT-06, #291)
+//
+// Swapping control assignments during talk-over keeps ducked streams returning
+// to their earlier level instead of sticking at the talk-over volume.
+func TestINPUT04_ReloadSwappingControlsDuringTalkOverKeepsRestore(t *testing.T) {
+	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+	w.move(Slider, 1, 102).move(Slider, 2, 102)
+	w.press(ButtonS, 8)
+	w.wantVolume(spotify.ID, 0.25)
+	w.wantVolume(firefox.ID, 0.25)
+	setup := testSetup()
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+	setup.Assignments[Control{Slider, 1}] = "browser"
+	setup.Assignments[Control{Slider, 2}] = "spotify"
+	w.do(ConfigChanged{setup})
+	w.release(ButtonS, 8)
+	w.wantVolume(spotify.ID, 102.0/127)
+	w.wantVolume(firefox.ID, 102.0/127)
+}
+
+// (INPUT-04, INPUT-06, #291)
+//
+// Lowering max_volume or reassigning a stream to a quieter control during
+// talk-over never leaves talk-over raising the stream above the new cap or
+// control position on release.
+func TestINPUT04_ReloadLoweringCapOrControlDuringTalkOverNeverRaises(t *testing.T) {
+	t.Run("max_volume lowered below talk-over", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102)
+		w.press(ButtonS, 8)
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+		t1 := setup.Targets["spotify"]
+		t1.MaxVolume = 0.20
+		setup.Targets["spotify"] = t1
+		w.do(ConfigChanged{setup})
+		want := (102.0 / 127) * 0.20
+		w.wantVolume(spotify.ID, want)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, want)
+	})
+
+	t.Run("max_volume lowered above talk-over", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102)
+		w.press(ButtonS, 8)
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+		t1 := setup.Targets["spotify"]
+		t1.MaxVolume = 0.50
+		setup.Targets["spotify"] = t1
+		w.do(ConfigChanged{setup})
+		w.wantVolume(spotify.ID, 0.25)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, (102.0/127)*0.50)
+	})
+
+	t.Run("reassigned to a quieter control", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 1, 102).move(Slider, 2, 13)
+		w.press(ButtonS, 8)
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+		setup.Assignments[Control{Slider, 1}] = "browser"
+		setup.Assignments[Control{Slider, 2}] = "spotify"
+		w.do(ConfigChanged{setup})
+		w.wantVolume(spotify.ID, 13.0/127)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 13.0/127)
+	})
+
+	t.Run("unassigned stream at 50 % assigned to a quieter control", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 4, 13)
+		quiet := Stream{ID: 99, AppName: "Spare"}
+		w.do(StreamAdded{Stream: quiet, Volume: 0.50, VolumeKnown: true})
+		w.press(ButtonS, 8)
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+		setup.Assignments[Control{Slider, 4}] = "spare"
+		w.do(ConfigChanged{setup})
+		w.wantVolume(quiet.ID, 13.0/127)
+		w.release(ButtonS, 8)
+		w.wantVolume(quiet.ID, 13.0/127)
+	})
+}
+
 // (INPUT-04, INPUT-06, PRIO-02, ADR 0020)
 //
 // A control moved during talk-over wins over a level changed elsewhere, is held
