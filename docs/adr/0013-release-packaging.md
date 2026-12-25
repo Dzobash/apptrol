@@ -119,3 +119,26 @@ process should be repeatable and not depend on anyone's machine.
   against the Makefile pin before invoking either operation. The repository test
   keeps both workflow pins in sync with it.
   [Install, verify, and update the pin](../releasing.md#trying-it-locally-first)
+- 2026-12-24: Move the pin to [GoReleaser v2.20.7](https://github.com/goreleaser/goreleaser/releases/tag/v2.20.7),
+  released 2026-12-22 and marked Latest (STD-32). The project is active and not
+  archived, and supports only its latest stable release. The owner approved adopting
+  it before the seven-day wait proposed in #194, because it removes known
+  vulnerabilities.
+
+  v2.20.6 requires Go 1.27.4 and `golang.org/x/net` v0.63.0. For these, the Go
+  vulnerability database (through OSV) lists
+  [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037),
+  [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038),
+  [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039),
+  [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049),
+  [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and
+  [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052). v2.20.7 requires Go 1.27.5
+  and `golang.org/x/net` v0.65.0, for which it listed none on 2026-12-24. Whether
+  GoReleaser reaches the vulnerable code was not checked. None of GoReleaser's own
+  [published advisories](https://github.com/goreleaser/goreleaser/security/advisories)
+  covers v2.20.6 or v2.20.7.
+
+  The bundled nFPM moves from v2.49.1 to
+  [v2.49.2](https://github.com/goreleaser/nfpm/releases/tag/v2.49.2), which replaces the
+  library that writes the `.deb` archive. CI's Packaging job checks the resulting
+  packages. How downloads are verified has not changed (2026-12-13 note).

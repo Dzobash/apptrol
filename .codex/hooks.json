@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(.*(spawn_agent|spawn_agents_on_csv|send_input|send_message|followup_task)|mcp__.*(delegate_task|create_threads|t3_thread_launch|t3_thread_send|t3_thread_send_attachments|t3_thread_configure|t3_queue|schedule_task|run_scheduled_task_now|tool_call))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$(git rev-parse --show-toplevel)/.agents/hooks/quota-start.sh\" codex || { echo 'Start refused: the quota check is missing.' >&2; exit 2; }",
+            "timeout": 60,
+            "onFailure": "block",
+            "statusMessage": "Checking the quota"
+          }
+        ]
+      }
+    ]
+  }
+}

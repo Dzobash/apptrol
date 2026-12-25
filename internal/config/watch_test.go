@@ -288,6 +288,62 @@ func TestCFG06_WatchRecoversAfterPermissionsAreFixed(t *testing.T) {
 	}
 }
 
+// A chmod that makes a loaded file unreadable changes neither size, modification
+// time nor inode; only the mode bits in the stamp catch it. Without them the
+// watcher never sees the transition and never logs it (CFG-06, ADR 0013, #344).
+func TestCFG06_WatchDetectsChmodUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte("x"))
+	noChange(t, out)
+
+	// chmod 000 on the same file: same inode, size and mtime; only the mode
+	// changes. The watcher must notice on its next tick and report the error
+	// once, keeping the previous configuration active.
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if c := nextChange(t, out); c.Err == nil {
+		t.Errorf("got %+v, want an error", c)
+	}
+	// The error is reported once, not on every tick.
+	noChange(t, out)
+
+	// chmod 600 makes it readable again; the existing recovery path reports
+	// the contents even though they are unchanged.
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := nextChange(t, out); string(c.Data) != "x" || c.Err != nil || c.Removed {
+		t.Errorf("got %+v, want the data", c)
+	}
+	noChange(t, out)
+}
+
+// A chmod that only widens the mode bits (0600 to 0644) leaves the file
+// readable: size, modification time and inode are unchanged and the contents
+// are still readable, so no change is reported (CFG-06, #344).
+func TestCFG06_WatchIgnoresModeOnlyChangeOnReadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := startWatch(t, path, []byte("x"))
+	noChange(t, out)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noChange(t, out)
+}
+
 // A file that could not be read at start (loadConfig passes nil contents; the
 // error itself is already logged there) must be retried even though the stamp
 // never changes, so fixing the permissions recovers without a restart

@@ -760,11 +760,11 @@ similar wrappers, and inside `sh -c "…"` text:
 
 | Group | Examples | Why |
 |---|---|---|
-| Delete everything | `rm -rf /`, `rm -rf ~`, `rm -rf /*`, `rm -r -f $HOME`, `rm -rf /home` | All your files are gone |
+| Delete everything | `rm -rf /`, `rm -rf ~`, `rm -rf /*`, `rm -r -f $HOME`, `rm -rf ${HOME}/`, `rm -rf /home`, `rm -rf /home/<user>` | All your files are gone |
 | Wipe a disk | `mkfs…`, `wipefs`, `dd … of=/dev/sda`, `… > /dev/nvme0n1` | The disk's data is destroyed |
 | Fork bomb | `:(){ :\|:& };:` | Freezes the computer |
 | Download and run | `curl … \| sh`, `wget -qO- … \| bash` | Runs unknown code from the internet |
-| Rights on everything | `chmod -R … /`, `chown -R … /` | Breaks the system's security |
+| Rights on everything | `chmod -R … /`, `chown -R … /` (or `~`, `$HOME`, `/home/<user>`) | Breaks the system's security |
 | Root in a terminal | `sudo …`, `su …`, `doas …` | They ask for the password in a terminal, which a launcher does not have. Use `pkexec` (it asks in a dialog) or the app's desktop ID |
 
 Everything else is allowed, e.g. `rm -rf /tmp/cache`, `pkexec synaptic` or

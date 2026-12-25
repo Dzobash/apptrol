@@ -477,22 +477,31 @@ type fakeConfig struct {
 	// while the connection stays open, as a failed write does in godbus
 	// (DESK-02).
 	failGetNameOwner *atomic.Bool
+	// failWrite: once set to a non-empty substring, Apptrol's write of any
+	// D-Bus message whose wire bytes contain that substring fails while the
+	// connection stays open (DESK-02, #328).
+	failWrite *atomic.Pointer[string]
 	// playback: each PlaybackStatus Get answers the next of these, then
 	// Playing once they are used up, as a player that changes between reads.
 	playback []string
 }
 
-// writeFailer fails the writes of GetNameOwner calls once fail is set, and
-// passes everything else through, so the connection itself stays open
-// (DESK-02).
+// writeFailer fails the writes of matching D-Bus calls once armed, and passes
+// everything else through, so the connection itself stays open (DESK-02).
 type writeFailer struct {
 	net.Conn
-	fail *atomic.Bool
+	failGetNameOwner *atomic.Bool
+	failWrite        *atomic.Pointer[string]
 }
 
 func (w writeFailer) Write(p []byte) (int, error) {
-	if w.fail.Load() && bytes.Contains(p, []byte("GetNameOwner")) {
+	if w.failGetNameOwner != nil && w.failGetNameOwner.Load() && bytes.Contains(p, []byte("GetNameOwner")) {
 		return 0, errors.New("example write failure")
+	}
+	if w.failWrite != nil {
+		if match := w.failWrite.Load(); match != nil && *match != "" && bytes.Contains(p, []byte(*match)) {
+			return 0, errors.New("example write failure")
+		}
 	}
 	return w.Conn.Write(p)
 }
@@ -627,8 +636,8 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	t.Cleanup(func() { _ = apptrol.Close(); _ = bus.Close() })
 	queue := newSignalQueue()
 	client := apptrol
-	if cfg.failGetNameOwner != nil {
-		client = writeFailer{Conn: apptrol, fail: cfg.failGetNameOwner}
+	if cfg.failGetNameOwner != nil || cfg.failWrite != nil {
+		client = writeFailer{Conn: apptrol, failGetNameOwner: cfg.failGetNameOwner, failWrite: cfg.failWrite}
 	}
 	conn, err := dbus.NewConn(client, dbus.WithSignalHandler(queue))
 	if err != nil {
@@ -667,6 +676,9 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		}
 		f.mu.Lock()
 		switch member {
+		case "AddMatch":
+			// The bus accepts a match rule with an empty reply, so the real
+			// session's subscriptions complete (DESK-02, #328).
 		case "ListNames":
 			reply.Body = []any{slices.Sorted(maps.Keys(f.cfg.owners))}
 		case "GetNameOwner":
@@ -680,12 +692,16 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 				reply.Body = []any{owner}
 			}
 		case "Get":
+			var iface, prop string
+			_ = dbus.Store(call.Body, &iface, &prop)
+			if name, failing := f.cfg.errs[dest+" "+prop]; failing {
+				fail(name)
+				break
+			}
 			if name, failing := f.cfg.errs[dest]; failing {
 				fail(name)
 				break
 			}
-			var iface, prop string
-			_ = dbus.Store(call.Body, &iface, &prop)
 			value := map[string]string{
 				"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
 			}[prop]
@@ -1562,7 +1578,18 @@ func TestMEDIA01_AFailedOwnerCheckStillPublishesThePlayer(t *testing.T) {
 // first, so the tracker sees the session ending. Nothing is published from the
 // closed connection — no PlayerAdded, no snapshot — before the session ends
 // and DesktopDisconnected follows; the session's own context is still alive,
-// so this is not the shutdown case (DESK-02, MEDIA-01, ADR 0017, ADR 0018).
+// so this is not the shutdown case.
+//
+// In confirm, the ending() branch is guarded by:
+//   - TestMEDIA01_AFailedOwnerCheckStillPublishesThePlayer/"shutdown" (t.ctx canceled)
+//   - "during the owner check" below (closed conn: must take ending() with
+//     broken == nil and no "skipped" log, rather than falling into
+//     failedOnConnection)
+//   - "during the owner check with expired timeout" below (closed conn whose
+//     confirm context also timed out, so failedOnConnection is false and only
+//     ending() stops fail-open)
+//
+// (DESK-02, MEDIA-01, ADR 0017, ADR 0018, #328).
 func TestDESK02_AClosedConnectionPublishesNoPlayer(t *testing.T) {
 	const a = ":1.7"
 	x := mprisPrefix + "example.x"
@@ -1597,8 +1624,51 @@ func TestDESK02_AClosedConnectionPublishesNoPlayer(t *testing.T) {
 		if _, added := tr.players[x]; added {
 			t.Errorf("player tracked from a closed connection: %+v", tr.players[x])
 		}
+		if tr.broken != nil {
+			t.Errorf("tr.broken = %v, want nil (closed connection must take ending(), not failedOnConnection)", tr.broken)
+		}
+		if !errors.Is(tr.ending(), errConnClosed) {
+			t.Errorf("tr.ending() = %v, want errConnClosed", tr.ending())
+		}
+		if strings.Contains(log.String(), "media player skipped; its owner is unknown") {
+			t.Errorf("closed connection took failedOnConnection instead of ending():\n%s", log.String())
+		}
 		if strings.Contains(log.String(), "media player owner check failed; publishing it") {
 			t.Errorf("fail-open on a closed connection:\n%s", log.String())
+		}
+	})
+
+	t.Run("during the owner check with expired timeout", func(t *testing.T) {
+		log := &syncBuffer{}
+		confirmGate := make(chan struct{})
+		defer close(confirmGate)
+		f := fakeBus(t, fakeConfig{gate: map[string]chan struct{}{"GetNameOwner " + x: confirmGate}})
+		tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+		// Cancel confirm's context immediately while closing the connection
+		// right before confirm sends, so GetNameOwner returns context.Canceled
+		// (where failedOnConnection is false) while conn.Context() is already
+		// canceled: only confirm's ending() branch prevents fail-open (#328).
+		calls := 0
+		tr.withTimeout = func(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+			calls++
+			if calls == 2 { // confirm's timeout, after add's property reads succeeded
+				_ = f.conn.Close()
+				ctx, cancel := context.WithCancel(parent)
+				cancel()
+				return ctx, cancel
+			}
+			return noTimeout(parent, limit)
+		}
+		f.emit(ownerSignal(x, "", a))
+		sig := received(t, f)
+		if evs := events(tr, sig); len(evs) != 0 {
+			t.Errorf("acquisition with closed connection and expired confirm timeout = %v, want no event", evs)
+		}
+		if _, added := tr.players[x]; added {
+			t.Errorf("player tracked from a closed connection: %+v", tr.players[x])
+		}
+		if strings.Contains(log.String(), "media player owner check failed; publishing it") {
+			t.Errorf("fail-open on a closed connection with expired confirm timeout:\n%s", log.String())
 		}
 	})
 
@@ -2568,6 +2638,722 @@ func TestMEDIA07_StartupSnapshotNeverPublishesAFormerOwnerMovedDuringTheScan(t *
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("follow did not publish x's new owner B")
+		}
+	})
+}
+
+// A property read in add that fails on the connection itself (a failed write,
+// neither a D-Bus error nor a timeout) ends the session instead of logging
+// "media player does not answer; ignoring it" or publishing a player with
+// missing properties, so Bus.Run reconnects and scans the player again
+// (DESK-02, MEDIA-01, ADR 0018, #328, #344).
+func TestDESK02_AFailedPropertyReadWriteEndsTheSession(t *testing.T) {
+	const a = ":1.7"
+	x := mprisPrefix + "example.x"
+
+	for _, prop := range []string{"Identity", "DesktopEntry", "PlaybackStatus"} {
+		t.Run("during follow/"+prop, func(t *testing.T) {
+			log := &syncBuffer{}
+			failWrite := &atomic.Pointer[string]{}
+			tr, f, _ := scannedWith(t, log, fakeConfig{failWrite: failWrite})
+			target := prop
+			failWrite.Store(&target)
+
+			out := make(chan mixer.Event, 8)
+			ctx, cancel := context.WithCancel(t.Context())
+			var followErr error
+			done := make(chan struct{})
+			go func() {
+				followErr = tr.follow(ctx, f.conn.Context().Done(), f.queue, out)
+				close(done)
+			}()
+			defer func() { cancel(); <-done }()
+			f.emit(ownerSignal(x, "", a))
+
+			select {
+			case <-done:
+				if followErr == nil || errors.Is(followErr, context.Canceled) {
+					t.Errorf("follow ended with %v, want the connection's failure", followErr)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatalf("the session did not end after %s write failed; log:\n%s", prop, log.String())
+			}
+			select {
+			case ev := <-out:
+				t.Errorf("event after failed %s write = %v, want none", prop, ev)
+			default:
+			}
+			if strings.Contains(log.String(), "media player does not answer; ignoring it") {
+				t.Errorf("failed %s write logged as player not answering:\n%s", prop, log.String())
+			}
+			if !f.conn.Connected() {
+				t.Error("the connection closed; this case needs it open, as after a failed write")
+			}
+		})
+	}
+
+	for _, prop := range []string{"Identity", "PlaybackStatus"} {
+		t.Run("during scan/"+prop, func(t *testing.T) {
+			log := &syncBuffer{}
+			failWrite := &atomic.Pointer[string]{}
+			target := prop
+			failWrite.Store(&target)
+			f := fakeBus(t, fakeConfig{
+				owners:    map[string]string{x: a},
+				failWrite: failWrite,
+			})
+			tr := newTracker(t.Context(), New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), ""), f.conn)
+			tr.withTimeout = noTimeout
+			players, err := tr.list(f.queue)
+			if err == nil || errors.Is(err, context.Canceled) {
+				t.Fatalf("list = (%v, %v), want connection failure error", players, err)
+			}
+			if strings.Contains(log.String(), "media player does not answer; ignoring it") {
+				t.Errorf("failed %s write logged as player not answering:\n%s", prop, log.String())
+			}
+		})
+	}
+}
+
+// A non-connection D-Bus error reading PlaybackStatus is logged at debug
+// instead of being silently swallowed, while still publishing the player
+// without a status until its first PropertiesChanged (MEDIA-01, ADR 0018,
+// #344).
+func TestMEDIA01_APlaybackStatusReadErrorIsLogged(t *testing.T) {
+	const a = ":1.7"
+	x := mprisPrefix + "example.x"
+	log := &syncBuffer{}
+	tr, f := scanned(t, log, nil, nil)
+	f.setErr(a+" PlaybackStatus", "org.freedesktop.DBus.Error.Failed")
+
+	want := found(x, a)
+	want.Status = ""
+	if evs := live(t, tr, f, ownerSignal(x, "", a)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: want}}) {
+		t.Fatalf("acquisition = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: want}})
+	}
+	if !strings.Contains(log.String(), "media player playback status unreadable") ||
+		!strings.Contains(log.String(), "media_player_unreadable") {
+		t.Errorf("PlaybackStatus read error was not logged:\n%s", log.String())
+	}
+	if evs := events(tr, statusSignal(a, mixer.StatusPlaying)); !slices.Equal(evs, []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying}}) {
+		t.Errorf("subsequent status change = %v, want Playing", evs)
+	}
+}
+
+// follow handles a nil signalQueue without panicking, matching pruneSnapshot's
+// nil guard, and still runs due retries and exits on ctx/closed (MEDIA-01,
+// #328).
+func TestMEDIA01_FollowToleratesNilSignalQueue(t *testing.T) {
+	const a = ":1.7"
+	x := mprisPrefix + "example.x"
+
+	t.Run("due retry then cancel", func(t *testing.T) {
+		tr, f := scanned(t, &syncBuffer{}, map[string]string{x: a},
+			map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"})
+		w, waits := tr.pending[x]
+		if !waits {
+			t.Fatal("x does not wait after the scan")
+		}
+		w.due = time.Now().Add(-time.Millisecond)
+		tr.pending[x] = w
+		f.setErr(a, "")
+
+		out := make(chan mixer.Event, 4)
+		ctx, cancel := context.WithCancel(t.Context())
+		var followErr error
+		done := make(chan struct{})
+		go func() {
+			followErr = tr.follow(ctx, nil, nil, out)
+			close(done)
+		}()
+		defer func() { cancel(); <-done }()
+
+		select {
+		case ev := <-out:
+			if want := (mixer.PlayerAdded{Player: found(x, a)}); ev != mixer.Event(want) {
+				t.Fatalf("retry event = %v, want %v", ev, want)
+			}
+		case <-done:
+			t.Fatalf("follow exited early with %v", followErr)
+		case <-time.After(2 * time.Second):
+			t.Fatal("follow with nil signals did not run the due retry")
+		}
+		cancel()
+		select {
+		case <-done:
+			if !errors.Is(followErr, context.Canceled) {
+				t.Errorf("follow exit = %v, want context.Canceled", followErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("follow with nil signals did not exit on cancel")
+		}
+	})
+
+	t.Run("connection closed", func(t *testing.T) {
+		tr, _ := scanned(t, &syncBuffer{}, nil, nil)
+		closed := make(chan struct{})
+		close(closed)
+		if err := tr.follow(t.Context(), closed, nil, make(chan mixer.Event, 1)); err == nil {
+			t.Error("follow on closed connection with nil signals returned nil, want error")
+		}
+	})
+}
+
+// reconnectClock is Bus.Run's fake clock for the reconnect subtests: it records
+// every reconnect wait and advances virtual time by that wait, so the backoff is
+// verified without wall-clock sleeps. A helper goroutine may advance virtual time
+// while Run runs (DESK-02, #328).
+type reconnectClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	waits []time.Duration
+}
+
+func newReconnectClock(start time.Time) *reconnectClock {
+	return &reconnectClock{now: start}
+}
+
+// install puts the clock's now and after into b.
+func (c *reconnectClock) install(b *Bus) {
+	b.now = func() time.Time {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.now
+	}
+	b.after = func(d time.Duration) <-chan time.Time {
+		c.mu.Lock()
+		c.now = c.now.Add(d)
+		c.waits = append(c.waits, d)
+		t := c.now
+		c.mu.Unlock()
+		ch := make(chan time.Time, 1)
+		ch <- t
+		return ch
+	}
+}
+
+// advance moves virtual time forward, also while Run runs.
+func (c *reconnectClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// recordedWaits returns every reconnect wait Run used, in order.
+func (c *reconnectClock) recordedWaits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.waits)
+}
+
+// When the session bus keeps accepting connections but every session fails
+// immediately, Bus.Run backs off up to retryMax and logs desktop_bus_lost at
+// ERROR only once per outage, with repeated losses at DEBUG. Once a session
+// stays established for stableAfter, the next disconnect resets the backoff
+// and logs desktop_bus_lost at ERROR again. A session that fails before
+// establishing never resets backoff even if stableAfter elapsed (DESK-02,
+// #328).
+func TestDESK02_ReconnectBacksOffAndLogsRepeatedLossesAtDebug(t *testing.T) {
+	countLost := func(s string) (errorCount, debugCount int) {
+		for line := range strings.Lines(s) {
+			if !strings.Contains(line, "desktop_bus_lost") {
+				continue
+			}
+			if strings.Contains(line, "level=ERROR") {
+				errorCount++
+			}
+			if strings.Contains(line, "level=DEBUG") {
+				debugCount++
+			}
+		}
+		return errorCount, debugCount
+	}
+
+	t.Run("repeated immediate failures back off and log at debug after first error", func(t *testing.T) {
+		log := &syncBuffer{}
+		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
+
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts atomic.Int32
+		b.connect = func(context.Context, string) (*dbus.Conn, error) { return nil, nil }
+		b.runSession = func(context.Context, *dbus.Conn, chan<- mixer.Event) error {
+			if attempts.Add(1) >= 6 {
+				cancel()
+			}
+			return errors.New("example write failure")
+		}
+		_ = b.Run(ctx, make(chan mixer.Event, 16))
+
+		wantWaits := []time.Duration{
+			500 * time.Millisecond,
+			1 * time.Second,
+			2 * time.Second,
+			4 * time.Second,
+			4 * time.Second,
+		}
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+		}
+		errCount, dbgCount := countLost(log.String())
+		if errCount != 1 || dbgCount != 4 {
+			t.Errorf("desktop_bus_lost counts = (%d ERROR, %d DEBUG), want (1, 4):\n%s", errCount, dbgCount, log.String())
+		}
+		if !strings.Contains(log.String(), "apptrol.retry.delay_s=1") {
+			t.Errorf("debug retry record lacks retry delay:\n%s", log.String())
+		}
+	})
+
+	t.Run("stable session resets backoff and error logging", func(t *testing.T) {
+		log := &syncBuffer{}
+		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
+
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts atomic.Int32
+		b.connect = func(context.Context, string) (*dbus.Conn, error) { return nil, nil }
+		b.runSession = func(context.Context, *dbus.Conn, chan<- mixer.Event) error {
+			switch attempts.Add(1) {
+			case 1, 2:
+				// Immediate failures: back off 500ms, 1s.
+			case 3:
+				// Healthy session lasting stableAfter: resets backoff & ERROR logging.
+				clock.advance(b.stableAfter)
+			case 4:
+				// Immediate failure right after the healthy session's disconnect:
+				// backs off to 1s and logs at DEBUG.
+			default:
+				cancel()
+			}
+			return errors.New("example write failure")
+		}
+		_ = b.Run(ctx, make(chan mixer.Event, 16))
+
+		wantWaits := []time.Duration{
+			500 * time.Millisecond,
+			1 * time.Second,
+			500 * time.Millisecond,
+			1 * time.Second,
+		}
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+		}
+		errCount, dbgCount := countLost(log.String())
+		if errCount != 2 || dbgCount != 2 {
+			t.Errorf("desktop_bus_lost counts = (%d ERROR, %d DEBUG), want (2, 2):\n%s", errCount, dbgCount, log.String())
+		}
+	})
+
+	t.Run("unestablished session never resets backoff", func(t *testing.T) {
+		log := &syncBuffer{}
+		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
+
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts atomic.Int32
+		b.connect = func(context.Context, string) (*dbus.Conn, error) {
+			if attempts.Add(1) >= 4 {
+				cancel()
+				return nil, context.Canceled
+			}
+			// Real session fails immediately on AddMatchSignal (write fails
+			// before establishment), even though virtual time advances past
+			// stableAfter on every attempt.
+			failAll := &atomic.Pointer[string]{}
+			match := "AddMatch"
+			failAll.Store(&match)
+			f := fakeBus(t, fakeConfig{failWrite: failAll})
+			clock.advance(b.stableAfter + time.Second)
+			return f.conn, nil
+		}
+		_ = b.Run(ctx, make(chan mixer.Event, 16))
+
+		wantWaits := []time.Duration{
+			500 * time.Millisecond,
+			1 * time.Second,
+			2 * time.Second,
+		}
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+		}
+		errCount, dbgCount := countLost(log.String())
+		if errCount != 1 || dbgCount != 2 {
+			t.Errorf("desktop_bus_lost counts = (%d ERROR, %d DEBUG), want (1, 2):\n%s", errCount, dbgCount, log.String())
+		}
+	})
+
+	// The reset above is also verified through the real session, not the
+	// runSession hook: a session whose scan completed called onReady, so its
+	// loss after stableAfter counts as stable and resets the backoff (DESK-02,
+	// #328).
+	t.Run("a stable real session resets the backoff and error logging", func(t *testing.T) {
+		log := &syncBuffer{}
+		b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+		b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
+
+		clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+		clock.install(b)
+
+		// Attempt 1 dies before its scan (the AddMatch write fails), so the
+		// first loss is an ERROR and the wait backs off to 1 s. Attempt 2 is a
+		// healthy fake bus: the real session scans, publishes and calls
+		// onReady, and a helper goroutine below keeps it alive past
+		// stableAfter of virtual time before closing the connection.
+		const a = ":1.9"
+		x := mprisPrefix + "example.x"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts atomic.Int32
+		failMatch := "AddMatch"
+		healthy := make(chan *fake, 1)
+		b.connect = func(ctx context.Context, _ string) (*dbus.Conn, error) {
+			switch attempts.Add(1) {
+			case 1:
+				fail := &atomic.Pointer[string]{}
+				fail.Store(&failMatch)
+				return fakeBus(t, fakeConfig{failWrite: fail}).conn, nil
+			case 2:
+				// x owns its name but does not answer yet, so the scan leaves
+				// it pending and follow reads it again ~50 ms later.
+				f := fakeBus(t, fakeConfig{
+					owners: map[string]string{x: a},
+					errs:   map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"},
+				})
+				select {
+				case healthy <- f:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return f.conn, nil
+			default:
+				cancel()
+				return nil, ctx.Err()
+			}
+		}
+		out := make(chan mixer.Event, 16)
+		go func() {
+			var f *fake
+			select {
+			case f = <-healthy:
+			case <-ctx.Done():
+				return
+			}
+			// The startup snapshot goes out just before onReady marks the
+			// session established; the first event is attempt 1's
+			// DesktopDisconnected, so skip to the PlayerSnapshot.
+		snapshot:
+			for {
+				select {
+				case ev := <-out:
+					if _, ok := ev.(mixer.PlayerSnapshot); ok {
+						break snapshot
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+			// follow's retry of x (a second read of its owner) only runs once
+			// onReady has marked the session established, so virtual time can
+			// move past stableAfter without racing Run's timestamp of the
+			// establishment.
+			deadline := time.After(2 * time.Second)
+			for gets := 0; gets < 2; {
+				select {
+				case call := <-f.calls:
+					if call == "Get "+a {
+						gets++
+					}
+				case <-deadline:
+					// Close without advancing time, so the assertions fail
+					// instead of the test hanging.
+					_ = f.conn.Close()
+					return
+				case <-ctx.Done():
+					return
+				}
+			}
+			clock.advance(b.stableAfter)
+			_ = f.conn.Close()
+		}()
+		_ = b.Run(ctx, out)
+
+		wantWaits := []time.Duration{
+			500 * time.Millisecond,
+			500 * time.Millisecond,
+		}
+		if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+			t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+		}
+		errCount, dbgCount := countLost(log.String())
+		if errCount != 2 || dbgCount != 0 {
+			t.Errorf("desktop_bus_lost counts = (%d ERROR, %d DEBUG), want (2, 0):\n%s", errCount, dbgCount, log.String())
+		}
+	})
+}
+
+// A name the startup scan left waiting (not ready yet) is published later by
+// a retry, after the scan has ended. Unlike names published during the scan,
+// it takes its program's status from the connection's already-tracked names so
+// queued status changes reach every name of the program in order (MEDIA-06,
+// MEDIA-07, ADR 0018, #328).
+func TestMEDIA06_ARetriedScanNameTakesItsProgramsStatus(t *testing.T) {
+	const a = ":1.9"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	yGate := make(chan struct{})
+	yGateOpen := true
+	defer func() {
+		if yGateOpen {
+			close(yGate)
+		}
+	}()
+	// Both x and y belong to connection a. When the scan reads x first, a has
+	// not exported its object yet (NoSuchObject), so x stays pending. Before
+	// the scan reads y, a exports its object with Paused, so the snapshot
+	// publishes y as Paused and leaves x waiting.
+	f := fakeBus(t, fakeConfig{
+		owners:   map[string]string{x: a, y: a},
+		errs:     map[string]string{a: "org.freedesktop.DBus.Error.NoSuchObject"},
+		playback: []string{mixer.StatusPaused}, // y reads Paused; x's later retry reads Playing
+		gate:     map[string]chan struct{}{"GetNameOwner " + y: yGate},
+	})
+	tr := newTracker(t.Context(), New(slog.New(slog.DiscardHandler), ""), f.conn)
+	tr.withTimeout = noTimeout
+
+	type scanResult struct {
+		players []mixer.Player
+		err     error
+	}
+	doneScan := make(chan scanResult, 1)
+	go func() {
+		players, err := tr.list(f.queue)
+		doneScan <- scanResult{players: players, err: err}
+	}()
+
+	// Wait until x's read has failed and the scan reaches y's GetNameOwner.
+	seen := 0
+	deadline := time.After(2 * time.Second)
+	for seen < 3 { // ListNames, GetNameOwner(x), Get(a), GetNameOwner(y)
+		select {
+		case call := <-f.calls:
+			if call == "GetNameOwner "+busName || call == "Get "+a {
+				seen++
+			}
+		case <-deadline:
+			t.Fatal("scan did not reach y's GetNameOwner")
+		}
+	}
+	f.setErr(a, "")
+	close(yGate)
+	yGateOpen = false
+
+	var res scanResult
+	select {
+	case res = <-doneScan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startup scan did not finish")
+	}
+	if res.err != nil {
+		t.Fatalf("startup scan failed: %v", res.err)
+	}
+	wantY := found(y, a)
+	wantY.Status = mixer.StatusPaused
+	if !slices.Equal(res.players, []mixer.Player{wantY}) {
+		t.Fatalf("snapshot = %v, want %v", res.players, []mixer.Player{wantY})
+	}
+	if tr.scanning {
+		t.Fatal("tracker still marked scanning after list")
+	}
+	if _, waits := tr.pending[x]; !waits {
+		t.Fatal("x does not wait after the scan")
+	}
+
+	// After the scan, x's retry reads Playing (as after a queued start), yet
+	// publishes x with y's Paused status so the queued Playing reaches both.
+	wantX := found(x, a)
+	wantX.Status = mixer.StatusPaused
+	if evs := tr.retry(x); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: wantX}}) {
+		t.Errorf("retried scan name = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: wantX}})
+	}
+	wantChanges := []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPlaying},
+	}
+	if evs := events(tr, statusSignal(a, mixer.StatusPlaying)); !slices.Equal(evs, wantChanges) {
+		t.Errorf("queued start = %v, want %v", evs, wantChanges)
+	}
+}
+
+// Local godbus Call.Store decode errors (Call.Err == nil, malformed reply Body)
+// are per-player unreadable-property failures and must never be classified as
+// broken-bus transport errors or end the session, whereas call-stage transport
+// errors (Call.Err != nil, neither D-Bus error nor ctx error) still end the
+// session (DESK-02, MEDIA-01, ADR 0018, #328, #344).
+func TestDESK02_PropertyDecodeErrorsDoNotEndTheSession(t *testing.T) {
+	const badConn, healthyConn = ":1.7", ":1.8"
+	badName, healthyName := mprisPrefix+"example.bad", mprisPrefix+"example.healthy"
+
+	okReply := func(s string) *dbus.Call {
+		return &dbus.Call{Body: []any{dbus.MakeVariant(s)}}
+	}
+	// Synthetic *dbus.Call values with Err == nil whose Body fails godbus's
+	// real Call.Store(&v) locally (length mismatch / unrepresentable value)
+	// without crafting malformed wire frames.
+	extraValueReply := func() *dbus.Call {
+		return &dbus.Call{Body: []any{dbus.MakeVariant("a"), dbus.MakeVariant("b")}}
+	}
+	emptyBodyReply := func() *dbus.Call {
+		return &dbus.Call{Body: nil}
+	}
+
+	t.Run("decode error on Identity ignores only that player and keeps session alive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply func() *dbus.Call
+		}{
+			{"extra body value", extraValueReply},
+			{"empty body", emptyBodyReply},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				log := &syncBuffer{}
+				tr, f := scanned(t, log, nil, nil)
+				tr.callProperty = func(_ context.Context, dest, _, prop string) *dbus.Call {
+					if dest == badConn && prop == "Identity" {
+						return tc.reply()
+					}
+					return okReply(map[string]string{
+						"Identity": "Healthy", "DesktopEntry": "healthy", "PlaybackStatus": mixer.StatusPlaying,
+					}[prop])
+				}
+
+				if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); len(evs) != 0 {
+					t.Errorf("bad player acquisition = %v, want no event", evs)
+				}
+				if tr.broken != nil || tr.ending() != nil {
+					t.Fatalf("session ended on Identity decode error: broken=%v ending=%v", tr.broken, tr.ending())
+				}
+				if !strings.Contains(log.String(), "media player does not answer; ignoring it") {
+					t.Errorf("Identity decode error not logged as player not answering:\n%s", log.String())
+				}
+				if strings.Contains(log.String(), "media player read failed on the session bus connection") {
+					t.Errorf("Identity decode error misclassified as connection failure:\n%s", log.String())
+				}
+
+				// A healthy player appearing next on the same session is still found.
+				wantHealthy := mixer.Player{
+					BusName: healthyName, Connection: healthyConn,
+					Identity: "Healthy", DesktopEntry: "healthy", Status: mixer.StatusPlaying,
+				}
+				if evs := live(t, tr, f, ownerSignal(healthyName, "", healthyConn)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: wantHealthy}}) {
+					t.Errorf("healthy player after decode error = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: wantHealthy}})
+				}
+			})
+		}
+	})
+
+	t.Run("decode error on DesktopEntry leaves DesktopEntry empty and publishes player", func(t *testing.T) {
+		log := &syncBuffer{}
+		tr, f := scanned(t, log, nil, nil)
+		tr.callProperty = func(_ context.Context, _, _, prop string) *dbus.Call {
+			switch prop {
+			case "Identity":
+				return okReply("Example")
+			case "DesktopEntry":
+				return emptyBodyReply()
+			case "PlaybackStatus":
+				return okReply(mixer.StatusPlaying)
+			default:
+				return &dbus.Call{}
+			}
+		}
+
+		want := found(badName, badConn)
+		want.DesktopEntry = ""
+		if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: want}}) {
+			t.Fatalf("acquisition = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: want}})
+		}
+		if tr.broken != nil || tr.ending() != nil {
+			t.Fatalf("session ended on DesktopEntry decode error: broken=%v ending=%v", tr.broken, tr.ending())
+		}
+		if strings.Contains(log.String(), "media player read failed on the session bus connection") {
+			t.Errorf("DesktopEntry decode error misclassified as connection failure:\n%s", log.String())
+		}
+	})
+
+	t.Run("decode error on PlaybackStatus logs at debug and publishes player without status", func(t *testing.T) {
+		log := &syncBuffer{}
+		tr, f := scanned(t, log, nil, nil)
+		tr.callProperty = func(_ context.Context, _, _, prop string) *dbus.Call {
+			switch prop {
+			case "Identity":
+				return okReply("Example")
+			case "DesktopEntry":
+				return okReply("example")
+			case "PlaybackStatus":
+				return extraValueReply()
+			default:
+				return &dbus.Call{}
+			}
+		}
+
+		want := found(badName, badConn)
+		want.Status = ""
+		if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); !slices.Equal(evs, []mixer.Event{mixer.PlayerAdded{Player: want}}) {
+			t.Fatalf("acquisition = %v, want %v", evs, []mixer.Event{mixer.PlayerAdded{Player: want}})
+		}
+		if tr.broken != nil || tr.ending() != nil {
+			t.Fatalf("session ended on PlaybackStatus decode error: broken=%v ending=%v", tr.broken, tr.ending())
+		}
+		if !strings.Contains(log.String(), "media player playback status unreadable") ||
+			!strings.Contains(log.String(), "media_player_unreadable") {
+			t.Errorf("PlaybackStatus decode error was not logged:\n%s", log.String())
+		}
+		if strings.Contains(log.String(), "media player read failed on the session bus connection") {
+			t.Errorf("PlaybackStatus decode error misclassified as connection failure:\n%s", log.String())
+		}
+		if evs := events(tr, statusSignal(badConn, mixer.StatusPlaying)); !slices.Equal(evs, []mixer.Event{mixer.PlayerStatusChanged{BusName: badName, Status: mixer.StatusPlaying}}) {
+			t.Errorf("subsequent status change = %v, want Playing", evs)
+		}
+	})
+
+	t.Run("transport Call.Err still ends session for every property", func(t *testing.T) {
+		for _, failProp := range []string{"Identity", "DesktopEntry", "PlaybackStatus"} {
+			t.Run(failProp, func(t *testing.T) {
+				log := &syncBuffer{}
+				tr, f := scanned(t, log, nil, nil)
+				tr.callProperty = func(_ context.Context, _, _, prop string) *dbus.Call {
+					if prop == failProp {
+						return &dbus.Call{Err: errors.New("example transport failure")}
+					}
+					return okReply(map[string]string{
+						"Identity": "Example", "DesktopEntry": "example", "PlaybackStatus": mixer.StatusPlaying,
+					}[prop])
+				}
+
+				if evs := live(t, tr, f, ownerSignal(badName, "", badConn)); len(evs) != 0 {
+					t.Errorf("transport error on %s emitted %v, want none", failProp, evs)
+				}
+				if tr.broken == nil || tr.ending() == nil {
+					t.Fatalf("transport Call.Err on %s did not end session: broken=%v ending=%v", failProp, tr.broken, tr.ending())
+				}
+				if !strings.Contains(log.String(), "media player read failed on the session bus connection") {
+					t.Errorf("transport Call.Err on %s missing connection-failure debug log:\n%s", failProp, log.String())
+				}
+				if strings.Contains(log.String(), "media player does not answer; ignoring it") {
+					t.Errorf("transport Call.Err on %s logged as player not answering:\n%s", failProp, log.String())
+				}
+			})
 		}
 	})
 }

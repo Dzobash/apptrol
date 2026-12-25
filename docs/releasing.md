@@ -145,18 +145,18 @@ Before a new version, publish a release candidate and test the installed package
 
 `make snapshot` runs the whole release build without publishing anything and puts the
 results in `dist/`. `make release-check` validates `.goreleaser.yaml`.
-Both targets require the same GoReleaser version as CI and tagged builds, **v2.20.6**.
+Both targets require the same GoReleaser version as CI and tagged builds, **v2.20.7**.
 Install or update it with Go's normal module checksum verification enabled:
 
 ```bash
-go install github.com/goreleaser/goreleaser/v2@v2.20.6
+go install github.com/goreleaser/goreleaser/v2@v2.20.7
 goreleaser --version
 ```
 
 Make sure your Go binary directory (`GOBIN`, or `GOPATH/bin` by default) comes first
-on `PATH`. `GitVersion` should be `v2.20.6` for the Go installation. The official
-release binary reports `2.20.6`. The [GoReleaser module](https://github.com/goreleaser/goreleaser/blob/v2.20.6/go.mod)
-requires Go 1.27.4 or newer. With automatic toolchain selection enabled, `go install`
+on `PATH`. `GitVersion` should be `v2.20.7` for the Go installation. The official
+release binary reports `2.20.7`. The [GoReleaser module](https://github.com/goreleaser/goreleaser/blob/v2.20.7/go.mod)
+requires Go 1.27.5 or newer. With automatic toolchain selection enabled, `go install`
 can fetch the required toolchain. If the executable is missing or the version differs,
 Make stops before validating or building and prints the install command.
 To roll back on a checkout using the previous pin, rerun the `go install` command

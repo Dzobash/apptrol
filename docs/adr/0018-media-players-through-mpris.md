@@ -158,7 +158,11 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   Records, all from the desktop adapter: `media player not ready; retrying` (debug;
   bus name, `apptrol.retry.delay_s`, `error.type=media_player_unreadable`,
   `exception.message`), `media player gone before it was ready` (debug; bus name, and
-  the error attributes when a read found the name without an owner), and, after the
+  the error attributes when a read found the name without an owner), `media player
+  read failed on the session bus connection` (debug; the read failed on the connection
+  itself and the session ends, so the reconnect's scan finds the player again, DESK-02,
+  #328, #344), `media player playback status unreadable` (debug; the player is still
+  published without a status, until its first `PropertiesChanged`, #344), and, after the
   last read, the existing `media player does not answer; ignoring it` (warn).
   Known limits, accepted to keep this simple: a player that is not ready by its last
   retry (the waits add up to about a second; reads of other players can make it
@@ -245,10 +249,15 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   closed connection before `DesktopDisconnected` (DESK-02), and an event still waiting
   for room in the event channel is dropped when the connection closes (one whose send
   happens at the very moment of the close may still go out, as one sent an instant
-  earlier would, and `DesktopDisconnected` follows it); a call that
-  failed on the connection itself (neither the bus's answer nor a timeout, e.g. a
-  failed write) is not published either, and it ends the session so the reconnect's
-  scan finds the player again; an error the bus answered, or no answer within `confirmTimeout`
+  earlier would, and `DesktopDisconnected` follows it); a call (whether a property
+  read or the owner check) that
+  failed on the connection itself (a transport-level `Call.Err` that is neither the
+  bus's answer nor a timeout, e.g. a failed write — local reply decode failures after
+  `Call.Err == nil` stay per-player and never end the session) is not published either,
+  and it ends the session so the reconnect's
+  scan finds the player again (while a non-connection `PlaybackStatus` read error is
+  logged at debug and still publishes the player without a status until its first
+  `PropertiesChanged`); an error the bus answered, or no answer within `confirmTimeout`
   (250 ms), while the session is alive publishes the player (fail-open; debug `media player owner
   check failed; publishing it`), so discovery never dies when the bus daemon itself
   fails or stalls (neither a slow player nor descheduling during the read can force
@@ -279,7 +288,9 @@ Measured on the reference system (Kubuntu, KDE Plasma, PipeWire) on 2026-10-02:
   name, already counted as playing, and another player started before it would count
   as the last one started for the media keys and R (MEDIA-06, MEDIA-07). During the
   startup scan each name keeps its own read: the other names were read too, before the
-  queued changes as well.
+  queued changes as well. A name the scan left waiting (not ready yet) is published
+  later by a retry, after the scan, and then takes its program's status, as any name
+  added after the scan does.
   Known limits:
   - **Players that start during the startup scan:** the scan reads each player at a
     different moment, after changes that are still queued. A player read as playing

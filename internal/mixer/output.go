@@ -58,10 +58,11 @@ func (m *Mixer) outputTargets() []string {
 	return ids
 }
 
-// outputsSnapshot replaces every output device the mixer knew, on a
-// (re)connect to the audio server, and chooses every output's device anew:
-// a device that is there again gets its control's known position (OUT-05,
-// SVC-04, ADR 0027).
+// outputsSnapshot replaces the device inventory on a reconnect or resync.
+// The previous bindings guide selection while they still match (OUT-02,
+// ADR 0027). The adapter resets its ownership state, so the mixer reapplies
+// the controls' known state and answers the new generations (OUT-05, SVC-04,
+// CTRL-06, ADR 0035).
 //
 // What the controls held before is remembered: a device still there that no
 // control holds now is released, unmuted, as after a change. A snapshot can
@@ -73,14 +74,11 @@ func (m *Mixer) outputsSnapshot(a *actions, outputs []Device, defaultOutput stri
 	for _, d := range outputs {
 		m.outputs[d.Name] = d
 	}
-	held := m.outputFor
-	m.outputFor = map[string]string{}
-	m.blockedOutputs = map[string]string{}
 	m.outputMuteSent = map[string]bool{}
+	from := len(*a)
 	m.chooseOutputs(a, chooseConnect)
-	m.releaseOutputs(a, held, m.outputFor)
 	for _, n := range sortedDeviceNames(m.outputs) {
-		m.answerOutput(a, m.outputs[n], 0)
+		m.answerOutput(a, m.outputs[n], from)
 		m.logIdleOutput(a, m.outputs[n])
 	}
 }
@@ -153,8 +151,8 @@ func (m *Mixer) logIdleOutput(a *actions, d Device) {
 // chooseOutputs picks one device per output target: the current one while it
 // still matches, otherwise the first match by name, case-insensitive on name
 // or description (OUT-02, the same rule as for inputs, CFG-05). A newly
-// chosen device gets its control's position when it is known, and is left
-// alone until the control is moved when it is not (OUT-05, PRIO-04). A device
+// chosen device or one kept on a snapshot gets its control's known position
+// and mute. An unknown position leaves the volume alone (OUT-05, PRIO-04). A device
 // that no target holds any more is released (ReleaseOutput, OUT-01, CTRL-06):
 // its mute is released too. The first control owns a device when matches
 // overlap; later controls cannot write it (OUT-04, ADR 0035).
@@ -216,27 +214,30 @@ func (m *Mixer) chooseOutputs(a *actions, why chooseReason) {
 		// Another owner held the device before: a fixed target (perhaps this
 		// one before a reload) or another default control. The adapter's guard
 		// may still defend the volume it set, and this control sets none until
-		// moved (ADR 0038 point 6).
-		if held, byDefault := m.defaultHeld[pick]; follows && contains(m.outputFor, pick) && (!byDefault || held != m.controlOf[id]) {
+		// moved (ADR 0038 point 6). A snapshot already resets the guard.
+		if held, byDefault := m.defaultHeld[pick]; why != chooseConnect && follows && contains(m.outputFor, pick) && (!byDefault || held != m.controlOf[id]) {
 			a.add(ForgetOutputVolume{Device: pick})
 		}
-		if pick == cur {
+		if pick != cur {
+			selectedBy := "match"
+			if follows {
+				selectedBy = "default"
+			}
+			a.notice(slog.LevelInfo, "output matched", m.aboutTarget(id, logattr.KeyDeviceName, pick,
+				logattr.KeyDeviceDescription, m.outputs[pick].Description, logattr.KeyDeviceSelectedBy, selectedBy)...)
+			if len(matches) > 1 {
+				a.notice(slog.LevelWarn, "several output devices match; using the first (make the match more specific: apptrol list shows each device's unique name)",
+					m.aboutTarget(id, logattr.KeyDeviceName, pick, logattr.KeyDeviceMatches, strings.Join(matches, ", "))...)
+			}
+			if follows {
+				a.notice(slog.LevelInfo, "default output keeps its volume until the control is moved",
+					m.aboutTarget(id, logattr.KeyDeviceName, pick)...)
+			}
+		}
+		if pick == cur && why != chooseConnect {
 			continue
 		}
-		selectedBy := "match"
-		if follows {
-			selectedBy = "default"
-		}
-		a.notice(slog.LevelInfo, "output matched", m.aboutTarget(id, logattr.KeyDeviceName, pick,
-			logattr.KeyDeviceDescription, m.outputs[pick].Description, logattr.KeyDeviceSelectedBy, selectedBy)...)
-		if len(matches) > 1 {
-			a.notice(slog.LevelWarn, "several output devices match; using the first (make the match more specific: apptrol list shows each device's unique name)",
-				m.aboutTarget(id, logattr.KeyDeviceName, pick, logattr.KeyDeviceMatches, strings.Join(matches, ", "))...)
-		}
-		if follows {
-			a.notice(slog.LevelInfo, "default output keeps its volume until the control is moved",
-				m.aboutTarget(id, logattr.KeyDeviceName, pick)...)
-		} else {
+		if !follows {
 			m.applyOutputVolume(a, id, pick)
 		}
 		m.applyOutputMute(a, pick, m.effectiveMute(id))

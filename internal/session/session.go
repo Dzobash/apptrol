@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -113,7 +114,13 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 	failed := false // the last attempt failed; don't repeat the warning
 	for {
 		addr := w.busAddress()
-		conn, err := dbus.Connect(addr, dbus.WithContext(ctx))
+		// Queue signals in exact arrival order on godbus's reader goroutine so
+		// a backlog while reread() or send() blocks cannot spawn per-signal
+		// goroutines that reorder PrepareForSleep(true) after
+		// PrepareForSleep(false) and clear the delayed LED resend repeats
+		// (LED-09, ADR 0023, #340).
+		signals := newSignalQueue()
+		conn, err := dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -131,7 +138,7 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			wait = w.retryMin
-			err = w.session(ctx, conn, addr, scr, st)
+			err = w.session(ctx, conn, signals, addr, scr, st)
 			_ = conn.Close()
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -151,13 +158,70 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 	}
 }
 
+// signalQueue is a dbus.SignalHandler that queues signals in exact arrival
+// order without ever blocking godbus's reader goroutine (inWorker).
+//
+// godbus's default signal handler delivers non-blockingly to a channel and
+// falls back to per-signal goroutines when the channel is full, which can
+// reorder signals and pile up goroutines while session() is blocked in
+// reread() or sending to the mixer. Appending directly under q.mu on inWorker
+// keeps wire arrival order so a late PrepareForSleep(true) cannot follow its
+// wake-up and cancel the delayed LED resend repeats (LED-09, ADR 0023, #340).
+//
+// It does not implement dbus.SignalRegistrar, so conn.Signal and
+// conn.RemoveSignal must not be used on this connection.
+type signalQueue struct {
+	mu    sync.Mutex
+	buf   []*dbus.Signal
+	head  int
+	ready chan struct{} // buffered 1; signaled whenever head < len(buf)
+}
+
+func newSignalQueue() *signalQueue {
+	return &signalQueue{ready: make(chan struct{}, 1)}
+}
+
+// DeliverSignal implements dbus.SignalHandler.
+func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
+	q.mu.Lock()
+	q.buf = append(q.buf, sig)
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+	q.mu.Unlock()
+}
+
+// pop removes and returns the oldest queued signal, or (nil, false) if empty.
+func (q *signalQueue) pop() (*dbus.Signal, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.head >= len(q.buf) {
+		return nil, false
+	}
+	sig := q.buf[q.head]
+	q.buf[q.head] = nil
+	q.head++
+	if q.head == len(q.buf) {
+		q.buf = nil
+		q.head = 0
+	} else if q.head >= 64 && q.head*2 >= len(q.buf) {
+		q.buf = append([]*dbus.Signal(nil), q.buf[q.head:]...)
+		q.head = 0
+	}
+	if q.head < len(q.buf) {
+		select {
+		case q.ready <- struct{}{}:
+		default:
+		}
+	}
+	return sig, true
+}
+
 // session follows logind on one connection until it breaks or ctx ends: the
 // sleep signal, the user's graphical session, and the session in front at
 // the seat.
-func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, addr string, scr *screen, st *seat) error {
-	signals := make(chan *dbus.Signal, 16)
-	conn.Signal(signals)
-	defer conn.RemoveSignal(signals)
+func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQueue, addr string, scr *screen, st *seat) error {
 	if err := conn.AddMatchSignalContext(ctx, dbus.WithMatchSender(login1Name),
 		dbus.WithMatchObjectPath(login1Path), dbus.WithMatchInterface(login1Iface),
 		dbus.WithMatchMember(sleepSignal)); err != nil {
@@ -201,14 +265,21 @@ func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, addr string, scr
 	var next int                // index into w.resend of the repeat after that
 	var resumedAt time.Time
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if conn.Context().Err() != nil {
+			return errors.New("the system bus closed the connection")
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-conn.Context().Done():
 			return errors.New("the system bus closed the connection")
-		case sig, ok := <-signals:
+		case <-signals.ready:
+			sig, ok := signals.pop()
 			if !ok {
-				return errors.New("the system bus closed the connection")
+				continue
 			}
 			if sig.Name == "org.freedesktop.DBus.NameOwnerChanged" {
 				// logind's objects may have changed; clear the cached session

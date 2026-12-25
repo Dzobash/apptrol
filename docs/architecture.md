@@ -111,15 +111,19 @@ The configuration file is checked once a second; after a change the loop reloads
 (CFG-06). File metadata is compared before contents are read:
 
 ```
-Linux:         inode + size + modification time ──► changed? ──► settle, read
-Other systems:        size + modification time ──► changed? ──► settle, read
+Linux:         inode + size + modification time + mode ──► changed? ──► settle, read
+Other systems:        size + modification time + mode ──► changed? ──► settle, read
 ```
 
 Linux retains the inode check, including replacements with equal size and time.
-Other systems use only size and modification time and can miss a replacement
-preserving both (NFR-11, ADR 0013). After a file it
-could not read, the watcher reads it again every second until it can: fixing the
-permissions changes none of those (#120). Its first check after start also settles and
+Other systems use only size, modification time and mode and can miss a replacement
+preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod, or an ACL change
+that alters the mode bits: size, modification time and inode all stay the
+same, so without them the transition would never be detected or logged (CFG-06,
+ADR 0013, #344). After a file it
+could not read, the watcher reads it again every second until it can: some permission
+fixes (a directory's search bit, an ACL entry that leaves the mode bits unchanged)
+change no stamp field (#120). Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
 metadata changes while the file is read, that read is dropped, and the file is read again
@@ -664,6 +668,12 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   `$XDG_RUNTIME_DIR/bus`. Apptrol never starts a bus, and calls players with
   `FlagNoAutoStart`, so it never starts a service by accident (DESK-03). Without a bus,
   everything except media players keeps working; Apptrol reconnects (DESK-02).
+  The reconnect wait starts at 500 ms and doubles with each failure up to 30 s; it
+  resets to 500 ms only after a session has stayed up for `stableAfter` (5 s) after its
+  scan, not on every successful connect. The first loss of an outage is logged at ERROR
+  (`desktop_bus_lost`); repeated losses are logged at debug after the first error,
+  `session bus connection lost again; reconnecting`, until a stable session makes the
+  next loss an ERROR again (DESK-02, #328).
   When a connection breaks, the adapter reports it at once and the mixer forgets every
   player until the reconnect's snapshot. The playback LEDs (R and ▶) go dark, also while
   a stream still plays, and the solo Status line counts only uncorked streams as playing
@@ -776,7 +786,12 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
     connection): the player is not published (debug `media player skipped; its owner is
     unknown`) and the session ends, so Apptrol reconnects and its new scan finds the
     player again (DESK-02). A failed owner question during the startup scan ends the
-    session the same way. Player events still waiting for room in the event channel are
+    session the same way. A property read in `add` (`Identity`, `DesktopEntry`,
+    `PlaybackStatus`) that fails on the connection itself ends the session the same way
+    (debug `media player read failed on the session bus connection`), so the reconnect's
+    scan finds the player again; a reply decode error, where the call itself succeeded
+    but its answer did not store, stays with that one player and never ends the session
+    (DESK-02, #328, #344). Player events still waiting for room in the event channel are
     dropped when the connection closes, so a full channel does not hold a closed
     connection's event back for later. A close already seen always wins; one that
     happens at the very moment the channel takes the event may let it go out, as one
