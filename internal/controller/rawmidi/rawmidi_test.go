@@ -78,6 +78,7 @@ type fakePort struct {
 
 	mu      sync.Mutex
 	written bytes.Buffer
+	onClose func() // run once, on the next Close
 }
 
 func newFakePort() *fakePort {
@@ -91,7 +92,23 @@ func (p *fakePort) Write(b []byte) (int, error) {
 	defer p.mu.Unlock()
 	return p.written.Write(b)
 }
-func (p *fakePort) Close() error { return p.r.Close() }
+func (p *fakePort) Close() error {
+	p.mu.Lock()
+	hook := p.onClose
+	p.onClose = nil
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return p.r.Close()
+}
+
+// whenClosed runs f once, on the port's next Close.
+func (p *fakePort) whenClosed(f func()) {
+	p.mu.Lock()
+	p.onClose = f
+	p.mu.Unlock()
+}
 func (p *fakePort) out() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -138,6 +155,8 @@ type harness struct {
 	present bool  // find succeeds
 	openErr error // open fails with this
 	ports   []*fakePort
+	inFind  func() // run once, inside the next find, in Run's goroutine
+	inOpen  func() // run once, inside the next open, in Run's goroutine
 }
 
 func newHarness(t *testing.T) *harness { return newHarnessWith(t, make(chan mixer.Event, 64)) }
@@ -150,6 +169,13 @@ func newHarnessWith(t *testing.T, events chan mixer.Event) *harness {
 // not), opening it failing with openErr, and the grace period after plugging
 // in (0: 50 ms).
 func newHarnessAt(t *testing.T, events chan mixer.Event, present bool, openErr error, grace time.Duration) *harness {
+	h := buildHarness(t, events, present, openErr, grace)
+	h.run()
+	return h
+}
+
+// buildHarness is newHarnessAt without starting Run.
+func buildHarness(t *testing.T, events chan mixer.Event, present bool, openErr error, grace time.Duration) *harness {
 	h := &harness{t: t, log: &logBuf{}, events: events, done: make(chan error, 1), present: present, openErr: openErr}
 	h.d = New(slog.New(slog.NewTextHandler(h.log, &slog.HandlerOptions{Level: slog.LevelDebug})), "nanoKONTROL2")
 	h.d.poll = 5 * time.Millisecond
@@ -162,28 +188,56 @@ func newHarnessAt(t *testing.T, events chan mixer.Event, present bool, openErr e
 	}
 	h.d.accessPoll = 5 * time.Millisecond
 	h.d.find = func() (string, error) {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if !h.present {
+		present, _ := h.attempt(&h.inFind)
+		if !present {
 			return "", ErrNotFound
 		}
 		return "/dev/snd/midiC1D0", nil
 	}
 	h.d.open = func(string) (io.ReadWriteCloser, error) {
+		if _, openErr := h.attempt(&h.inOpen); openErr != nil {
+			return nil, openErr
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.openErr != nil {
-			return nil, h.openErr
-		}
 		p := newFakePort()
 		h.ports = append(h.ports, p)
 		return p, nil
 	}
+	return h
+}
+
+// run starts Run.
+func (h *harness) run() {
 	var ctx context.Context
 	ctx, h.cancel = context.WithCancel(context.Background())
 	go func() { h.done <- h.d.Run(ctx, h.events) }()
-	t.Cleanup(h.stop)
-	return h
+	h.t.Cleanup(h.stop)
+}
+
+// attempt returns the present and openErr that one find or open works with, and
+// first runs the one-shot function at f, if set. All three are read under one
+// lock, so an attempt sees either all of a setDuring or nothing of it. The
+// function runs outside h.mu: it may call setDuring itself.
+func (h *harness) attempt(f *func()) (present bool, openErr error) {
+	h.mu.Lock()
+	present, openErr = h.present, h.openErr
+	run := *f
+	*f = nil
+	h.mu.Unlock()
+	if run != nil {
+		run()
+	}
+	return present, openErr
+}
+
+// setDuring is set, and arms run to happen once inside the next find or open
+// (at is &h.inFind or &h.inOpen). Both change together, so that find or open
+// is the first to see the new present and openErr.
+func (h *harness) setDuring(present bool, openErr error, at *func(), run func()) {
+	h.mu.Lock()
+	h.present, h.openErr, *at = present, openErr, run
+	h.mu.Unlock()
 }
 
 func (h *harness) set(present bool, openErr error) {
@@ -750,5 +804,124 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	}
 	if n := h.log.count("no permission"); n != 0 {
 		t.Errorf("permission error logged right after Take:\n%s", h.log.String())
+	}
+}
+
+// releaseTakenBackAtOnce releases the connected controller and takes it back
+// before Run can see the release (#337): Take runs inside the Close that
+// Release makes while it holds d.mu, so it always lands before the session
+// ends and Run looks at the released flag. No timing is involved.
+func releaseTakenBackAtOnce(h *harness) {
+	h.port().whenClosed(h.d.Take)
+	h.d.Release()
+}
+
+func TestSVC09_ReleaseTakenBackAtOnceIsNoDisconnect(t *testing.T) {
+	h := connected(t, 0)
+	releaseTakenBackAtOnce(h)
+	// Connects again as after Take (LED-07); a phantom ControllerDisconnected
+	// would come first and reset held states and LEDs once more.
+	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+		t.Fatalf("got %v, want ControllerConnected; a release is no disconnect (SVC-09):\n%s", ev, h.log.String())
+	}
+	if n := h.log.count("controller disconnected"); n != 0 {
+		t.Errorf("a release was logged as a disconnect:\n%s", h.log.String())
+	}
+	if n := h.log.count("controller released"); n != 1 {
+		t.Errorf("release logged %d times, want once:\n%s", n, h.log.String())
+	}
+}
+
+func TestSVC11_ReleaseTakenBackAtOnceKeepsTheGrace(t *testing.T) {
+	h := connected(t, time.Minute) // grace longer than the test
+	h.set(true, busy)              // the other user's Apptrol still has it
+	releaseTakenBackAtOnce(h)
+	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
+	if !strings.Contains(h.log.String(), "apptrol.controller.grace=taken_back") {
+		t.Errorf("the retry does not follow the Take (SVC-11):\n%s", h.log.String())
+	}
+	h.set(true, nil) // it let go
+	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
+	}
+}
+
+// The service can let go of the controller before the adapter's Run starts:
+// that Release's Take is still a take-back, with its grace (SVC-11, #337).
+func TestSVC11_ReleaseBeforeRunStartsKeepsTheGrace(t *testing.T) {
+	h := buildHarness(t, make(chan mixer.Event, 64), true, busy, time.Minute) // grace longer than the test
+	h.d.Release()
+	h.d.Take() // before Run, so that it can never see the release itself
+	h.run()
+	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
+	if log := h.log.String(); !strings.Contains(log, "apptrol.controller.grace=taken_back") || strings.Contains(log, "apptrol.controller.grace=started") {
+		t.Errorf("the retry does not follow the Take:\n%s", log)
+	}
+	h.set(true, nil) // it let go
+	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
+	}
+}
+
+// A Release and its Take that both come while Run looks for or opens the
+// controller: the failed open is judged as one right after the Take, not with
+// the grace from before it (SVC-11, #337). Busy right after plugging in is an
+// error at once (HW-06), so without the Take's grace it would be logged as one.
+func TestSVC11_TakeDuringAnAttemptKeepsTheGrace(t *testing.T) {
+	for name, at := range map[string]func(*harness) *func(){
+		"find": func(h *harness) *func() { return &h.inFind },
+		"open": func(h *harness) *func() { return &h.inOpen },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := connected(t, time.Minute) // grace longer than the test
+			h.set(false, nil)
+			h.port().unplug()
+			if ev := h.next(); ev != (mixer.ControllerDisconnected{}) {
+				t.Fatalf("after unplug: %v, want ControllerDisconnected", ev)
+			}
+			eventually(t, "not-found warning", func() bool { return h.log.count("controller not found") == 1 })
+			// Plugged in again while the other user's Apptrol has it, and
+			// the seat goes there and back during the attempt.
+			h.setDuring(true, busy, at(h), func() { h.d.Release(); h.d.Take() })
+			eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
+			if n := h.log.count("in use by another program"); n != 0 {
+				t.Errorf("busy right after the Take logged as an error:\n%s", h.log.String())
+			}
+			if !strings.Contains(h.log.String(), "apptrol.controller.grace=taken_back") {
+				t.Errorf("the retry does not follow the Take:\n%s", h.log.String())
+			}
+			h.set(true, nil) // it let go
+			if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+				t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
+			}
+		})
+	}
+}
+
+// A Release and its Take that both come while Run looks for a controller that is
+// not there: it is reported once, after the Take, and not also for the attempt
+// that the Release overtook (SVC-09, #337).
+func TestSVC09_TakeDuringAFailedFindReportsMissingOnce(t *testing.T) {
+	h := connected(t, 0)
+	third := make(chan struct{})
+	// The third find starts only after Run has dealt with the first two.
+	h.setDuring(false, nil, &h.inFind, func() {
+		h.setDuring(false, nil, &h.inFind, func() {
+			h.setDuring(false, nil, &h.inFind, func() { close(third) })
+		})
+		h.d.Release()
+		h.d.Take()
+	})
+	h.port().unplug()
+	if ev := h.next(); ev != (mixer.ControllerDisconnected{}) {
+		t.Fatalf("after unplug: %v, want ControllerDisconnected", ev)
+	}
+	select {
+	case <-third:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Run stopped looking for the controller:\n%s", h.log.String())
+	}
+	if n := h.log.count("controller not found"); n != 1 {
+		t.Errorf("missing controller logged %d times, want once:\n%s", n, h.log.String())
 	}
 }
