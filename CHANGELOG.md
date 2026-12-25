@@ -71,6 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- Reconnecting to the audio server and running `apptrol list` no longer hang when
+  a server in `PULSE_SERVER` drops packets or stops answering during setup: each
+  candidate address is bounded to 5 seconds (with 2 seconds per handshake request)
+  before moving on to the next one, and stopping Apptrol or pressing Ctrl-C during
+  `apptrol list` cancels the attempt at once (`apptrol list` exits quietly with
+  status 130) (SVC-04, CFG-10, ADR 0055, #338).
 - Switching to another user and straight back no longer looks like an unplugged
   controller. Before, Apptrol could log `controller disconnected` for its own release,
   reset the LEDs and held buttons once more, and log an error instead of quietly

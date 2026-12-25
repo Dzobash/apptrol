@@ -203,7 +203,7 @@ func (b *Backend) Run(ctx context.Context, out chan<- mixer.Event) error {
 }
 
 func (b *Backend) run(ctx context.Context, out chan<- mixer.Event,
-	connect func(string) (*conn, error), runSession func(context.Context, *conn, chan<- mixer.Event) error) error {
+	connect func(context.Context, string) (*conn, error), runSession func(context.Context, *conn, chan<- mixer.Event) error) error {
 	sendLost := func() error {
 		select {
 		case out <- mixer.AudioLost{}:
@@ -218,8 +218,11 @@ func (b *Backend) run(ctx context.Context, out chan<- mixer.Event,
 	wait := b.retryMin
 	failed := false // the last attempt failed; don't repeat the error log
 	for {
-		k, err := connect(b.server)
+		k, err := connect(ctx, b.server)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if !failed {
 				b.log.Error("cannot connect to the audio server; retrying", logattr.Error(logattr.ErrAudioUnreachable, err))
 				failed = true

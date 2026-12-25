@@ -19,7 +19,7 @@ func setDefaultSource(t *testing.T, name string) {
 		t.Fatalf("set default input: %v %s", err, out)
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		l, err := List("")
+		l, err := List(context.Background(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +34,7 @@ func setDefaultSource(t *testing.T, name string) {
 // restores the original even on failure (INPUT-09, QA-06, ADR 0038).
 func TestIntegration_INPUT09_DefaultInputFollowsASwitch(t *testing.T) {
 	needServer(t)
-	before, err := List("")
+	before, err := List(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestIntegration_INPUT09_DefaultInputFollowsASwitch(t *testing.T) {
 // it must stop those writes (INPUT-09, PRIO-03, ADR 0038).
 func TestIntegration_INPUT09_NewDefaultDefendsReportedRestores(t *testing.T) {
 	needServer(t)
-	before, err := List("")
+	before, err := List(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

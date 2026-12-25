@@ -10,9 +10,16 @@
 package pulse
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/user"
+	"path"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +32,16 @@ import (
 
 // requestTimeout bounds every request to the server.
 const requestTimeout = 2 * time.Second
+
+// dialTimeout bounds opening the socket and completing the PulseAudio
+// authentication and client-name handshake for each candidate server (SVC-04,
+// CFG-10, ADR 0003, ADR 0055, #338).
+const dialTimeout = 5 * time.Second
+
+const (
+	defaultPulsePort = "4713"
+	pulseCookieSize  = 256
+)
 
 // eventBuffer is how many change notifications may queue up before the
 // backend stops tracking single changes and reads everything again.
@@ -42,23 +59,178 @@ type conn struct {
 	closeOnce sync.Once
 }
 
-// dial connects to the server. An empty server means the default: the
-// PULSE_SERVER variable, or the socket in $XDG_RUNTIME_DIR/pulse/.
-func dial(server string) (*conn, error) {
-	c, nc, err := proto.Connect(server)
+// pulseEndpoint is one parsed PulseAudio server address.
+type pulseEndpoint struct {
+	network string
+	addr    string
+}
+
+func (ep pulseEndpoint) String() string {
+	return ep.network + ":" + ep.addr
+}
+
+// dialErrors joins per-candidate connection errors on one line while
+// preserving errors.Is and errors.As across every tried candidate.
+type dialErrors []error
+
+func (e dialErrors) Error() string {
+	parts := make([]string, len(e))
+	for i, err := range e {
+		parts[i] = err.Error()
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (e dialErrors) Unwrap() []error { return e }
+
+// readTrackingRW records the first read error seen by proto.Client's readLoop.
+// proto.Client only calls Callback(&ConnectionClosed{}) on io.EOF, so another
+// error such as os.ErrDeadlineExceeded leaves k.closed open even though
+// readLoop has exited and recorded c.err (SVC-04, CFG-10, ADR 0003, #338).
+type readTrackingRW struct {
+	io.ReadWriter
+	readErr atomic.Pointer[error]
+}
+
+func (r *readTrackingRW) Read(p []byte) (int, error) {
+	n, err := r.ReadWriter.Read(p)
+	if err != nil {
+		e := err
+		r.readErr.CompareAndSwap(nil, &e)
+	}
+	return n, err
+}
+
+// dial connects to the server, giving each candidate its own dialTimeout bound
+// for the socket dial and authentication/setup handshake while honoring ctx
+// cancellation across the whole attempt (SVC-04, CFG-10, ADR 0003, ADR 0055,
+// #338). An empty server means the default: the PULSE_SERVER variable, or the
+// socket in $XDG_RUNTIME_DIR/pulse/.
+func dial(ctx context.Context, server string) (*conn, error) {
+	return dialWith(ctx, server, dialTimeout, nil)
+}
+
+func dialWith(ctx context.Context, server string, timeout time.Duration,
+	dialContext func(context.Context, string, string) (net.Conn, error)) (*conn, error) {
+	if err := callerExpired(ctx); err != nil {
+		return nil, fmt.Errorf("connecting to the audio server: %w", err)
+	}
+	endpoints, err := resolveEndpoints(server)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the audio server: %w", err)
 	}
+	if dialContext == nil {
+		dialContext = (&net.Dialer{}).DialContext
+	}
+
+	var errs []error
+	for _, ep := range endpoints {
+		if err := callerExpired(ctx); err != nil {
+			errs = append(errs, err)
+			return nil, fmt.Errorf("connecting to the audio server: %w", dialErrors(errs))
+		}
+		k, err := dialCandidate(ctx, timeout, dialContext, ep)
+		if err == nil {
+			return k, nil
+		}
+		if cErr := callerExpired(ctx); cErr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", ep, cErr))
+			return nil, fmt.Errorf("connecting to the audio server: %w", dialErrors(errs))
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", ep, err))
+	}
+	return nil, fmt.Errorf("connecting to the audio server: %w", dialErrors(errs))
+}
+
+func callerExpired(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func dialCandidate(ctx context.Context, timeout time.Duration,
+	dialContext func(context.Context, string, string) (net.Conn, error), ep pulseEndpoint) (*conn, error) {
+	epCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	deadline, hasDeadline := epCtx.Deadline()
+
+	k, err := dialEndpoint(epCtx, dialContext, ep)
+	if err == nil {
+		return k, nil
+	}
+	if cErr := callerExpired(ctx); cErr != nil {
+		return nil, cErr
+	}
+	// Netpoll can report os.ErrDeadlineExceeded from nc.SetDeadline slightly
+	// before context.WithTimeout flips epCtx.Err(), and AfterFunc can close
+	// the socket with net.ErrClosed once epCtx expires.
+	if epCtx.Err() != nil || (hasDeadline && !time.Now().Before(deadline)) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, context.DeadlineExceeded
+	}
+	return nil, err
+}
+
+func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, string, string) (net.Conn, error),
+	ep pulseEndpoint) (*conn, error) {
+	nc, err := dialContext(dialCtx, ep.network, ep.addr)
+	if err != nil {
+		if nc != nil {
+			_ = nc.Close()
+		}
+		return nil, err
+	}
+	if err := dialCtx.Err(); err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	deadline, hasDeadline := dialCtx.Deadline()
+	if hasDeadline {
+		if !time.Now().Before(deadline) {
+			_ = nc.Close()
+			return nil, context.DeadlineExceeded
+		}
+		if err := nc.SetDeadline(deadline); err != nil {
+			_ = nc.Close()
+			return nil, err
+		}
+	}
+	cookie, err := loadPulseCookie()
+	if err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+
+	// Closing the raw socket interrupts any blocked read or write inside Auth
+	// or SetClientName as soon as dialCtx is canceled or expires (SVC-04,
+	// CFG-10, ADR 0003, #338).
+	stop := context.AfterFunc(dialCtx, func() { _ = nc.Close() })
+
+	c := &proto.Client{}
 	k := &conn{
 		c:      c,
 		close:  nc.Close,
 		events: make(chan proto.SubscribeEvent, eventBuffer),
 		closed: make(chan struct{}),
 	}
-	c.SetTimeout(requestTimeout)
-	// The callback runs on the library's read goroutine. It must never block
-	// or make requests itself, so it only queues events.
+	tracked := &readTrackingRW{ReadWriter: nc}
+	// Set Callback before Open so ConnectionClosed on the library's read
+	// goroutine is never missed and never races with Open. The callback must
+	// never block or make requests itself, so it only queues events.
 	c.Callback = k.callback
+	c.Open(tracked)
+	c.SetTimeout(requestTimeout)
+
+	var authReply proto.AuthReply
+	if err := k.request(&proto.Auth{Version: c.Version(), Cookie: cookie}, &authReply); err != nil {
+		stop()
+		k.shutdown()
+		return nil, err
+	}
+	c.SetVersion(authReply.Version)
 
 	ver, _, _ := version.Info()
 	props := proto.PropList{
@@ -70,10 +242,165 @@ func dial(server string) (*conn, error) {
 		"application.process.binary": proto.PropListString("apptrol"),
 	}
 	if err := k.request(&proto.SetClientName{Props: props}, &proto.SetClientNameReply{}); err != nil {
+		stop()
 		k.shutdown()
-		return nil, fmt.Errorf("connecting to the audio server: %w", err)
+		return nil, err
+	}
+
+	// Clear the setup deadline before deregistering the cancellation hook so
+	// the live connection outlives dialCtx (SVC-04, CFG-10, ADR 0003, #338).
+	if err := nc.SetDeadline(time.Time{}); err != nil {
+		stop()
+		k.shutdown()
+		return nil, err
+	}
+	if !stop() {
+		k.shutdown()
+		if err := dialCtx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.DeadlineExceeded
+	}
+	if err := dialCtx.Err(); err != nil {
+		k.shutdown()
+		return nil, err
+	}
+	if hasDeadline && !time.Now().Before(deadline) {
+		k.shutdown()
+		return nil, context.DeadlineExceeded
+	}
+	if errPtr := tracked.readErr.Load(); errPtr != nil {
+		k.shutdown()
+		if errors.Is(*errPtr, os.ErrDeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, *errPtr
+	}
+	select {
+	case <-k.closed:
+		k.shutdown()
+		return nil, errors.New("connection closed during setup")
+	default:
 	}
 	return k, nil
+}
+
+// resolveEndpoints turns server (or PULSE_SERVER, or the default runtime
+// socket) into dialable endpoints matching upstream jfreymuth/pulse/proto
+// v0.1.3, with clean errors instead of upstream's unclosed-'{' panic and
+// empty-filter (nil, nil, nil) bugs (SVC-04, CFG-10, ADR 0003, #338).
+func resolveEndpoints(server string) ([]pulseEndpoint, error) {
+	var raw string
+	switch {
+	case server != "":
+		raw = server
+	default:
+		env, ok := os.LookupEnv("PULSE_SERVER")
+		if !ok {
+			eps := defaultEndpoints()
+			if len(eps) == 0 {
+				return nil, errors.New("no valid PulseAudio server")
+			}
+			return eps, nil
+		}
+		raw = env
+	}
+	if len(strings.Fields(raw)) == 0 {
+		return nil, errors.New("no valid PulseAudio server")
+	}
+	localname, err := os.Hostname()
+	if err != nil {
+		return nil, err
+	}
+	return parseServerString(raw, localname)
+}
+
+func defaultEndpoints() []pulseEndpoint {
+	switch runtime.GOOS {
+	case "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
+		return []pulseEndpoint{{
+			network: "unix",
+			addr:    path.Join(os.Getenv("XDG_RUNTIME_DIR"), "pulse/native"),
+		}}
+	case "darwin":
+		u, err := user.Current()
+		if err != nil {
+			return nil
+		}
+		h, err := os.Hostname()
+		if err != nil {
+			return nil
+		}
+		return []pulseEndpoint{{
+			network: "unix",
+			addr:    fmt.Sprintf("%s/.config/pulse/%s-runtime/native", u.HomeDir, h),
+		}}
+	}
+	return nil
+}
+
+func parseServerString(str, localname string) ([]pulseEndpoint, error) {
+	var endpoints []pulseEndpoint
+	for _, raw := range strings.Fields(str) {
+		s := raw
+		var hostFilter string
+		if s[0] == '{' {
+			end := strings.IndexByte(s, '}')
+			if end < 0 {
+				return nil, fmt.Errorf("invalid PulseAudio server %q: missing '}'", raw)
+			}
+			hostFilter = s[1:end]
+			s = s[end+1:]
+		}
+		if len(s) == 0 {
+			continue
+		}
+		if hostFilter != "" && localname != hostFilter {
+			continue
+		}
+		endpoints = append(endpoints, parseServerEntry(s))
+	}
+	if len(endpoints) == 0 {
+		return nil, errors.New("no valid PulseAudio server")
+	}
+	return endpoints, nil
+}
+
+func parseServerEntry(s string) pulseEndpoint {
+	switch {
+	case s[0] == '/':
+		return pulseEndpoint{network: "unix", addr: s}
+	case strings.HasPrefix(s, "unix:"):
+		return pulseEndpoint{network: "unix", addr: s[5:]}
+	case strings.HasPrefix(s, "tcp6:"):
+		return pulseEndpoint{network: "tcp6", addr: s[5:]}
+	case strings.HasPrefix(s, "tcp4:"):
+		return pulseEndpoint{network: "tcp4", addr: s[5:]}
+	case strings.HasPrefix(s, "tcp:"):
+		return pulseEndpoint{network: "tcp", addr: s[4:]}
+	default:
+		if _, _, err := net.SplitHostPort(s); err == nil {
+			return pulseEndpoint{network: "tcp", addr: s}
+		}
+		return pulseEndpoint{network: "tcp", addr: net.JoinHostPort(s, defaultPulsePort)}
+	}
+}
+
+func loadPulseCookie() ([]byte, error) {
+	cookiePath := os.Getenv("HOME") + "/.config/pulse/cookie"
+	if p, ok := os.LookupEnv("PULSE_COOKIE"); ok {
+		cookiePath = p
+	}
+	cookie, err := os.ReadFile(cookiePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// If the server is launched with auth-anonymous=1,
+			// any 256 bytes cookie will be accepted.
+			return make([]byte, pulseCookieSize), nil
+		}
+		return nil, err
+	}
+	return cookie, nil
 }
 
 func (k *conn) callback(msg interface{}) {

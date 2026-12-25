@@ -168,3 +168,26 @@ in a single second-user round-trip (plus one quick cancel-back check for
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-SVC-005 — Audio server connection setup is bounded and cancellable
+
+Covers: SVC-04, CFG-10 · Phase 1
+Config: none (private TCP and Unix sockets)
+Type: Automated
+
+Test: `TestSVC04_DialCancelsDuringHandshake`, `TestSVC04_DialDeadlineExpiresDuringHandshake`,
+`TestSVC04_DialClosesLateSuccessConnection`, `TestSVC04_DialFailsWhenDeadlinePassesBeforeClear`,
+`TestSVC04_DialFailsWhenReadLoopRecordsError`,
+`TestSVC04_DialCancelsMidDialWithoutTryingFallbacks`, `TestSVC04_DialHonorsAlreadyCanceledContext`,
+`TestSVC04_DialFallbackAuthAndOutlivesSetupContext`, `TestSVC04_DialClientPropertiesParity`,
+`TestSVC04_DialUnclosedBraceReturnsError`, `TestSVC04_RunCancelsStalledDial`,
+`TestCFG10_ListCancelsStalledDialAndRequest`, `TestSVC04_ParseServerString`,
+`TestSVC04_ResolveEndpointsEnvOrder`, `TestSVC04_LoadPulseCookieOrder`,
+`TestSVC04_DialUnreadableCookieMovesToNextCandidate`,
+`TestSVC04_DialEmptyPulseCookieSendsZeroBytes`,
+`TestSVC04_DialFallsBackAfterStalledCandidate`, and
+`TestSVC04_DialErrorIncludesEndpointsAndEarlierErrors` in `internal/audio/pulse/conn_test.go`,
+plus `TestCFG10_ListCanceledExitsQuietlyWith130` in `cmd/apptrol/main_test.go` (`make check`).
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

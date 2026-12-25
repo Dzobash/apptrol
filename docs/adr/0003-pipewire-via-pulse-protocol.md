@@ -33,3 +33,9 @@ Apptrol uses the PulseAudio protocol, through a pure-Go client library
   PipeWire's native API (no pure-Go client); running `pactl` (a process per change,
   parsing text). The PulseAudio protocol no longer changes much, so few releases are
   expected. If the library is abandoned, it is small enough to fork.
+- 2026-12-19: `jfreymuth/pulse` was archived upstream on 2026-11-21. For 0.4.0 Apptrol
+  keeps `github.com/jfreymuth/pulse/proto` for protocol operations, while connection setup
+  (server resolution, socket dial with `net.Dialer.DialContext`, setup deadline, and
+  context cancellation across the authentication and `SetClientName` handshake) is now
+  bounded inside `internal/audio/pulse` (#338). A separate proposed ADR 0055 covers the
+  long-term client choice.

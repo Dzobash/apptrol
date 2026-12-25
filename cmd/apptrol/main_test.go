@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRun(t *testing.T) {
@@ -339,4 +342,61 @@ slider8 = "mic2"
 	if strings.Contains(stdout.String(), "the default output device") {
 		t.Errorf("a default and a fixed output warned: %s", &stdout)
 	}
+}
+
+// Ctrl-C during `apptrol list` (or a list section) exits quietly with status
+// 130 on context.Canceled without printing an error (CFG-10, #338).
+func TestCFG10_ListCanceledExitsQuietlyWith130(t *testing.T) {
+	t.Run("pre-canceled", func(t *testing.T) {
+		for _, args := range [][]string{{"list"}, {"list", "outputs"}} {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			var stdout, stderr bytes.Buffer
+			code := runWith(ctx, args, &stdout, &stderr)
+			if code != 130 {
+				t.Errorf("runWith(%v) exit code = %d, want 130 (stderr: %q)", args, code, stderr.String())
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("runWith(%v) printed stdout=%q stderr=%q, want quiet exit", args, stdout.String(), stderr.String())
+			}
+		}
+	})
+
+	t.Run("canceled mid-handshake", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		t.Setenv("PULSE_SERVER", "tcp:"+ln.Addr().String())
+		t.Setenv("PULSE_COOKIE", "")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var stdout, stderr bytes.Buffer
+		done := make(chan int, 1)
+		go func() {
+			done <- runWith(ctx, []string{"list"}, &stdout, &stderr)
+		}()
+
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		cancel()
+
+		select {
+		case code := <-done:
+			if code != 130 {
+				t.Errorf("exit code = %d, want 130 (stderr: %q)", code, stderr.String())
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("printed stdout=%q stderr=%q, want quiet exit", stdout.String(), stderr.String())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("apptrol list did not exit promptly on cancellation")
+		}
+	})
 }
