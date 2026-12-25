@@ -71,6 +71,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- Talk-over no longer raises a stream that was turned down outside Apptrol, neither when
+  talk-over starts, nor when its level changes (for example from a second input or a
+  reload), nor when it ends. Each stream it turns down now returns to the volume it had
+  before talk-over started (unless its control moved or its volume changed outside
+  Apptrol meanwhile), and a stream already at or below the talk-over level is left
+  unwritten on both entry and exit. Echoes of Apptrol's own stream volume writes and
+  rejected new-stream restores are filtered out in the audio adapter, and snapshots and
+  new streams carry their current volume so startups, resyncs and reloads keep quiet
+  streams quiet. Unknown earlier levels and new streams still fall back to their
+  control's position (INPUT-04, INPUT-06, PRIO-02, PRIO-03, ADR 0020, #291).
 - A slider or knob moved while Apptrol waits for its first valid configuration is
   now saved after the usual short delay, so the move is not lost if Apptrol stops
   before the configuration is fixed (STATE-02, STATE-08, ADR 0025, #295).

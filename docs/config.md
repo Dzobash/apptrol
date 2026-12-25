@@ -153,7 +153,7 @@ match = ["Test speaker"]
 | `device` | string | — | Outputs (since v0.3.0) and inputs (unreleased) only. `"default"` selects the audio server's default device of that kind; no other value is accepted. Set exactly one of `match` and `device`. |
 | `player` | list of strings | — | Unreleased. `[outputs]` with `match` only. Name fragments of the media players whose sound goes to this output; R on its column then plays and pauses them. See [An output's media player](#an-outputs-media-player-player). |
 | `max_volume` | integer | `100` | Volume in percent with the control at the top, from 1 to 150. The control spans 0 to this value: with `150`, the middle is 75 %. Below 100 it works as a cap, e.g. `80` for games that are always too loud. Above 100 the audio is amplified in software and can distort; read [Hearing safety](#hearing-safety) first. |
-| `talk_over_volume` | integer | `25` | `[inputs]` only. The volume in percent (0–100) that apps go down to during talk-over (see [Buttons](#layoutsnamebuttons)). Apps already below it stay where they are. |
+| `talk_over_volume` | integer | `25` | `[inputs]` only. The volume in percent (0–100) that apps go down to during talk-over (see [Buttons](#layoutsnamebuttons)). Streams already at or below it stay where they are, including after talk-over ends. |
 
 ### Output selectors
 
@@ -600,10 +600,15 @@ player, so R pauses only that tab ([known issues](known-issues.md)).
 The S and R LEDs of an input column stay lit, so you can see which column is the
 microphone; the M LED is lit while the microphone is live.
 
-**Talk-over** turns every app of the layout down to the input's `talk_over_volume`
-(default 25 %), never up. An app whose control you have not moved yet is muted instead,
-because Apptrol does not know its volume. Moving a control during talk-over takes effect
-when talk-over ends.
+**Talk-over** turns every app stream of the layout down to the input's `talk_over_volume`
+(default 25 %), never up. A stream already at or below that level stays where it is both
+during and after talk-over, and two streams of the same app can return to different
+levels. When talk-over ends, each stream it turned down returns to the volume it had
+before talk-over started (or to its control's position if its earlier level was unknown
+or it appeared during talk-over). A volume changed outside Apptrol during talk-over is
+not reverted. An app whose control you have not moved yet is muted instead, because
+Apptrol does not know its volume. Moving a control during talk-over wins and takes
+effect when talk-over ends.
 
 ### Marker Set
 

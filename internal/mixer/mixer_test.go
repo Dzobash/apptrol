@@ -50,7 +50,7 @@ func TestCTRL03_VolumeStaysWithin0And100Percent(t *testing.T) {
 
 func TestCTRL04_AllStreamsOfAnAppFollow(t *testing.T) {
 	w := started(t)
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.move(Slider, 2, 32)
 	w.wantVolume(firefox.ID, 32.0/127)
 	w.wantVolume(ffTab2.ID, 32.0/127)
@@ -110,8 +110,8 @@ func TestPRIO01_ControlAlwaysWinsOnNextMove(t *testing.T) {
 func TestPRIO02_ExternalChangesAreNotReverted(t *testing.T) {
 	w := started(t)
 	w.move(Slider, 1, 100)
-	w.elsewhere(spotify.ID, 0.2) // changed in the desktop mixer
-	w.do(StreamAdded{firefox})   // any unrelated event
+	w.elsewhere(spotify.ID, 0.2)       // changed in the desktop mixer
+	w.do(StreamAdded{Stream: firefox}) // any unrelated event
 	if !near(w.streamVol[spotify.ID], 0.2) {
 		t.Error("the mixer reverted an external volume change on its own")
 	}
@@ -120,7 +120,7 @@ func TestPRIO02_ExternalChangesAreNotReverted(t *testing.T) {
 func TestPRIO03_NewStreamGetsControlPosition(t *testing.T) {
 	w := started(t)
 	w.move(Slider, 2, 40)
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.wantVolume(ffTab2.ID, 40.0/127)
 }
 
@@ -135,14 +135,14 @@ func TestPRIO04_NewStreamKeepsVolumeWhenPositionUnknown(t *testing.T) {
 func TestPRIO05_NewStreamOfMutedAppIsMuted(t *testing.T) {
 	w := started(t)
 	w.press(ButtonM, 2)
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.wantMuted(true, ffTab2.ID)
 }
 
 func TestPRIO05_NewStreamSilencedBySoloIsMuted(t *testing.T) {
 	w := started(t)
 	w.press(ButtonS, 1)
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.wantMuted(true, ffTab2.ID)
 }
 
@@ -150,7 +150,7 @@ func TestPRIO05_NewStreamIsExplicitlyUnmuted(t *testing.T) {
 	// PipeWire may restore an old mute for the app; Apptrol states its view.
 	w := started(t)
 	w.streamMute[ffTab2.ID] = true
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.wantMuted(false, ffTab2.ID)
 }
 
@@ -498,9 +498,9 @@ func TestStreamRemovedIsForgotten(t *testing.T) {
 func TestStreamPropertyChangeCanMoveItToAnotherApp(t *testing.T) {
 	w := started(t)
 	w.press(ButtonM, 3)
-	w.do(StreamAdded{Stream{ID: viber.ID, AppName: "Vesktop"}}) // same id, now matches discord
+	w.do(StreamAdded{Stream: Stream{ID: viber.ID, AppName: "Vesktop"}}) // same id, now matches discord
 	w.wantMuted(true, viber.ID)
-	w.do(StreamAdded{Stream{ID: viber.ID, AppName: "Vesktop"}}) // no change: no actions
+	w.do(StreamAdded{Stream: Stream{ID: viber.ID, AppName: "Vesktop"}}) // no change: no actions
 	if len(effects(w.last)) != 0 {
 		t.Errorf("repeated identical update produced %v", w.last)
 	}
@@ -577,7 +577,7 @@ func TestMEDIA10_InitialCorkStateComesWithTheStream(t *testing.T) {
 		t.Error("corked state from the snapshot lost")
 	}
 	tab := Stream{ID: 21, AppName: "Firefox", Corked: true}
-	w.do(StreamAdded{tab})
+	w.do(StreamAdded{Stream: tab})
 	if !w.m.streams[tab.ID].Corked {
 		t.Error("corked state of a new stream lost")
 	}
@@ -959,7 +959,7 @@ func TestMUTE07_UnmutedOutsideApptrol(t *testing.T) {
 
 func TestMUTE07_MutedOutsideApptrolMutesTheWholeApp(t *testing.T) {
 	w := started(t)
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.do(StreamMuteChanged{ID: firefox.ID, Muted: true})
 	w.wantMuted(true, firefox.ID, ffTab2.ID)
 	w.wantLEDs(2, false, true, false)

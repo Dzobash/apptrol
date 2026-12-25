@@ -122,19 +122,249 @@ func TestINPUT04_StreamLevelReportedWhenItChanged(t *testing.T) {
 func TestPRIO03_DefendedVolumeRestoreIsNotReportedAsTheLevel(t *testing.T) {
 	playing := mixer.Stream{ID: 7, AppName: "Firefox"}
 	outside := func(uint32, bool) bool { return true }
+	outsideVol := func(uint32, float64) bool { return true }
 	restored := StreamInfo{Stream: playing, Volume: 0.3}
-	if got := streamUpdate(playing, false, 1, true, true, restored, outside); len(got) != 0 {
+	if got := streamUpdate(playing, false, 1, true, true, restored, outside, outsideVol); len(got) != 0 {
 		t.Errorf("rejected level reported: %v", got)
 	}
 	want := []mixer.Event{mixer.StreamVolumeChanged{ID: 7, Volume: 0.3}}
-	if got := streamUpdate(playing, false, 1, true, false, restored, outside); fmt.Sprint(got) != fmt.Sprint(want) {
+	if got := streamUpdate(playing, false, 1, true, false, restored, outside, outsideVol); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 	// The other changes of the same notification still count.
 	paused := StreamInfo{Stream: mixer.Stream{ID: 7, AppName: "Firefox", Corked: true}, Volume: 0.3, Muted: true}
 	mixed := []mixer.Event{mixer.StreamMuteChanged{ID: 7, Muted: true}, mixer.StreamCorkChanged{ID: 7, Corked: true}}
-	if got := streamUpdate(playing, false, 1, true, true, paused, outside); fmt.Sprint(got) != fmt.Sprint(mixed) {
+	if got := streamUpdate(playing, false, 1, true, true, paused, outside, outsideVol); fmt.Sprint(got) != fmt.Sprint(mixed) {
 		t.Errorf("got %v, want %v", got, mixed)
+	}
+}
+
+// (INPUT-04, PRIO-02, PRIO-03, #291)
+//
+// Echoes of Apptrol's own stream volume writes — including two writes in
+// flight, out-of-order arrivals, rounded values and guard rewrites — are not
+// reported as outside volume changes. Unmatched, expired or failed writes still
+// report changes.
+func TestINPUT04_OwnStreamVolumeEchoesAreFiltered(t *testing.T) {
+	playing := mixer.Stream{ID: 7, AppName: "Firefox"}
+	outsideMute := func(uint32, bool) bool { return true }
+	newBackend := func() *Backend {
+		b := New(quietLog(), "")
+		b.cur = &conn{}
+		b.channels = map[uint32]int{7: 2}
+		b.guards = map[uint32]*guard{}
+		b.streamWrite = func(uint32, int, float64) error { return nil }
+		return b
+	}
+	notify := func(b *Backend, wasVol, nowVol float64) []mixer.Event {
+		return streamUpdate(playing, false, wasVol, true, false,
+			StreamInfo{Stream: playing, Volume: nowVol, Channels: 2},
+			outsideMute, b.outsideStreamVolume)
+	}
+
+	t.Run("order a: fader 10 to 25 then 10 echo", func(t *testing.T) {
+		b := newBackend()
+		if err := b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.10}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.25}); err != nil {
+			t.Fatal(err)
+		}
+		if evs := notify(b, 0.25, 0.10); len(evs) != 0 {
+			t.Fatalf("10 %% echo reported: %v", evs)
+		}
+		if evs := notify(b, 0.10, 0.25); len(evs) != 0 {
+			t.Fatalf("25 %% echo reported: %v", evs)
+		}
+	})
+
+	t.Run("order b: release 80 and press 25 with late echoes", func(t *testing.T) {
+		b := newBackend()
+		_ = b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.25})
+		_ = b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.80})
+		if evs := notify(b, 0.80, 0.25); len(evs) != 0 {
+			t.Fatalf("late 25 %% echo reported: %v", evs)
+		}
+		_ = b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.25})
+		if evs := notify(b, 0.25, 0.80); len(evs) != 0 {
+			t.Fatalf("late 80 %% echo reported: %v", evs)
+		}
+		if evs := notify(b, 0.80, 0.25); len(evs) != 0 {
+			t.Fatalf("second 25 %% echo reported: %v", evs)
+		}
+	})
+
+	t.Run("out of order and rounded echo", func(t *testing.T) {
+		b := newBackend()
+		target := 102.0 / 127
+		rounded := fromChannelVolumes(channelVolumes(2, target))
+		_ = b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.25})
+		_ = b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: target})
+		if evs := notify(b, 0.25, rounded); len(evs) != 0 {
+			t.Fatalf("rounded echo reported: %v", evs)
+		}
+		if evs := notify(b, rounded, 0.25); len(evs) != 0 {
+			t.Fatalf("out-of-order echo reported: %v", evs)
+		}
+	})
+
+	t.Run("outside change, expired entry, and failed write still report", func(t *testing.T) {
+		b := newBackend()
+		_ = b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.80})
+		want := []mixer.Event{mixer.StreamVolumeChanged{ID: 7, Volume: 0.10}}
+		if evs := notify(b, 0.80, 0.10); fmt.Sprint(evs) != fmt.Sprint(want) {
+			t.Fatalf("outside change: got %v, want %v", evs, want)
+		}
+		b.volWant[7] = []volumeWant{{volume: 0.50, until: time.Now().Add(-time.Second)}}
+		want = []mixer.Event{mixer.StreamVolumeChanged{ID: 7, Volume: 0.50}}
+		if evs := notify(b, 0.10, 0.50); fmt.Sprint(evs) != fmt.Sprint(want) {
+			t.Fatalf("expired echo: got %v, want %v", evs, want)
+		}
+		b.streamWrite = func(uint32, int, float64) error { return errors.New("refused") }
+		if err := b.Apply(mixer.SetStreamVolume{StreamID: 7, Volume: 0.40}); err == nil {
+			t.Fatal("expected write error")
+		}
+		want = []mixer.Event{mixer.StreamVolumeChanged{ID: 7, Volume: 0.40}}
+		if evs := notify(b, 0.50, 0.40); fmt.Sprint(evs) != fmt.Sprint(want) {
+			t.Fatalf("failed write hid read: got %v, want %v", evs, want)
+		}
+	})
+
+	t.Run("defend rewrite echo is filtered", func(t *testing.T) {
+		b := newBackend()
+		g := newGuardNow()
+		wantVol := 0.80
+		g.volume = &wantVol
+		b.guards[7] = g
+		defended, err := b.defend(nil, StreamInfo{Stream: playing, Volume: 0.30, Channels: 2})
+		if err != nil || !defended {
+			t.Fatalf("defend = %v, %v; want true, nil", defended, err)
+		}
+		if evs := notify(b, 0.30, 0.80); len(evs) != 0 {
+			t.Fatalf("defend rewrite echo reported: %v", evs)
+		}
+	})
+}
+
+// (INPUT-04, INPUT-06, PRIO-02, #291)
+//
+// End-to-end through Backend.Apply, streamUpdate and Mixer.Handle for both
+// late-echo orders reported in the review of 4b0caa3.
+func TestINPUT04_LateOwnVolumeEchoesDoNotCorruptTalkOver(t *testing.T) {
+	setup := func() (*Backend, *mixer.Mixer, mixer.Stream, func([]mixer.Action), func(float64, float64)) {
+		b := New(quietLog(), "")
+		b.cur = &conn{}
+		s := mixer.Stream{ID: 10, AppName: "Spotify"}
+		b.channels = map[uint32]int{s.ID: 2}
+		b.guards = map[uint32]*guard{}
+		b.streamWrite = func(uint32, int, float64) error { return nil }
+		cfg := mixer.Setup{
+			Targets: map[string]mixer.Target{
+				"spotify": {ID: "spotify", Name: "Spotify", Kind: mixer.App, Match: []string{"spotify"}},
+				"mic":     {ID: "mic", Name: "Mic", Kind: mixer.Input, Match: []string{"mic"}, TalkOverVolume: 25},
+			},
+			Assignments: map[mixer.Control]string{
+				{Kind: mixer.Slider, Column: 1}: "spotify",
+				{Kind: mixer.Slider, Column: 8}: "mic",
+			},
+			Buttons: map[mixer.LED]mixer.Button{
+				{Button: mixer.ButtonS, Column: 8}: {Mode: mixer.ModeTalkOver},
+			},
+		}
+		m := mixer.New(cfg, mixer.State{})
+		apply := func(acts []mixer.Action) {
+			for _, a := range acts {
+				if v, ok := a.(mixer.SetStreamVolume); ok {
+					if err := b.Apply(v); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		apply(m.Handle(mixer.AudioSnapshot{
+			Streams:       []mixer.Stream{s},
+			StreamVolumes: map[uint32]float64{s.ID: 0.80},
+		}))
+		echo := func(wasVol, nowVol float64) {
+			evs := streamUpdate(s, false, wasVol, true, false,
+				StreamInfo{Stream: s, Volume: nowVol, Channels: 2},
+				b.outsideStreamMute, b.outsideStreamVolume)
+			for _, ev := range evs {
+				apply(m.Handle(ev))
+			}
+		}
+		return b, m, s, apply, echo
+	}
+	lastVol := func(acts []mixer.Action) (float64, bool) {
+		var vol float64
+		var found bool
+		for _, a := range acts {
+			if v, ok := a.(mixer.SetStreamVolume); ok {
+				vol, found = v.Volume, true
+			}
+		}
+		return vol, found
+	}
+
+	t.Run("order a: fader 10 to 80 during talk-over then late 10 echo", func(t *testing.T) {
+		_, m, _, apply, echo := setup()
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 102}))
+		apply(m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+		move10 := m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 13}) // ~10.2 %
+		apply(move10)
+		v10, ok := lastVol(move10)
+		if !ok {
+			t.Fatal("expected 10 % write")
+		}
+		move80 := m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 102})
+		apply(move80)
+		echo(0.25, v10) // late echo of the 10 % write
+		release := m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8})
+		got, ok := lastVol(release)
+		if !ok || math.Abs(got-102.0/127) > 1e-9 {
+			t.Fatalf("release volume = %v (set=%v), want %.4f (not %.4f)", got, ok, 102.0/127, v10)
+		}
+	})
+
+	t.Run("order b: release and press again before restore echo", func(t *testing.T) {
+		_, m, _, apply, echo := setup()
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 102}))
+		apply(m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+		apply(m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+		echo(102.0/127, 0.25) // late echo of first duck
+		press2 := m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8})
+		apply(press2)
+		got, ok := lastVol(press2)
+		if !ok || math.Abs(got-0.25) > 1e-9 {
+			t.Fatalf("second press volume = %v (set=%v), want 0.25", got, ok)
+		}
+		echo(0.25, 102.0/127) // late echo of restore must not stick while mic is live
+		release2 := m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8})
+		got, ok = lastVol(release2)
+		if !ok || math.Abs(got-102.0/127) > 1e-9 {
+			t.Fatalf("second release volume = %v (set=%v), want %.4f", got, ok, 102.0/127)
+		}
+	})
+}
+
+// (INPUT-04, #291)
+func TestINPUT04_StreamVolumesInSnapshot(t *testing.T) {
+	if got := streamVolumes(nil); got != nil {
+		t.Fatalf("empty snapshot volumes = %v, want nil", got)
+	}
+	got := streamVolumes([]StreamInfo{
+		{Stream: mixer.Stream{ID: 1}, Volume: 0.0, Channels: 2},
+		{Stream: mixer.Stream{ID: 2}, Volume: 0.15, Channels: 2},
+		{Stream: mixer.Stream{ID: 3}, Volume: 0.50, Channels: 0},
+	})
+	if v, ok := got[1]; !ok || v != 0 {
+		t.Fatalf("zero-volume stream = %v (%v), want 0 (true)", v, ok)
+	}
+	if v, ok := got[2]; !ok || v != 0.15 {
+		t.Fatalf("quiet stream = %v (%v), want 0.15 (true)", v, ok)
+	}
+	if _, ok := got[3]; ok {
+		t.Fatal("channel-less stream should stay unknown")
 	}
 }
 

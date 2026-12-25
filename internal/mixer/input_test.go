@@ -174,22 +174,167 @@ func TestINPUT04_TalkOverTurnsAppsDownNeverUp(t *testing.T) {
 
 // (INPUT-04, INPUT-06, PRIO-02, ADR 0020)
 //
-// A stream turned down elsewhere is not raised when talk-over starts: the
-// control's position says 80 %, but one tab of the app is at 10 %.
+// Two streams of one app turned down elsewhere before talk-over keep their own
+// levels: one below the talk-over level is never written on entry or exit, and
+// one above it ducks to the talk-over level and returns to what it had before.
 func TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere(t *testing.T) {
 	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
-	w.do(StreamAdded{ffTab2})    // a second tab of the browser
-	w.move(Slider, 2, 102)       // the browser at 80 %: both its streams
-	w.elsewhere(ffTab2.ID, 0.10) // the desktop turns one tab down
+	w.do(StreamAdded{Stream: ffTab2}) // a second tab of the browser
+	w.move(Slider, 2, 102)            // the browser at 80 %: both its streams
+	w.elsewhere(firefox.ID, 0.50)     // above 25 %, below 80 %
+	w.elsewhere(ffTab2.ID, 0.10)      // below 25 %
 	w.press(ButtonS, 8)
 	w.wantVolume(firefox.ID, 0.25) // held down to the talk-over level
 	w.wantVolume(ffTab2.ID, 0.10)  // already below it: stays
 	w.wantMuted(true, discord.ID)  // unknown position: muted instead
-	// The tab is not written again: rewriting its level would round it up.
+	// The tab is not written on entry: rewriting its level would round it up.
 	w.noActionFor(ffTab2.ID)
 	w.release(ButtonS, 8)
-	w.wantVolume(firefox.ID, 102.0/127) // back to the control's position
-	w.wantVolume(ffTab2.ID, 102.0/127)
+	w.wantVolume(firefox.ID, 0.50) // returns to its earlier level, not 80 %
+	w.wantVolume(ffTab2.ID, 0.10)  // still at 10 %
+	w.noActionFor(ffTab2.ID)       // never written on exit either
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// When the user raises a quiet stream outside Apptrol during talk-over, a
+// second input lowering the talk-over level ducks it from the user's new level
+// and returns to that level afterwards instead of the old one (#291).
+func TestINPUT04_OutsideRaiseDuringTalkOverIsKeptWhenSecondInputStarts(t *testing.T) {
+	w := twoTalkOverInputs(t, 15)
+	w.elsewhere(ffTab2.ID, 0.05)
+	w.press(ButtonS, 8) // 25 %: ffTab2 stays at 5 %
+	w.wantVolume(ffTab2.ID, 0.05)
+	w.noActionFor(ffTab2.ID)
+	w.elsewhere(ffTab2.ID, 0.50) // user raises it during talk-over
+	w.press(ButtonS, 7)          // 15 %: ducks from 50 %, not 5 %
+	w.wantVolume(ffTab2.ID, 0.15)
+	w.release(ButtonS, 7) // back to 25 %
+	w.wantVolume(ffTab2.ID, 0.25)
+	w.release(ButtonS, 8) // returns to the user's 50 %
+	w.wantVolume(ffTab2.ID, 0.50)
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// A volume changed outside Apptrol during talk-over is not reverted when
+// talk-over ends (#291).
+func TestINPUT04_OutsideChangeDuringTalkOverIsNotRevertedOnExit(t *testing.T) {
+	for _, outside := range []float64{0.10, 0.50} {
+		t.Run(fmt.Sprintf("outside %.0f %%", outside*100), func(t *testing.T) {
+			w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+			w.press(ButtonS, 8)
+			w.wantVolume(spotify.ID, 0.25)
+			w.elsewhere(spotify.ID, outside)
+			w.release(ButtonS, 8)
+			w.wantVolume(spotify.ID, outside)
+			w.noActionFor(spotify.ID)
+		})
+	}
+}
+
+// (INPUT-04, PRIO-02, ADR 0020)
+//
+// Snapshots carry stream volumes so starting with live talk_over on M, or
+// resyncing during talk-over, keeps a quiet stream untouched on both entry and
+// exit and returns a ducked stream to its earlier level (#291).
+func TestINPUT04_SnapshotAndStartWithLiveTalkOverKeepQuietStream(t *testing.T) {
+	t.Run("start with live talk_over M", func(t *testing.T) {
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{m8: {TalkOver: true}}
+		saved := State{Positions: map[Control]int{{Slider, 1}: 102, {Slider, 2}: 102}}
+		w := newWorld(t, setup, saved)
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify, firefox},
+			StreamVolumes: map[uint32]float64{spotify.ID: 0.10, firefox.ID: 0.50},
+			Devices:       []Device{goxlr},
+		})
+		w.wantVolume(spotify.ID, 0.10)
+		w.noVolumeFor(spotify.ID) // PRIO-05 still states mute on a new snapshot
+		w.wantVolume(firefox.ID, 0.25)
+		w.press(ButtonM, 8) // mute mic: talk-over ends
+		w.wantVolume(spotify.ID, 0.10)
+		w.noActionFor(spotify.ID)
+		w.wantVolume(firefox.ID, 0.50)
+	})
+
+	t.Run("resync during talk-over", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.press(ButtonS, 8)
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify},
+			StreamVolumes: map[uint32]float64{spotify.ID: 0.10},
+			Devices:       []Device{goxlr},
+		})
+		w.wantVolume(spotify.ID, 0.10)
+		w.noVolumeFor(spotify.ID)
+		w.release(ButtonS, 8)
+		w.wantVolume(spotify.ID, 0.10)
+		w.noActionFor(spotify.ID)
+	})
+}
+
+// (INPUT-04, INPUT-06, PRIO-02, ADR 0020)
+//
+// New streams carry their volume so a quiet stream appearing during talk-over,
+// or an unassigned quiet stream assigned by a reload during talk-over, stays
+// untouched. A new stream above talk-over returns to its control's position
+// (#291).
+func TestINPUT04_NewQuietStreamAndReloadAssignmentDuringTalkOver(t *testing.T) {
+	t.Run("reload assigns a quiet unassigned stream", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 4, 102) // unassigned until reload
+		quiet := Stream{ID: 99, AppName: "Spare"}
+		w.do(StreamAdded{Stream: quiet, Volume: 0.10, VolumeKnown: true})
+		w.press(ButtonS, 8)
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+		setup.Assignments[Control{Slider, 4}] = "spare"
+		w.do(ConfigChanged{setup})
+		w.wantVolume(quiet.ID, 0.10)
+		w.noVolumeFor(quiet.ID)
+		w.release(ButtonS, 8)
+		w.wantVolume(quiet.ID, 0.10)
+		w.noActionFor(quiet.ID)
+	})
+
+	t.Run("brand-new quiet stream stays quiet", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 2, 102)
+		w.press(ButtonS, 8)
+		w.do(StreamAdded{Stream: ffTab2, Volume: 0.10, VolumeKnown: true})
+		w.wantVolume(ffTab2.ID, 0.10)
+		w.noVolumeFor(ffTab2.ID)
+		w.release(ButtonS, 8)
+		w.wantVolume(ffTab2.ID, 0.10)
+		w.noActionFor(ffTab2.ID)
+	})
+
+	t.Run("brand-new loud stream returns to its control", func(t *testing.T) {
+		w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+		w.move(Slider, 2, 102)
+		w.press(ButtonS, 8)
+		w.do(StreamAdded{Stream: ffTab2, Volume: 0.50, VolumeKnown: true})
+		w.wantVolume(ffTab2.ID, 0.25)
+		w.release(ButtonS, 8)
+		w.wantVolume(ffTab2.ID, 102.0/127)
+	})
+}
+
+// (INPUT-04, #291)
+//
+// Ending talk-over clears the remembered restore volume on every stream,
+// including one that is no longer assigned when talk-over ends.
+func TestINPUT04_TalkOverEndClearsRestore(t *testing.T) {
+	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
+	w.press(ButtonS, 8)
+	if !w.m.streams[spotify.ID].restoreSet {
+		t.Fatal("spotify should have a pending restore volume during talk-over")
+	}
+	w.release(ButtonS, 8)
+	if w.m.streams[spotify.ID].restoreSet {
+		t.Fatal("spotify kept restoreSet after talk-over ended")
+	}
 }
 
 // (INPUT-04, INPUT-06, PRIO-02, ADR 0020)
@@ -198,7 +343,7 @@ func TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere(t *testing.T) {
 // down to the talk-over level, and applies when talk-over ends.
 func TestINPUT06_ControlMovedDuringTalkOverWinsOverAnOutsideLevel(t *testing.T) {
 	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.move(Slider, 2, 102)
 	w.elsewhere(ffTab2.ID, 0.10)
 	w.press(ButtonS, 8)
@@ -358,7 +503,7 @@ func TestINPUT04_LevelLoweredDuringTalkOverIsKept(t *testing.T) {
 // (#291).
 func TestINPUT04_ReloadLoweringTheLevelNeverRaisesAStream(t *testing.T) {
 	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
-	w.do(StreamAdded{ffTab2})
+	w.do(StreamAdded{Stream: ffTab2})
 	w.move(Slider, 2, 102)
 	w.elsewhere(ffTab2.ID, 0.05)
 	w.press(ButtonS, 8)
@@ -386,11 +531,15 @@ func TestINPUT04_RemovedAndReusedStreamsForgetTheirLevel(t *testing.T) {
 	w.press(ButtonS, 8)
 	w.elsewhere(spotify.ID, 0.05) // turned down while talk-over runs
 	w.do(StreamRemoved{ID: spotify.ID})
-	w.do(StreamAdded{spotify}) // the same app again: a new stream
+	w.do(StreamAdded{Stream: spotify}) // the same app again: a new stream
 	w.wantVolume(spotify.ID, 0.25)
 	w.elsewhere(spotify.ID, 0.05)
+	// The same app id reused with a different identity forgets the old level
+	// and applies the control's position even when the target is unchanged.
+	w.do(StreamAdded{Stream: Stream{ID: spotify.ID, AppName: "Spotify", Binary: "spotify-new"}, Volume: 0.50, VolumeKnown: true})
+	w.wantVolume(spotify.ID, 0.25)
 	// The id belongs to another app now: the browser's position applies.
-	w.do(StreamAdded{Stream{ID: spotify.ID, AppName: "Vivaldi"}})
+	w.do(StreamAdded{Stream: Stream{ID: spotify.ID, AppName: "Vivaldi"}})
 	w.wantVolume(spotify.ID, 10.0/127)
 }
 
@@ -425,10 +574,10 @@ func TestINPUT06_ControlMovedDuringTalkOver(t *testing.T) {
 func TestINPUT06_NewStreamDuringTalkOver(t *testing.T) {
 	w := talkOverWorld(t, map[LED]Button{s8: {Mode: ModeTalkOver}})
 	w.press(ButtonS, 8)
-	w.do(StreamAdded{ffTab2}) // browser at 10/127: below
+	w.do(StreamAdded{Stream: ffTab2}) // browser at 10/127: below
 	w.wantVolume(ffTab2.ID, 10.0/127)
 	spotify2 := Stream{ID: 20, AppName: "Spotify"}
-	w.do(StreamAdded{spotify2})
+	w.do(StreamAdded{Stream: spotify2})
 	w.wantVolume(spotify2.ID, 0.25)
 }
 

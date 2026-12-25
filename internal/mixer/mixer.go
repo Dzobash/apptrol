@@ -75,16 +75,16 @@ type streamInfo struct {
 	muteKnown bool
 	// level is the stream's volume as last set or read, 0–1 (above 1 when
 	// boosted); levelKnown says whether it is known. Talk-over keeps a stream
-	// that is already below its volume where it is (INPUT-04, #291).
+	// that is already at or below its volume where it is (INPUT-04, #291).
 	level      float64
 	levelKnown bool
-	// talkOverCap is the level the stream had when talk-over started, and
-	// talkOverCapKnown says whether there was one. Talk-over never raises a
-	// stream above it, also not when its level changes while talk-over runs: a
-	// stream turned down before talk-over stays down when the talk-over level
-	// changes or a reload lowers it (#291, INPUT-04, PRIO-02, ADR 0020).
-	talkOverCap      float64
-	talkOverCapKnown bool
+	// restore is the volume to return the stream to when talk-over ends (or
+	// its level rises), and restoreSet says whether talk-over owns that
+	// return. It is set only when talk-over ducks the stream or when its
+	// control is moved during talk-over, and cleared when talk-over ends or
+	// the volume is changed outside Apptrol (INPUT-04, INPUT-06, PRIO-02, #291).
+	restore    float64
+	restoreSet bool
 }
 
 // New creates a mixer for setup, restoring saved state (STATE-03, STATE-04).
@@ -347,7 +347,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 			m.updateSoloFeedback(&a)
 		}
 	case StreamAdded:
-		m.streamAdded(&a, e.Stream)
+		m.streamAdded(&a, e.Stream, e.Volume, e.VolumeKnown, false)
 		m.updateSoloFeedback(&a)
 	case StreamRemoved:
 		delete(m.streams, e.ID)
@@ -426,8 +426,13 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 			if s.target == id {
 				// The control decides on its own from now on, also over a level
 				// the app had when talk-over started (INPUT-06, #291).
-				s.talkOverCap, s.talkOverCapKnown = 0, false
-				m.applyStreamVolume(a, s, false) // CTRL-02, CTRL-04; during talk-over INPUT-06
+				if m.talkingOver() {
+					s.restore, s.restoreSet = vol, true
+					m.setStreamVolume(a, s, math.Min(vol, float64(m.talkOverPercent())/100))
+				} else {
+					s.restore, s.restoreSet = 0, false
+					m.setStreamVolume(a, s, vol) // CTRL-02, CTRL-04
+				}
 			}
 		}
 		if m.talkingOver() {
@@ -630,26 +635,17 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 	m.followMute(a, s.target, e.Muted, streamAttrs(s.Stream)...)
 }
 
-// streamVolumeChanged keeps track of a stream's level. It changes nothing by
-// itself: a change made outside Apptrol is not reverted, it is overridden the
-// next time the control is moved (PRIO-02). The level is kept so talk-over
-// leaves a stream that is already below its volume where it is (INPUT-04, #291).
+// streamVolumeChanged follows a volume change made outside Apptrol. It writes
+// nothing back (PRIO-02) and drops any volume talk-over meant to restore for
+// this stream, so ending or changing talk-over leaves the user's level alone
+// (INPUT-04, #291).
 func (m *Mixer) streamVolumeChanged(e StreamVolumeChanged) {
 	s, known := m.streams[e.ID]
 	if !known {
 		return // not ours (CTRL-06)
 	}
-	// A level below the one Apptrol last set was turned down outside, also
-	// during talk-over: it becomes the ceiling talk-over keeps, so a later
-	// change of the talk-over level cannot raise it again (PRIO-02, INPUT-04,
-	// #291). levelSlack keeps rounding apart: the server stores volumes in
-	// finer steps than the control sets them, so a read of Apptrol's own write
-	// can come back a hair lower.
-	const levelSlack = 1e-4
-	if m.talkingOver() && s.levelKnown && e.Volume < s.level-levelSlack {
-		s.talkOverCap, s.talkOverCapKnown = e.Volume, true
-	}
 	s.level, s.levelKnown = e.Volume, true
+	s.restore, s.restoreSet = 0, false
 }
 
 // streamCorkChanged keeps track of whether a stream's app has paused it
@@ -977,11 +973,8 @@ func (m *Mixer) applyChange(a *actions, before talkOverState, c Control) {
 		}
 	}
 	m.applyMutes(a)
-	if !after.on {
-		m.forgetTalkOverCaps() // the next talk-over captures the levels of that moment (INPUT-04, #291)
-	}
 	if !after.same(before) {
-		m.applyVolumes(a, after.on && !before.on)
+		m.applyVolumes(a, after)
 	}
 	m.syncLEDs(a, false)
 }
@@ -1091,52 +1084,54 @@ func (m *Mixer) matchStream(s Stream) string {
 	return ""
 }
 
-func (m *Mixer) streamAdded(a *actions, s Stream) {
+// levelSlack absorbs PulseAudio's volume rounding (1/65536 ≈ 1.5e-5) when
+// deciding whether a stream is already at or below a talk-over level (#291).
+const levelSlack = 1e-4
+
+func (m *Mixer) setStreamVolume(a *actions, s *streamInfo, vol float64) {
+	s.level, s.levelKnown = vol, true
+	a.add(SetStreamVolume{StreamID: s.ID, Volume: vol})
+}
+
+func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLevel bool) {
 	info, known := m.streams[s.ID]
 	if !known {
 		info = &streamInfo{}
 		m.streams[s.ID] = info
 	}
-	if known && !SameStream(info.Stream, s) {
+	newIdentity := !known || !SameStream(info.Stream, s)
+	if newIdentity {
 		// Another stream has the id now: nothing known about the old one
 		// applies to it (INPUT-04, #291).
-		info.level, info.levelKnown = 0, false
-		info.talkOverCap, info.talkOverCapKnown = 0, false
+		info.level, info.levelKnown = vol, volKnown
+		info.restore, info.restoreSet = 0, false
 	}
 	oldTarget := info.target
 	info.Stream = s
 	info.target = m.matchStream(s)
-	if known && oldTarget == info.target {
+	if !newIdentity && oldTarget == info.target {
 		return // property change without effect
 	}
 	if info.target != "" {
 		c := m.controlOf[info.target]
 		a.notice(slog.LevelInfo, "stream matched", m.about(c, append(streamAttrs(s), logattr.KeyStreamCorked, s.Corked)...)...)
 	}
-	m.applyStream(a, info)
+	m.applyStream(a, info, keepLevel)
 }
 
 // applyStream gives a stream its control's position (PRIO-03, or leaves the
 // volume alone when unknown, PRIO-04) and its mute (PRIO-05).
-// During talk-over it never raises a stream: a brand-new stream gets the lower
-// of the talk-over level and its control's position (INPUT-06, PRIO-03), and a
-// stream whose level is already known keeps it, so a config rematch does not
-// raise it above the level it had when talk-over started (#291, INPUT-04,
-// PRIO-02, ADR 0020).
-func (m *Mixer) applyStream(a *actions, s *streamInfo) {
-	m.applyStreamVolume(a, s, true)
+// During talk-over it never raises a stream: if its level is already at or
+// below what talk-over allows, it is left untouched on both entry and exit.
+// Otherwise keepLevel remembers its earlier level (snapshots and rematches),
+// while brand-new streams return to their control's position (INPUT-04,
+// INPUT-06, PRIO-02, PRIO-03, #291).
+func (m *Mixer) applyStream(a *actions, s *streamInfo, keepLevel bool) {
+	m.applyStreamVolume(a, s, keepLevel)
 	m.applyStreamMute(a, s)
 }
 
-// applyStreamVolume sets a stream's volume from its control's position, held
-// down to the talk-over level while talk-over is on (INPUT-04), and never above
-// the level the stream had when talk-over started (talkOverCap). A stream whose
-// control has not been moved is left alone (PRIO-04).
-// With neverUp, talk-over also keeps a stream that is already at or below what
-// it allows where it is, writing nothing: someone who asked for quieter audio
-// before talk-over started must not hear it louder (#291, INPUT-04, INPUT-06,
-// PRIO-02, ADR 0020).
-func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, neverUp bool) {
+func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, keepLevel bool) {
 	if s.target == "" {
 		return
 	}
@@ -1144,47 +1139,72 @@ func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, neverUp bool) {
 	if !ok {
 		return
 	}
-	vol := m.volume(s.target, v)
-	if m.talkingOver() {
-		vol = math.Min(vol, float64(m.talkOverPercent())/100) // never above the talk-over level
-		if s.talkOverCapKnown {
-			vol = math.Min(vol, s.talkOverCap) // nor above the level it started talk-over with
-		}
-		if neverUp && s.levelKnown && s.level <= vol {
-			// Already at or below what talk-over allows: leave it, as writing
-			// its level again rounds the quieter channels of a balanced stream
-			// up (#291, INPUT-04).
-			return
-		}
+	controlVol := m.volume(s.target, v)
+	if !m.talkingOver() {
+		s.restore, s.restoreSet = 0, false
+		m.setStreamVolume(a, s, controlVol)
+		return
 	}
-	s.level, s.levelKnown = vol, true // what the stream has from now on
-	a.add(SetStreamVolume{StreamID: s.ID, Volume: vol})
-}
-
-// captureTalkOverCap records the level a stream has as talk-over starts: the
-// ceiling talk-over keeps it under for as long as it lasts (#291, INPUT-04).
-func (m *Mixer) captureTalkOverCap(s *streamInfo) {
-	s.talkOverCap, s.talkOverCapKnown = s.level, s.levelKnown
-}
-
-// forgetTalkOverCaps drops every ceiling captured when talk-over started, so
-// the next talk-over captures the levels the streams have by then (INPUT-04).
-func (m *Mixer) forgetTalkOverCaps() {
-	for _, s := range m.streams {
-		s.talkOverCap, s.talkOverCapKnown = 0, false
+	goal := math.Min(controlVol, float64(m.talkOverPercent())/100)
+	if s.levelKnown && s.level <= goal+levelSlack {
+		// Already at or below what talk-over allows: leave it alone so it is
+		// neither raised nor rewritten on exit (INPUT-04, #291).
+		return
 	}
+	if keepLevel && s.levelKnown {
+		s.restore, s.restoreSet = s.level, true
+	} else {
+		s.restore, s.restoreSet = controlVol, true
+	}
+	m.setStreamVolume(a, s, goal)
 }
 
-// applyVolumes sets the volume of every app stream; used when talk-over
-// starts, changes its level or ends. entry says talk-over starts: it captures
-// each stream's level as the ceiling talk-over keeps it under, and a stream
-// below the talk-over level is not raised (#291, INPUT-04).
-func (m *Mixer) applyVolumes(a *actions, entry bool) {
+// applyVolumes updates every stream when talk-over starts, changes its level
+// or ends. Streams talk-over never wrote to are left alone on exit; streams it
+// ducked return to the level they had before talk-over started, unless their
+// control moved (INPUT-06) or an outside change replaced it (PRIO-02, #291).
+func (m *Mixer) applyVolumes(a *actions, after talkOverState) {
 	for _, s := range m.sortedStreams() {
-		if entry {
-			m.captureTalkOverCap(s)
+		if !after.on {
+			restore, ok := s.restore, s.restoreSet
+			s.restore, s.restoreSet = 0, false
+			if !ok || s.target == "" {
+				continue
+			}
+			if s.levelKnown && math.Abs(s.level-restore) <= levelSlack {
+				continue
+			}
+			m.setStreamVolume(a, s, restore)
+			continue
 		}
-		m.applyStreamVolume(a, s, entry)
+		if s.target == "" {
+			continue
+		}
+		v, ok := m.positions[m.controlOf[s.target]]
+		if !ok {
+			continue
+		}
+		limit := float64(after.percent) / 100
+		if s.restoreSet {
+			goal := math.Min(s.restore, limit)
+			if s.levelKnown && math.Abs(s.level-goal) <= levelSlack {
+				continue
+			}
+			m.setStreamVolume(a, s, goal)
+			continue
+		}
+		if s.levelKnown {
+			if s.level <= limit+levelSlack {
+				continue
+			}
+			s.restore, s.restoreSet = s.level, true
+			m.setStreamVolume(a, s, limit)
+			continue
+		}
+		// Earlier level unknown: fall back to the control's position (INPUT-04).
+		controlVol := m.volume(s.target, v)
+		s.restore, s.restoreSet = controlVol, true
+		m.setStreamVolume(a, s, math.Min(controlVol, limit))
 	}
 }
 
@@ -1221,7 +1241,8 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 		a.notice(slog.LevelInfo, "talk-over on", m.about(Control{Slider, st.col}, logattr.KeyTalkOver, st.percent)...)
 	}
 	for _, s := range e.Streams {
-		m.streamAdded(a, s)
+		vol, volKnown := e.StreamVolumes[s.ID]
+		m.streamAdded(a, s, vol, volKnown, true)
 	}
 }
 
@@ -1305,12 +1326,24 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	for _, info := range m.sortedStreams() {
 		before, beforeControl := info.target, oldControlOf[info.target]
 		info.target = m.matchStream(info.Stream)
+		if info.target == "" {
+			info.restore, info.restoreSet = 0, false
+		}
 		// Re-apply when the stream's app, the app's control or its max_volume changed.
 		if info.target != before || (info.target != "" && m.controlOf[info.target] != beforeControl) || maxChanged(info.target) {
 			if info.target != "" {
 				a.notice(slog.LevelInfo, "stream matched", m.aboutTarget(info.target, streamAttrs(info.Stream)...)...)
+				if maxChanged(info.target) && info.restoreSet {
+					if v, ok := m.positions[m.controlOf[info.target]]; ok {
+						info.restore = math.Min(info.restore, m.volume(info.target, v))
+					}
+				} else if info.target != before || m.controlOf[info.target] != beforeControl {
+					// A different target or control owns the stream now; do not
+					// restore the previous target's level when talk-over ends.
+					info.restore, info.restoreSet = 0, false
+				}
 			}
-			m.applyStream(a, info)
+			m.applyStream(a, info, true)
 		}
 	}
 	m.rematchPlayers(a) // a player may belong to another control now (MEDIA-03)

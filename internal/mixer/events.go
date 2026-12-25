@@ -88,8 +88,12 @@ const (
 // (re)connect to the audio server. It replaces everything the mixer knew (SVC-04).
 type AudioSnapshot struct {
 	Streams []Stream
-	Devices []Device
-	Outputs []Device // output devices, PulseAudio "sinks" (OUT-12, ADR 0027)
+	// StreamVolumes carries each stream's current volume (0–1, above 1 when
+	// boosted) by stream ID. Absent means unknown, so talk-over leaves a stream
+	// already at or below its level alone even on startup or resync (INPUT-04, #291).
+	StreamVolumes map[uint32]float64
+	Devices       []Device
+	Outputs       []Device // output devices, PulseAudio "sinks" (OUT-12, ADR 0027)
 	// DefaultOutput is the name of the server's default output, "" if none
 	// (OUT-03, ADR 0038). It may name a device not reported yet.
 	DefaultOutput string
@@ -101,7 +105,14 @@ type AudioSnapshot struct {
 type AudioLost struct{}
 
 // StreamAdded reports a playback stream that appeared or changed its properties.
-type StreamAdded struct{ Stream Stream }
+// Volume and VolumeKnown report its initial level when the adapter knows it, so
+// talk-over never raises a quiet stream that appears or is assigned later
+// (INPUT-04, INPUT-06, #291).
+type StreamAdded struct {
+	Stream      Stream
+	Volume      float64
+	VolumeKnown bool
+}
 
 // StreamRemoved reports that a playback stream is gone.
 type StreamRemoved struct{ ID uint32 }
@@ -140,11 +151,12 @@ type StreamMuteChanged struct {
 	Muted bool
 }
 
-// StreamVolumeChanged reports that a playback stream's volume changed, 0–1
-// (above 1 when boosted). It does not follow that someone else changed it: a
-// write of Apptrol's comes back too. Apptrol never reverts it (PRIO-02); it
-// keeps the level so talk-over never raises a stream that is already below its
-// volume, e.g. one the desktop turned down (#291, INPUT-04).
+// StreamVolumeChanged reports that a playback stream's volume was changed by
+// someone other than Apptrol, e.g. in the desktop's volume applet (0–1, above 1
+// when boosted). Apptrol filters out echoes of its own writes and rejected
+// new-stream restores in the adapter. The mixer never reverts an outside change
+// (PRIO-02) and drops any volume talk-over meant to restore for that stream
+// (INPUT-04, #291).
 type StreamVolumeChanged struct {
 	ID     uint32
 	Volume float64

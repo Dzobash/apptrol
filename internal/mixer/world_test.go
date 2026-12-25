@@ -192,6 +192,9 @@ func (w *world) forgetGone(ev Event) {
 				delete(w.streamVol, id)
 			}
 		}
+		for id, v := range e.StreamVolumes {
+			w.streamVol[id] = v
+		}
 		devs := map[string]bool{}
 		for _, d := range e.Devices {
 			devs[d.Name] = true
@@ -218,9 +221,12 @@ func (w *world) forgetGone(ev Event) {
 	case DeviceMuteChanged:
 		w.devMute[e.Name] = e.Muted
 	case StreamAdded:
-		if _, known := w.m.streams[e.Stream.ID]; !known {
+		if info, known := w.m.streams[e.Stream.ID]; !known || !SameStream(info.Stream, e.Stream) {
 			delete(w.streamVol, e.Stream.ID)
 			delete(w.streamMute, e.Stream.ID)
+			if e.VolumeKnown {
+				w.streamVol[e.Stream.ID] = e.Volume
+			}
 		}
 	}
 }
@@ -296,6 +302,15 @@ func (w *world) noActionFor(id uint32) {
 			if a.StreamID == id {
 				w.t.Errorf("unexpected %v", a)
 			}
+		}
+	}
+}
+
+func (w *world) noVolumeFor(id uint32) {
+	w.t.Helper()
+	for _, a := range w.last {
+		if v, ok := a.(SetStreamVolume); ok && v.StreamID == id {
+			w.t.Errorf("unexpected %v", v)
 		}
 	}
 }
