@@ -147,6 +147,68 @@ func (p *fakePulsePeer) completeHandshake() error {
 	return p.replySetClientName(seq)
 }
 
+func (p *fakePulsePeer) replySourceList(seq uint32, index uint32, name, desc string, muted bool) error {
+	var body []byte
+	addStr := func(s string) {
+		if s == "" {
+			body = append(body, 'N')
+			return
+		}
+		body = append(body, 't')
+		body = append(body, s...)
+		body = append(body, 0)
+	}
+	addU32 := func(v uint32) {
+		body = append(body, 'L')
+		body = binary.BigEndian.AppendUint32(body, v)
+	}
+	addU64 := func(v uint64) {
+		body = append(body, 'U')
+		body = binary.BigEndian.AppendUint64(body, v)
+	}
+	addBool := func(b bool) {
+		if b {
+			body = append(body, '1')
+		} else {
+			body = append(body, '0')
+		}
+	}
+	addU32(index)                  // SourceIndex
+	addStr(name)                   // SourceName
+	addStr(desc)                   // Device
+	body = append(body, 'a', 3, 1) // SampleSpec: s16le, 1 ch, 48000 Hz
+	body = binary.BigEndian.AppendUint32(body, 48000)
+	body = append(body, 'm', 1, 0) // ChannelMap: 1 ch (mono)
+	addU32(proto.Undefined)        // OwnerModuleIndex
+	body = append(body, 'v', 1)    // ChannelVolumes: 1 ch
+	body = binary.BigEndian.AppendUint32(body, uint32(proto.VolumeNorm))
+	addBool(muted)          // Mute
+	addU32(proto.Undefined) // MonitorSourceIndex (not a monitor)
+	addStr("")              // MonitorSourceName
+	addU64(0)               // Latency
+	addStr("pipewire")      // Driver
+	addU32(0)               // Flags
+	// PropList with device.description
+	body = append(body, 'P')
+	addStr("device.description")
+	descBytes := append([]byte(desc), 0)
+	addU32(uint32(len(descBytes)))
+	body = append(body, 'x')
+	body = binary.BigEndian.AppendUint32(body, uint32(len(descBytes)))
+	body = append(body, descBytes...)
+	body = append(body, 'N') // end of PropList
+	addU64(0)                // ConfiguredLatency
+	body = append(body, 'V') // BaseVolume
+	body = binary.BigEndian.AppendUint32(body, uint32(proto.VolumeNorm))
+	addU32(0)                   // State
+	addU32(0)                   // NVolumeSteps
+	addU32(proto.Undefined)     // CardIndex
+	addU32(0)                   // Ports (0)
+	addStr("")                  // ActivePortName
+	body = append(body, 'B', 0) // Formats (0)
+	return p.writeReply(seq, body)
+}
+
 func (p *fakePulsePeer) answerSnapshotRequest(op, seq uint32, defSink, defSource string) error {
 	switch op {
 	case proto.OpSubscribe:
@@ -194,7 +256,7 @@ func TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply(t *testing.T) 
 	peer := <-peerReady
 	defer func() { _ = peer.close() }()
 
-	k.c.SetTimeout(40 * time.Millisecond)
+	k.setTimeout(40 * time.Millisecond)
 
 	// Slow read times out; late reply arrives interleaved with the next read.
 	seq1Ch := make(chan uint32, 1)
@@ -233,7 +295,7 @@ func TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply(t *testing.T) 
 	}
 	<-seq1Ch
 
-	k.c.SetTimeout(500 * time.Millisecond)
+	k.setTimeout(500 * time.Millisecond)
 	info2, err2 := k.serverInfo()
 	if err := <-serveDone; err != nil {
 		t.Fatalf("peer: %v", err)
@@ -392,7 +454,7 @@ func TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			k.c.SetTimeout(40 * time.Millisecond)
+			k.setTimeout(40 * time.Millisecond)
 			return k, nil
 		}, b.session)
 	}()
@@ -531,7 +593,7 @@ func TestSVC04_SustainedRequestTimeoutsBackOffWithBoundedLogs(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			k.c.SetTimeout(30 * time.Millisecond)
+			k.setTimeout(30 * time.Millisecond)
 			return k, nil
 		}, b.session)
 	}()
@@ -627,7 +689,7 @@ func TestSVC04_TimedOutWritesAreNotRememberedAsDone(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer k.shutdown()
-	k.c.SetTimeout(30 * time.Millisecond)
+	k.setTimeout(30 * time.Millisecond)
 
 	b := New(quietLog(), server)
 	b.cur = k
@@ -652,9 +714,22 @@ func TestSVC04_TimedOutWritesAreNotRememberedAsDone(t *testing.T) {
 		mixer.SetStreamMute{StreamID: 7, Muted: true},
 	}
 	for _, a := range actions {
+		k.resyncPending.Store(false)
 		if err := b.Apply(a); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Apply(%T) = %v, want context.DeadlineExceeded", a, err)
 		}
+		if !k.resyncPending.Load() {
+			t.Fatalf("Apply(%T) timeout did not mark resyncPending", a)
+		}
+	}
+	// While a resync is pending, further writes fail fast with ErrNotConnected
+	// instead of blocking for requestTimeout (SVC-04, #339).
+	start := time.Now()
+	if err := b.Apply(mixer.SetDeviceMute{Device: "mic", Muted: true}); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Apply while resyncPending = %v, want ErrNotConnected", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 20*time.Millisecond {
+		t.Errorf("Apply while resyncPending blocked for %v, want immediate return", elapsed)
 	}
 
 	// Connection stayed open across all 5 timed-out writes.
@@ -871,7 +946,7 @@ func TestSVC04_ReconnectBacksOffUntilSessionIsStable(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				k.c.SetTimeout(40 * time.Millisecond)
+				k.setTimeout(40 * time.Millisecond)
 				return k, nil
 			}, func(ctx context.Context, k *conn, out chan<- mixer.Event, onReady func()) error {
 				return b.session(ctx, k, out, func() {
@@ -922,4 +997,481 @@ func TestSVC04_ReconnectBacksOffUntilSessionIsStable(t *testing.T) {
 				errCount, dbgCount, logs.String())
 		}
 	})
+}
+
+// A timed-out Apply write (here SetDeviceMute on a microphone) signals the live
+// session to resync without dropping the connection; the resulting
+// AudioSnapshot clears the mixer's sent-mute cache so the mixer emits a second
+// SetDeviceMute and reconciles the server state (SVC-04, ADR 0051 §3.1, #339).
+func TestSVC04_TimedOutWriteTriggersResyncAndReappliesMicMute(t *testing.T) {
+	ln, server := listenFakePulse(t, "tcp")
+	var logs syncBuf
+	b := New(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), server)
+	b.retryMin, b.retryMax = 20*time.Millisecond, 100*time.Millisecond
+
+	var muteWrites atomic.Int32
+	peerDone := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		if err := peer.completeHandshake(); err != nil {
+			peerDone <- err
+			return
+		}
+		answerSnap := func() error {
+			for range 4 {
+				op, seq, _, err := peer.readRequest()
+				if err != nil {
+					return err
+				}
+				if op == proto.OpGetSourceInfoList {
+					if err := peer.replySourceList(seq, 1, "mic", "Test Mic", false); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		// Subscribe + initial serverInfo + initial snapshot.
+		for range 2 {
+			op, seq, _, err := peer.readRequest()
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic"); err != nil {
+				peerDone <- err
+				return
+			}
+		}
+		if err := answerSnap(); err != nil {
+			peerDone <- err
+			return
+		}
+		// First SetSourceMute (the initial unmute or user mute) — let's handle
+		// initial SetSourceMute(false) from mixer's AudioSnapshot cleanly, then
+		// drop the user's SetSourceMute(true) so it times out!
+		for {
+			op, seq, rest, err := peer.readRequest()
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			if op == proto.OpSetSourceMute {
+				// PulseAudio SetSourceMute payload ends with '1' (true) or '0' (false).
+				muted := len(rest) > 0 && rest[len(rest)-1] == '1'
+				if !muted {
+					if err := peer.replyEmpty(seq); err != nil {
+						peerDone <- err
+						return
+					}
+					continue
+				}
+				if muteWrites.Add(1) == 1 {
+					// Drop the first mute write so Apply times out, then serve the scheduled resync!
+					if err := answerSnap(); err != nil {
+						peerDone <- err
+						return
+					}
+					continue
+				}
+				// Second mute write (re-emitted by mixer after resync): succeed!
+				peerDone <- peer.replyEmpty(seq)
+				return
+			}
+			peerDone <- fmt.Errorf("unexpected opcode %d", op)
+			return
+		}
+	}()
+
+	setup := mixer.Setup{
+		Layout: "default",
+		Targets: map[string]mixer.Target{
+			"mic": {Name: "Mic", Kind: mixer.Input, Match: []string{"mic"}},
+		},
+		Assignments: map[mixer.Control]string{
+			{Kind: mixer.Slider, Column: 1}: "mic",
+		},
+	}
+	m := mixer.New(setup, mixer.State{})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := make(chan mixer.Event, 16)
+	runDone := make(chan error, 1)
+	var dials atomic.Int32
+	go func() {
+		runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
+			dials.Add(1)
+			k, err := dial(ctx, srv)
+			if err != nil {
+				return nil, err
+			}
+			k.setTimeout(40 * time.Millisecond)
+			return k, nil
+		}, b.session)
+	}()
+
+	<-out // startup AudioLost
+	snap1 := <-out
+	for _, a := range m.Handle(snap1) {
+		switch a.(type) {
+		case mixer.SetDeviceMute, mixer.KeepDevice:
+			if err := b.Apply(a); err != nil {
+				t.Fatalf("initial Apply(%T): %v", a, err)
+			}
+		}
+	}
+
+	// Press M1: mixer emits SetDeviceMute(mic, true) and caches deviceMuteSent["mic"]=true.
+	var firstMute mixer.SetDeviceMute
+	found := false
+	for _, a := range m.Handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1}) {
+		if sm, ok := a.(mixer.SetDeviceMute); ok {
+			firstMute, found = sm, true
+		}
+	}
+	if !found || !firstMute.Muted {
+		t.Fatalf("M1 did not emit SetDeviceMute(true); got %+v (found=%v)", firstMute, found)
+	}
+	if err := b.Apply(firstMute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first SetDeviceMute Apply = %v, want context.DeadlineExceeded", err)
+	}
+	// While resync is pending, another write fails fast with ErrNotConnected.
+	if err := b.Apply(firstMute); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("second Apply while resync pending = %v, want ErrNotConnected", err)
+	}
+
+	// Resync must emit a fresh AudioSnapshot (no AudioLost), causing mixer to
+	// clear deviceMuteSent and emit SetDeviceMute(mic, true) again.
+	var snap2 mixer.AudioSnapshot
+	select {
+	case ev := <-out:
+		var ok bool
+		snap2, ok = ev.(mixer.AudioSnapshot)
+		if !ok {
+			t.Fatalf("event after timed-out write = %#v, want AudioSnapshot (no AudioLost)", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for resync AudioSnapshot; logs:\n%s", logs.String())
+	}
+
+	reapplied := false
+	for _, a := range m.Handle(snap2) {
+		if sm, ok := a.(mixer.SetDeviceMute); ok && sm.Device == "mic" && sm.Muted {
+			if err := b.Apply(sm); err != nil {
+				t.Fatalf("re-applied SetDeviceMute failed: %v", err)
+			}
+			reapplied = true
+		}
+	}
+	if !reapplied {
+		t.Fatal("mixer did not re-emit SetDeviceMute(mic, true) after resync AudioSnapshot")
+	}
+
+	cancel()
+	if err := <-runDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWith = %v, want context.Canceled", err)
+	}
+	if err := <-peerDone; err != nil {
+		t.Fatalf("peer: %v", err)
+	}
+	if got := dials.Load(); got != 1 {
+		t.Errorf("dials = %d, want 1 (connection must stay up)", got)
+	}
+	if got := muteWrites.Load(); got != 2 {
+		t.Errorf("SetSourceMute(true) count = %d, want 2 (initial timeout + resync retry)", got)
+	}
+}
+
+// On a Unix socket whose peer stops reading completely, filling the socket
+// send buffer must hit the per-write deadline (requestTimeout) instead of
+// blocking Backend.wire forever, end the session cleanly, and allow ctx
+// cancellation to return promptly (SVC-04, SVC-05, #339).
+func TestSVC04_FrozenPeerWriteDeadlineEndsSessionAndUnblocksCancel(t *testing.T) {
+	ln, server := listenFakePulse(t, "unix")
+	keepPeer := make(chan struct{})
+	defer close(keepPeer)
+	peerReady := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerReady <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		if uc, ok := peer.conn.(*net.UnixConn); ok {
+			_ = uc.SetReadBuffer(4096)
+		}
+		if err := peer.completeHandshake(); err != nil {
+			peerReady <- err
+			return
+		}
+		for range 6 {
+			op, seq, _, err := peer.readRequest()
+			if err != nil {
+				peerReady <- err
+				return
+			}
+			if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic-1"); err != nil {
+				peerReady <- err
+				return
+			}
+		}
+		peerReady <- nil
+		// Stop reading completely while keeping the socket open.
+		<-keepPeer
+	}()
+
+	b := New(quietLog(), server)
+	b.retryMin, b.retryMax = time.Second, time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := make(chan mixer.Event, 16)
+	var curConn atomic.Pointer[conn]
+	var dials atomic.Int32
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
+			if dials.Add(1) > 1 {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			k, err := dial(ctx, srv)
+			if err != nil {
+				return nil, err
+			}
+			k.setTimeout(30 * time.Millisecond)
+			curConn.Store(k)
+			return k, nil
+		}, b.session)
+	}()
+
+	<-out // startup AudioLost
+	if ev := <-out; !isAudioSnapshot(ev) {
+		t.Fatalf("ev 2 = %#v, want AudioSnapshot", ev)
+	}
+	if err := <-peerReady; err != nil {
+		t.Fatalf("peer setup: %v", err)
+	}
+
+	k := curConn.Load()
+	// Shrink Unix socket buffers so the kernel send buffer fills in a few
+	// requests, reproducing a peer that stops reading completely.
+	if uc, ok := k.tracked.conn.(*net.UnixConn); ok {
+		_ = uc.SetWriteBuffer(4096)
+	}
+	// Fill the Unix socket send buffer with valid ~500-byte SetSourceMute
+	// requests until trackingRW.Write hits its 30 ms write deadline and closes
+	// the socket.
+	longName := strings.Repeat("m", 500)
+	var writeFailed error
+	for range 2048 {
+		start := time.Now()
+		err := k.setSourceMute(longName, true)
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("request blocked for %v (> 500ms) on frozen peer", elapsed)
+		}
+		if err != nil && !isRequestTimeout(err) {
+			writeFailed = err
+			break
+		}
+	}
+	if writeFailed == nil {
+		t.Fatal("writes to frozen peer never hit write deadline")
+	}
+
+	// Session must detect the broken write and emit AudioLost.
+	select {
+	case ev := <-out:
+		if ev != (mixer.AudioLost{}) {
+			t.Fatalf("ev after write deadline = %#v, want AudioLost", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session did not emit AudioLost after write deadline")
+	}
+
+	// Canceling ctx returns Run promptly.
+	cancel()
+	select {
+	case err := <-runDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("runWith = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Backend.Run did not return promptly after ctx cancel")
+	}
+}
+
+func isAudioSnapshot(ev mixer.Event) bool {
+	_, ok := ev.(mixer.AudioSnapshot)
+	return ok
+}
+
+// When one request kind keeps timing out while resyncs succeed (partial
+// slowness), resync backoff and WARN suppression must NOT reset after each
+// successful resync; they reset only after stableAfter without a timeout
+// following a successful resync (SVC-04, #339).
+func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
+	ln, server := listenFakePulse(t, "tcp")
+	var logs syncBuf
+	b := New(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), server)
+	b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 5*time.Second, 5*time.Second
+
+	clock := newPulseClock()
+	b.now = clock.now
+	waitCh := make(chan time.Duration, 16)
+	releaseWait := make(chan struct{}, 16)
+	b.after = func(d time.Duration) <-chan time.Time {
+		clock.mu.Lock()
+		clock.waits = append(clock.waits, d)
+		tNow := clock.cur.Add(d)
+		clock.cur = tNow
+		clock.mu.Unlock()
+		waitCh <- d
+		ch := make(chan time.Time, 1)
+		go func() {
+			<-releaseWait
+			ch <- tNow
+		}()
+		return ch
+	}
+
+	nextEvent := make(chan struct{}, 8)
+	peerDone := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		if err := peer.completeHandshake(); err != nil {
+			peerDone <- err
+			return
+		}
+		for range 6 {
+			op, seq, _, err := peer.readRequest()
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic-1"); err != nil {
+				peerDone <- err
+				return
+			}
+		}
+		// 6 cycles: each sends EventSinkSinkInput, drops its GetSinkInputInfo so
+		// handle times out, then answers the full 4-request resync cleanly!
+		for range 6 {
+			<-nextEvent
+			if err := peer.sendSubscribeEvent(proto.EventSinkSinkInput|proto.EventChange, 42); err != nil {
+				peerDone <- err
+				return
+			}
+			// Drop handle's GetSinkInputInfo.
+			if _, _, _, err := peer.readRequest(); err != nil {
+				peerDone <- err
+				return
+			}
+			// Answer the scheduled resync cleanly.
+			for range 4 {
+				op, seq, _, err := peer.readRequest()
+				if err != nil {
+					peerDone <- err
+					return
+				}
+				if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic-1"); err != nil {
+					peerDone <- err
+					return
+				}
+			}
+		}
+		peerDone <- nil
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := make(chan mixer.Event, 32)
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
+			k, err := dial(ctx, srv)
+			if err != nil {
+				return nil, err
+			}
+			k.setTimeout(30 * time.Millisecond)
+			return k, nil
+		}, b.session)
+	}()
+
+	<-out // startup AudioLost
+	<-out // initial AudioSnapshot
+
+	var gotWaits []time.Duration
+	for i := range 6 {
+		if i == 5 {
+			// After cycle 5's successful resync, let stableAfter elapse cleanly.
+			clock.advance(b.stableAfter)
+		}
+		nextEvent <- struct{}{}
+		select {
+		case d := <-waitCh:
+			gotWaits = append(gotWaits, d)
+			releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("cycle %d: timed out waiting for resync backoff", i+1)
+		}
+		select {
+		case ev := <-out:
+			if !isAudioSnapshot(ev) {
+				t.Fatalf("cycle %d: ev = %#v, want AudioSnapshot", i+1, ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("cycle %d: timed out waiting for resync snapshot", i+1)
+		}
+	}
+
+	cancel()
+	close(releaseWait)
+	if err := <-runDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWith = %v, want context.Canceled", err)
+	}
+	if err := <-peerDone; err != nil {
+		t.Fatalf("peer: %v", err)
+	}
+
+	wantWaits := []time.Duration{
+		500 * time.Millisecond,
+		time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		5 * time.Second,
+		500 * time.Millisecond, // reset only after stableAfter elapsed after resync 5
+	}
+	if !slices.Equal(gotWaits, wantWaits) {
+		t.Errorf("partial-slowness resync waits = %v, want %v", gotWaits, wantWaits)
+	}
+	var warnCount, debugCount int
+	for line := range strings.Lines(logs.String()) {
+		if !strings.Contains(line, logattr.ErrAudioTimeout) {
+			continue
+		}
+		if strings.Contains(line, "level=WARN") {
+			warnCount++
+		} else if strings.Contains(line, "level=DEBUG") {
+			debugCount++
+		}
+	}
+	if warnCount != 2 || debugCount != 4 {
+		t.Errorf("audio_request_timed_out logs: WARN=%d DEBUG=%d, want WARN=2 DEBUG=4\nlogs:\n%s", warnCount, debugCount, logs.String())
+	}
 }

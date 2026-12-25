@@ -51,10 +51,12 @@ const eventBuffer = 1024
 type conn struct {
 	c       *proto.Client
 	close   func() error
-	tracked *readTrackingRW
+	tracked *trackingRW
 
-	events   chan proto.SubscribeEvent
-	overflow atomic.Bool // events were dropped; a full re-read is needed
+	events        chan proto.SubscribeEvent
+	overflow      atomic.Bool   // events were dropped; a full re-read is needed
+	resyncReq     chan struct{} // buffered 1; signals session to resync after a timed-out Apply
+	resyncPending atomic.Bool   // resync is pending; Apply fails fast with ErrNotConnected
 
 	closed    chan struct{} // closed when the connection is lost or closed
 	closeOnce sync.Once
@@ -84,26 +86,79 @@ func (e dialErrors) Error() string {
 
 func (e dialErrors) Unwrap() []error { return e }
 
-// readTrackingRW records the first read error seen by proto.Client's readLoop.
-// proto.Client only calls Callback(&ConnectionClosed{}) on io.EOF, so another
-// error such as os.ErrDeadlineExceeded or ECONNRESET would leave k.closed open
-// even though readLoop has exited and recorded c.err (SVC-04, CFG-10,
-// ADR 0003, #338, #339).
-type readTrackingRW struct {
-	io.ReadWriter
-	readErr atomic.Pointer[error]
-	onErr   func()
+// trackingRW wraps the socket passed to proto.Client so that:
+//   - any read error (not just io.EOF, the only error proto.Client reports via
+//     ConnectionClosed) is recorded and marks the connection lost;
+//   - once setup finishes (writeTimeout > 0), every write is bounded by
+//     writeTimeout so a server that stops reading cannot block Write forever
+//     while holding Backend.wire (SVC-04, SVC-05, #339);
+//   - any write error, including a partial write or write timeout, is recorded
+//     and shuts down the socket because proto.Client.Send ignores write errors
+//     (SVC-04, CFG-10, ADR 0003, #338, #339).
+type trackingRW struct {
+	conn         net.Conn
+	writeMu      sync.Mutex
+	writeTimeout atomic.Int64 // nanoseconds; 0 during dialEndpoint (which sets nc.SetDeadline)
+	readErr      atomic.Pointer[error]
+	writeErr     atomic.Pointer[error]
+	onReadErr    func()
+	onWriteErr   func()
 }
 
-func (r *readTrackingRW) Read(p []byte) (int, error) {
-	n, err := r.ReadWriter.Read(p)
+func (r *trackingRW) setWriteTimeout(d time.Duration) {
+	r.writeTimeout.Store(int64(d))
+}
+
+func (r *trackingRW) Read(p []byte) (int, error) {
+	n, err := r.conn.Read(p)
 	if err != nil {
 		e := err
-		if r.readErr.CompareAndSwap(nil, &e) && r.onErr != nil {
-			r.onErr()
+		if r.readErr.CompareAndSwap(nil, &e) && r.onReadErr != nil {
+			r.onReadErr()
 		}
 	}
 	return n, err
+}
+
+func (r *trackingRW) Write(p []byte) (int, error) {
+	r.writeMu.Lock()
+	d := time.Duration(r.writeTimeout.Load())
+	if d > 0 {
+		if err := r.conn.SetWriteDeadline(time.Now().Add(d)); err != nil {
+			r.writeMu.Unlock()
+			r.recordWriteErr(err)
+			return 0, err
+		}
+	}
+	n, err := r.conn.Write(p)
+	if d > 0 {
+		_ = r.conn.SetWriteDeadline(time.Time{})
+	}
+	r.writeMu.Unlock()
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		r.recordWriteErr(err)
+	}
+	return n, err
+}
+
+func (r *trackingRW) recordWriteErr(err error) {
+	e := err
+	if r.writeErr.CompareAndSwap(nil, &e) && r.onWriteErr != nil {
+		r.onWriteErr()
+	}
+}
+
+func (r *trackingRW) ioError() error {
+	if p := r.writeErr.Load(); p != nil {
+		return *p
+	}
+	if p := r.readErr.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // dial connects to the server, giving each candidate its own dialTimeout bound
@@ -216,12 +271,13 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 
 	c := &proto.Client{}
 	k := &conn{
-		c:      c,
-		close:  nc.Close,
-		events: make(chan proto.SubscribeEvent, eventBuffer),
-		closed: make(chan struct{}),
+		c:         c,
+		close:     nc.Close,
+		events:    make(chan proto.SubscribeEvent, eventBuffer),
+		resyncReq: make(chan struct{}, 1),
+		closed:    make(chan struct{}),
 	}
-	tracked := &readTrackingRW{ReadWriter: nc, onErr: k.lost}
+	tracked := &trackingRW{conn: nc, onReadErr: k.lost, onWriteErr: k.shutdown}
 	k.tracked = tracked
 	// Set Callback before Open so ConnectionClosed on the library's read
 	// goroutine is never missed and never races with Open. The callback must
@@ -275,12 +331,12 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 		k.shutdown()
 		return nil, context.DeadlineExceeded
 	}
-	if errPtr := tracked.readErr.Load(); errPtr != nil {
+	if err := tracked.ioError(); err != nil {
 		k.shutdown()
-		if errors.Is(*errPtr, os.ErrDeadlineExceeded) {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return nil, context.DeadlineExceeded
 		}
-		return nil, *errPtr
+		return nil, err
 	}
 	select {
 	case <-k.closed:
@@ -288,6 +344,10 @@ func dialEndpoint(dialCtx context.Context, dialContext func(context.Context, str
 		return nil, errors.New("connection closed during setup")
 	default:
 	}
+	// Now that the setup deadline is cleared, bound every subsequent socket
+	// write to requestTimeout so a server that stops reading cannot block
+	// Backend.wire forever (SVC-04, SVC-05, #339).
+	tracked.setWriteTimeout(requestTimeout)
 	return k, nil
 }
 
@@ -424,13 +484,39 @@ func (k *conn) callback(msg interface{}) {
 
 // request sends one request. Only real socket or connection errors mark the
 // connection as lost; server errors and per-request timeouts fail only this
-// request while the underlying reader stays healthy (SVC-04, ADR 0003, #339).
+// request while the underlying reader and writer stay healthy (SVC-04,
+// ADR 0003, #339).
 func (k *conn) request(req proto.RequestArgs, rpl proto.Reply) error {
 	err := k.c.Request(req, rpl)
+	if wErr := k.writeError(); wErr != nil {
+		k.shutdown()
+		if err == nil || isRequestTimeout(err) || errors.Is(err, net.ErrClosed) {
+			return wErr
+		}
+		return err
+	}
 	if err != nil && !k.isPerRequestError(err) {
 		k.lost()
 	}
 	return err
+}
+
+func (k *conn) setTimeout(d time.Duration) {
+	k.c.SetTimeout(d)
+	if k.tracked != nil {
+		k.tracked.setWriteTimeout(d)
+	}
+}
+
+func (k *conn) requestResync() {
+	k.resyncPending.Store(true)
+	if k.resyncReq == nil {
+		return
+	}
+	select {
+	case k.resyncReq <- struct{}{}:
+	default:
+	}
 }
 
 func (k *conn) lost() { k.closeOnce.Do(func() { close(k.closed) }) }
@@ -453,14 +539,24 @@ func isRequestTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
 }
 
-func (k *conn) hasReadError() bool {
-	return k.tracked != nil && k.tracked.readErr.Load() != nil
+func (k *conn) writeError() error {
+	if k.tracked == nil {
+		return nil
+	}
+	if p := k.tracked.writeErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (k *conn) hasIOError() bool {
+	return k.tracked != nil && k.tracked.ioError() != nil
 }
 
 // isPerRequestError reports whether err failed only this request while leaving
 // the connection usable (SVC-04, ADR 0003, #339).
 func (k *conn) isPerRequestError(err error) bool {
-	if k.hasReadError() {
+	if k.hasIOError() {
 		return false
 	}
 	select {

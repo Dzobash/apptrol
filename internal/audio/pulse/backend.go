@@ -308,6 +308,11 @@ type tracker struct {
 
 // session runs one connection until it breaks or ctx ends.
 func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, onReady func()) error {
+	// Closing the socket when ctx ends unblocks any in-flight read or write
+	// promptly during shutdown (SVC-05, #339).
+	stop := context.AfterFunc(ctx, k.shutdown)
+	defer stop()
+
 	// Subscribe first, then read everything: nothing that happens in between is
 	// missed, and events about things already read are recognized as known.
 	if err := k.subscribe(); err != nil {
@@ -337,6 +342,10 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			}
 		}()
 		k.overflow.Store(false)
+		select {
+		case <-k.resyncReq:
+		default:
+		}
 		streams, err := k.streams()
 		if err != nil {
 			return err
@@ -388,6 +397,7 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 		b.guards, b.devGuard, b.outGuard = map[uint32]*guard{}, map[string]*guard{}, map[string]*guard{}
 		b.muteWant, b.devMuteWant = map[uint32]muteWant{}, map[string]muteWant{}
 		b.outMuteWant = map[string]muteWant{}
+		k.resyncPending.Store(false)
 		b.mu.Unlock()
 		b.wire.Unlock()
 		locked = false
@@ -400,6 +410,10 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 		onReady()
 	}
 
+	now := b.now
+	if now == nil {
+		now = time.Now
+	}
 	after := b.after
 	if after == nil {
 		after = time.After
@@ -409,14 +423,30 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 		resyncWait    = b.retryMin
 		resyncCh      <-chan time.Time
 		timeoutLogged bool
+		recovered     bool
+		recoveredAt   time.Time
 	)
-	handleReqErr := func(err error) error {
+	scheduleResync := func(at time.Time) time.Duration {
+		if recovered && at.Sub(recoveredAt) >= b.stableAfter {
+			resyncWait = b.retryMin
+			timeoutLogged = false
+		}
+		recovered = false
+		delay := resyncWait
+		needResync = true
+		k.resyncPending.Store(true)
+		resyncCh = after(delay)
+		resyncWait = min(resyncWait*2, b.retryMax)
+		return delay
+	}
+	handleReqErr := func(err error, at time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !k.isPerRequestError(err) {
 			return err
 		}
+		delay := scheduleResync(at)
 		errType := logattr.ErrAudioApply
 		msg := "audio server request failed; scheduling resync"
 		repeatMsg := "audio server request failed again; scheduling resync"
@@ -426,14 +456,11 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			repeatMsg = "audio server request still timing out; scheduling resync"
 		}
 		if !timeoutLogged {
-			b.log.Warn(msg, logattr.Error(errType, err), logattr.KeyRetryDelay, resyncWait.Seconds())
+			b.log.Warn(msg, logattr.Error(errType, err), logattr.KeyRetryDelay, delay.Seconds())
 			timeoutLogged = true
 		} else {
-			b.log.Debug(repeatMsg, logattr.Error(errType, err), logattr.KeyRetryDelay, resyncWait.Seconds())
+			b.log.Debug(repeatMsg, logattr.Error(errType, err), logattr.KeyRetryDelay, delay.Seconds())
 		}
-		needResync = true
-		resyncCh = after(resyncWait)
-		resyncWait = min(resyncWait*2, b.retryMax)
 		return nil
 	}
 
@@ -443,44 +470,49 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			return ctx.Err()
 		case <-k.closed:
 			return errLost
+		case <-k.resyncReq:
+			if needResync {
+				continue
+			}
+			delay := scheduleResync(now())
+			b.log.Debug("audio write timed out; scheduling resync", logattr.KeyRetryDelay, delay.Seconds())
 		case <-resyncCh:
 			resyncCh = nil
+			at := now()
 			if err := resync(); err != nil {
-				if err := handleReqErr(err); err != nil {
+				if err := handleReqErr(err, at); err != nil {
 					return err
 				}
 				continue
 			}
 			needResync = false
-			resyncWait = b.retryMin
-			timeoutLogged = false
+			recovered = true
+			recoveredAt = now()
 		case e := <-k.events:
 			if needResync {
 				continue
 			}
 			if k.overflow.Load() {
 				b.log.Warn("too many audio changes at once; reading everything again")
+				at := now()
 				if err := resync(); err != nil {
-					if err := handleReqErr(err); err != nil {
+					if err := handleReqErr(err, at); err != nil {
 						return err
 					}
 					continue
 				}
-				resyncWait = b.retryMin
-				timeoutLogged = false
 				continue
 			}
+			at := now()
 			b.wire.Lock()
 			evs, err := b.handle(k, &t, e)
 			b.wire.Unlock()
 			if err != nil {
-				if err := handleReqErr(err); err != nil {
+				if err := handleReqErr(err, at); err != nil {
 					return err
 				}
 				continue
 			}
-			resyncWait = b.retryMin
-			timeoutLogged = false
 			for _, ev := range evs {
 				if err := send(ev); err != nil {
 					return err
@@ -490,17 +522,16 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			if needResync {
 				continue
 			}
+			at := now()
 			b.wire.Lock()
 			evs, err := b.recheckOutput(k, &t, name)
 			b.wire.Unlock()
 			if err != nil {
-				if err := handleReqErr(err); err != nil {
+				if err := handleReqErr(err, at); err != nil {
 					return err
 				}
 				continue
 			}
-			resyncWait = b.retryMin
-			timeoutLogged = false
 			for _, ev := range evs {
 				if err := send(ev); err != nil {
 					return err
@@ -1041,13 +1072,13 @@ func (b *Backend) keepOutput(name string, generation uint64) error {
 	b.mu.Unlock()
 	b.log.Debug("output kept by a control; checking the volume and mute last read",
 		append(attrs, logattr.KeyGuardState, state)...)
-	if k == nil {
-		return nil // the guards start again on a reconnect
+	if k == nil || k.resyncPending.Load() {
+		return nil // the guards start again on a resync or reconnect
 	}
 	if err := b.restoreOutput(k, name, read, vol); err != nil {
-		return err
+		return b.onApplyErr(k, err)
 	}
-	return b.restoreOutputMute(k, name, readMuted, muted)
+	return b.onApplyErr(k, b.restoreOutputMute(k, name, readMuted, muted))
 }
 
 // logStaleAnswer logs, at debug, a KeepOutput or ReleaseOutput the guard
@@ -1293,7 +1324,7 @@ func (b *Backend) Apply(a mixer.Action) error {
 			m := a.Muted
 			g.muted = &m
 		}
-		if b.muteWant != nil {
+		if b.muteWant != nil && (k == nil || !k.resyncPending.Load()) {
 			b.muteWant[a.StreamID] = muteWant{muted: a.Muted, until: time.Now().Add(ownMute)}
 		}
 	case mixer.SetDeviceVolume:
@@ -1374,7 +1405,7 @@ func (b *Backend) Apply(a mixer.Action) error {
 		b.log.Debug("output volume no longer defended; the new owner sets none until it is moved",
 			logattr.KeyDeviceName, a.Device)
 	}
-	if k == nil {
+	if k == nil || k.resyncPending.Load() {
 		switch a.(type) {
 		case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.SetDeviceVolume, mixer.SetDeviceMute, mixer.SetOutputVolume, mixer.SetOutputMute:
 			return ErrNotConnected
@@ -1387,11 +1418,11 @@ func (b *Backend) Apply(a mixer.Action) error {
 		if chans == 0 {
 			s, err := k.stream(a.StreamID)
 			if err != nil {
-				return err
+				return b.onApplyErr(k, err)
 			}
 			chans = s.Channels
 		}
-		return b.setStreamVolume(k, a.StreamID, chans, a.Volume)
+		return b.onApplyErr(k, b.setStreamVolume(k, a.StreamID, chans, a.Volume))
 	case mixer.SetStreamMute:
 		err := k.setStreamMute(a.StreamID, a.Muted)
 		if err != nil {
@@ -1399,24 +1430,34 @@ func (b *Backend) Apply(a mixer.Action) error {
 			delete(b.muteWant, a.StreamID)
 			b.mu.Unlock()
 		}
-		return err
+		return b.onApplyErr(k, err)
 	case mixer.SetDeviceVolume:
 		if chans == 0 {
 			d, _, err := k.sourceByName(a.Device)
 			if err != nil {
-				return err
+				return b.onApplyErr(k, err)
 			}
 			chans = d.Channels
 		}
-		return b.setSourceVolume(k, a.Device, chans, a.Volume)
+		return b.onApplyErr(k, b.setSourceVolume(k, a.Device, chans, a.Volume))
 	case mixer.SetDeviceMute:
-		return b.setSourceMute(k, a.Device, a.Muted)
+		return b.onApplyErr(k, b.setSourceMute(k, a.Device, a.Muted))
 	case mixer.SetOutputMute:
-		return b.setOutputMute(k, a.Device, a.Muted)
+		return b.onApplyErr(k, b.setOutputMute(k, a.Device, a.Muted))
 	case mixer.SetOutputVolume:
-		return b.setOutputVolume(k, a.Device, a.Volume)
+		return b.onApplyErr(k, b.setOutputVolume(k, a.Device, a.Volume))
 	}
 	return nil
+}
+
+// onApplyErr signals the active session to resync after a per-request timeout
+// in Apply, so the mixer's sent-mute cache and the server's state are
+// reconciled without dropping the connection (SVC-04, ADR 0051, #339).
+func (b *Backend) onApplyErr(k *conn, err error) error {
+	if err != nil && k != nil && isRequestTimeout(err) && k.isPerRequestError(err) {
+		k.requestResync()
+	}
+	return err
 }
 
 // setOutputMute writes an output device's mute, through outputMuteWrite in
@@ -1424,11 +1465,12 @@ func (b *Backend) Apply(a mixer.Action) error {
 // from a later outside change (OUT-05/06, LOG-15, ADR 0016, ADR 0027). It is
 // called with wire held.
 //
-// It first notes the mute as Apptrol's own, so its echo is not taken as an
-// outside change, also for a write the guard sets again (MUTE-07, #118). A
-// write the server accepted is the guard's last read, as for the volume, and
-// within the guard's window it is read back: accepted is not applied (#166,
-// #177).
+// On success it notes the mute as Apptrol's own (wire is held throughout, so
+// no event can run in between), also for a write the guard sets again
+// (MUTE-07, #118); a failed write clears any earlier expectation so it is
+// never remembered as done (#339). A write the server accepted is the guard's
+// last read, as for the volume, and within the guard's window it is read back:
+// accepted is not applied (#166, #177).
 func (b *Backend) setOutputMute(k *conn, name string, muted bool) error {
 	var err error
 	if b.outputMuteWrite != nil {
