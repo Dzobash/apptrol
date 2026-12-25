@@ -670,10 +670,13 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   events and failing further `Apply` writes fast with `ErrNotConnected` until the resync
   succeeds. That resync emits a fresh `AudioSnapshot` (reconciling missed changes,
   re-applying controls such as an unanswered microphone mute, and resetting output balance
-  per OUT-15) without emitting `AudioLost` or reconnecting. The first timeout of a stall
-  logs one WARN (`audio_request_timed_out`) and repeats log at DEBUG; resync backoff and
-  WARN suppression reset only after `stableAfter` (5 s) without a timeout following a
-  successful resync. Late replies are matched by sequence tag by `jfreymuth/pulse/proto`
+  per OUT-15) without emitting `AudioLost` or reconnecting. The first in-session read or
+  resync timeout of a stall logs one WARN (`audio_request_timed_out`) and repeats log at
+  DEBUG; resync backoff and read-timeout WARN suppression reset only after `stableAfter`
+  (5 s) without a timeout following a successful resync. A timed-out `Apply` write is
+  logged by the service as `audio_change_failed` at WARN (and `audio write timed out;
+  scheduling resync` at DEBUG in the adapter), while further writes fail fast with
+  `ErrNotConnected` at DEBUG until the resync succeeds. Late replies are matched by sequence tag by `jfreymuth/pulse/proto`
   and never delivered to a newer request; every reply struct stays local to its request
   so a late reply cannot race with callers. A timeout during connection setup or the
   initial snapshot ends that attempt and retries. Reconnect waits grow from 500 ms to 5 s

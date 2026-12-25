@@ -147,7 +147,11 @@ func (p *fakePulsePeer) completeHandshake() error {
 	return p.replySetClientName(seq)
 }
 
-func (p *fakePulsePeer) replySourceList(seq uint32, index uint32, name, desc string, muted bool) error {
+func (p *fakePulsePeer) replyMicSource(seq uint32, muted bool) error {
+	const (
+		name = "mic"
+		desc = "Test Mic"
+	)
 	var body []byte
 	addStr := func(s string) {
 		if s == "" {
@@ -173,7 +177,7 @@ func (p *fakePulsePeer) replySourceList(seq uint32, index uint32, name, desc str
 			body = append(body, '0')
 		}
 	}
-	addU32(index)                  // SourceIndex
+	addU32(1)                      // SourceIndex
 	addStr(name)                   // SourceName
 	addStr(desc)                   // Device
 	body = append(body, 'a', 3, 1) // SampleSpec: s16le, 1 ch, 48000 Hz
@@ -1029,7 +1033,7 @@ func TestSVC04_TimedOutWriteTriggersResyncAndReappliesMicMute(t *testing.T) {
 					return err
 				}
 				if op == proto.OpGetSourceInfoList {
-					if err := peer.replySourceList(seq, 1, "mic", "Test Mic", false); err != nil {
+					if err := peer.replyMicSource(seq, false); err != nil {
 						return err
 					}
 					continue
@@ -1473,5 +1477,263 @@ func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
 	}
 	if warnCount != 2 || debugCount != 4 {
 		t.Errorf("audio_request_timed_out logs: WARN=%d DEBUG=%d, want WARN=2 DEBUG=4\nlogs:\n%s", warnCount, debugCount, logs.String())
+	}
+}
+
+// A late change notification (echo) from a timed-out mute write must be
+// drained even when session already received the event and was waiting on
+// Backend.wire while Apply timed out. Otherwise the echo would be classified
+// as an outside change and undo a newer mute press (SVC-04, MUTE-07,
+// ADR 0051 §3.1, #339).
+func TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync(t *testing.T) {
+	ln, server := listenFakePulse(t, "tcp")
+	b := New(quietLog(), server)
+	b.retryMin, b.retryMax = 20*time.Millisecond, 100*time.Millisecond
+
+	var micMuted atomic.Bool
+	micMuted.Store(true)
+	var finalMute atomic.Bool
+	peerDone := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		if err := peer.completeHandshake(); err != nil {
+			peerDone <- err
+			return
+		}
+		answerSnap := func() error {
+			for range 4 {
+				op, seq, _, err := peer.readRequest()
+				if err != nil {
+					return err
+				}
+				if op == proto.OpGetSourceInfoList {
+					if err := peer.replyMicSource(seq, micMuted.Load()); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		// Subscribe + initial serverInfo + initial snapshot (mic starts muted).
+		for range 2 {
+			op, seq, _, err := peer.readRequest()
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic"); err != nil {
+				peerDone <- err
+				return
+			}
+		}
+		if err := answerSnap(); err != nil {
+			peerDone <- err
+			return
+		}
+		// Initial snapshot's SetSourceMute(true) from mixer: acknowledge.
+		op, seq, rest, err := peer.readRequest()
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		if op != proto.OpSetSourceMute || len(rest) == 0 || rest[len(rest)-1] != '1' {
+			peerDone <- fmt.Errorf("initial write op=%d rest=%x, want SetSourceMute(true)", op, rest)
+			return
+		}
+		if err := peer.replyEmpty(seq); err != nil {
+			peerDone <- err
+			return
+		}
+
+		// User presses M1 to unmute: server applies it (micMuted=false) and
+		// emits the source change event IMMEDIATELY while withholding the reply
+		// so Apply times out while session is waiting at b.wire.Lock()!
+		op, _, rest, err = peer.readRequest()
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		if op != proto.OpSetSourceMute || len(rest) == 0 || rest[len(rest)-1] != '0' {
+			peerDone <- fmt.Errorf("unmute write op=%d rest=%x, want SetSourceMute(false)", op, rest)
+			return
+		}
+		micMuted.Store(false)
+		if err := peer.sendSubscribeEvent(proto.EventSource|proto.EventChange, 1); err != nil {
+			peerDone <- err
+			return
+		}
+
+		// Serve either an erroneous GetSourceInfo (if the bug lets the echo
+		// through!) or the scheduled resync's 4-request snapshot.
+		for {
+			op, seq, rest, err := peer.readRequest()
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			switch op {
+			case proto.OpGetSourceInfo:
+				// The buggy path reads the unmuted source after Apply timed out!
+				if err := peer.replyMicSource(seq, micMuted.Load()); err != nil {
+					peerDone <- err
+					return
+				}
+			case proto.OpGetSinkInputInfoList:
+				if err := peer.replyEmpty(seq); err != nil {
+					peerDone <- err
+					return
+				}
+				// Remaining 3 resync requests: sources, sinks, serverInfo.
+				for range 3 {
+					op, seq, _, err := peer.readRequest()
+					if err != nil {
+						peerDone <- err
+						return
+					}
+					if op == proto.OpGetSourceInfoList {
+						if err := peer.replyMicSource(seq, micMuted.Load()); err != nil {
+							return
+						}
+						continue
+					}
+					if err := peer.answerSnapshotRequest(op, seq, "sink-1", "mic"); err != nil {
+						peerDone <- err
+						return
+					}
+				}
+			case proto.OpSetSourceMute:
+				muted := len(rest) > 0 && rest[len(rest)-1] == '1'
+				finalMute.Store(muted)
+				peerDone <- peer.replyEmpty(seq)
+				return
+			default:
+				peerDone <- fmt.Errorf("unexpected opcode %d", op)
+				return
+			}
+		}
+	}()
+
+	setup := mixer.Setup{
+		Layout: "default",
+		Targets: map[string]mixer.Target{
+			"mic": {Name: "Mic", Kind: mixer.Input, Match: []string{"mic"}},
+		},
+		Assignments: map[mixer.Control]string{
+			{Kind: mixer.Slider, Column: 1}: "mic",
+		},
+	}
+	// Start with mic muted in saved state.
+	m := mixer.New(setup, mixer.State{
+		Muted: map[mixer.Control]bool{{Kind: mixer.Slider, Column: 1}: true},
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := make(chan mixer.Event, 16)
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
+			k, err := dial(ctx, srv)
+			if err != nil {
+				return nil, err
+			}
+			k.setTimeout(40 * time.Millisecond)
+			return k, nil
+		}, b.session)
+	}()
+
+	<-out // startup AudioLost
+	snap1 := <-out
+	for _, a := range m.Handle(snap1) {
+		switch a.(type) {
+		case mixer.SetDeviceMute, mixer.KeepDevice:
+			if err := b.Apply(a); err != nil {
+				t.Fatalf("initial Apply(%T): %v", a, err)
+			}
+		}
+	}
+
+	// Step 1: M1 unmutes -> SetDeviceMute(mic, false) times out while its echo
+	// arrives in k.events and blocks session at b.wire.Lock().
+	var unmuteAct mixer.SetDeviceMute
+	for _, a := range m.Handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1}) {
+		if sm, ok := a.(mixer.SetDeviceMute); ok {
+			unmuteAct = sm
+		}
+	}
+	if unmuteAct.Muted {
+		t.Fatal("first M1 press did not emit unmute")
+	}
+	if err := b.Apply(unmuteAct); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unmute Apply = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Step 2: User presses M1 again to mute during the stall -> fails fast with
+	// ErrNotConnected, while mixer's wanted state is muted=true.
+	var muteAct mixer.SetDeviceMute
+	for _, a := range m.Handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1}) {
+		if sm, ok := a.(mixer.SetDeviceMute); ok {
+			muteAct = sm
+		}
+	}
+	if !muteAct.Muted {
+		t.Fatal("second M1 press did not emit mute")
+	}
+	if err := b.Apply(muteAct); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("mute Apply during resyncPending = %v, want ErrNotConnected", err)
+	}
+
+	// Step 3: Process events from session until resync's AudioSnapshot arrives.
+	// Any DeviceMuteChanged{Muted: false} from the late echo would overwrite
+	// mixer's mute and cause the resync to re-apply Muted: false!
+	var snap2 mixer.AudioSnapshot
+	gotSnap := false
+	deadline := time.After(2 * time.Second)
+	for !gotSnap {
+		select {
+		case ev := <-out:
+			if dmc, ok := ev.(mixer.DeviceMuteChanged); ok {
+				t.Fatalf("late echo leaked as outside change: %+v", dmc)
+			}
+			if s, ok := ev.(mixer.AudioSnapshot); ok {
+				snap2 = s
+				gotSnap = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for resync AudioSnapshot")
+		}
+	}
+
+	var reapplied *mixer.SetDeviceMute
+	for _, a := range m.Handle(snap2) {
+		if sm, ok := a.(mixer.SetDeviceMute); ok && sm.Device == "mic" {
+			reapplied = &sm
+			if err := b.Apply(sm); err != nil {
+				t.Fatalf("re-applied Apply(%+v): %v", sm, err)
+			}
+		}
+	}
+	if reapplied == nil || !reapplied.Muted {
+		t.Fatalf("re-applied mic mute after resync = %+v, want Muted=true", reapplied)
+	}
+
+	cancel()
+	if err := <-runDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("runWith = %v, want context.Canceled", err)
+	}
+	if err := <-peerDone; err != nil {
+		t.Fatalf("peer: %v", err)
+	}
+	if !finalMute.Load() {
+		t.Fatal("server did not receive final SetSourceMute(true); mic was left live")
 	}
 }

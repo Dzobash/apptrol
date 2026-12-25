@@ -489,7 +489,7 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			recovered = true
 			recoveredAt = now()
 		case e := <-k.events:
-			if needResync {
+			if needResync || k.resyncPending.Load() {
 				continue
 			}
 			if k.overflow.Load() {
@@ -505,6 +505,10 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			}
 			at := now()
 			b.wire.Lock()
+			if k.resyncPending.Load() {
+				b.wire.Unlock()
+				continue
+			}
 			evs, err := b.handle(k, &t, e)
 			b.wire.Unlock()
 			if err != nil {
@@ -519,11 +523,15 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 				}
 			}
 		case name := <-b.recheck:
-			if needResync {
+			if needResync || k.resyncPending.Load() {
 				continue
 			}
 			at := now()
 			b.wire.Lock()
+			if k.resyncPending.Load() {
+				b.wire.Unlock()
+				continue
+			}
 			evs, err := b.recheckOutput(k, &t, name)
 			b.wire.Unlock()
 			if err != nil {

@@ -205,7 +205,8 @@ Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
 `TestSVC04_TimedOutWritesAreNotRememberedAsDone`,
 `TestSVC04_TimedOutWriteTriggersResyncAndReappliesMicMute`,
 `TestSVC04_FrozenPeerWriteDeadlineEndsSessionAndUnblocksCancel`,
-`TestSVC04_PartialSlownessBacksOffResyncUntilStable`, and
+`TestSVC04_PartialSlownessBacksOffResyncUntilStable`,
+`TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync`, and
 `TestSVC04_ReconnectBacksOffUntilSessionIsStable` in
 `internal/audio/pulse/timeout_test.go` (`make check`).
 
