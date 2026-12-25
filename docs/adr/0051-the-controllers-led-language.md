@@ -944,3 +944,16 @@ wait on it. Each PR adds manual test cases for what it makes visible.
   speeds or delays.
 - Accepted on 2026-12-13; building starts with PR 1 (section 12). A later change to
   any decision here gets a new ADR.
+
+## Notes
+
+- 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
+  2026-12-25) amends §3's release rule and §11's `LED-11` wording for one case:
+  releasing S in `mode = "cough"` while M is not muted is gated on a direct M-on write
+  (Option A with cough model A1). When that write fails, the cough ends (`held[S]`
+  clears), but reopening the microphone is withheld and the column is latched muted as
+  a saved user mute (`m.muted[c] = true`) until a fresh M press whose direct M-on write
+  succeeds. ADR 0054 also adds a 2 s-delayed desktop warning and `Warning` tray line
+  for sustained detected LED write faults (OS write acceptance only; LED mode
+  `"Internal"`, a broken LED, or a controller that accepts writes and hangs remain
+  undetectable).

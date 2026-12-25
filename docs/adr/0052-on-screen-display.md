@@ -925,3 +925,24 @@ the exact first release irrelevant); what a third-party look-and-feel renders
 stock Plasma's notification popup renders the `value` hint as a bar (this record
 treats it as not drawing one, like stock GNOME Shell — no tagged source claimed);
 GNOME lock-screen behaviour on versions other than 47.0.
+
+## Notes
+
+- 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
+  2026-12-25) adds the detected LED write-fault warning
+  (`Controller LED output is failing`) to this record's problem notifications (always
+  the desktop-notification route, never a native KDE slot, never switched off by
+  `[osd] enabled = false`, own slot outside the per-target volume queue cap,
+  `no notification daemon` logged once per due fault). Unlike LED-12, it uses **normal
+  (default) urgency** and the **daemon's default `expire_timeout`**, dismissible
+  (LED-12 remains the only critical / `expire_timeout = 0` notification). Like LED-12,
+  it becomes due after **2 s** without a complete active LED frame delivered, carries
+  no app/target/device name and therefore stays **unchanged across
+  `locked`/`inactive`/`unknown`** (amending OD-1 B entry items 2–3 and the reply-table
+  marking rules to exempt it alongside LED-12), and is withdrawn via
+  `CloseNotification` (with outstanding calls marked for reply-table row 4) when the
+  fault clears or is superseded. If the notification was shown and is gone (closed or
+  expired) while the fault still lasts, the first rejected microphone open
+  (ADR 0054 §4) shows it once more — at most one repeat per fault; while still visible
+  (or before 2 s), nothing is sent again. Detection is OS write acceptance only (not
+  LED mode `"Internal"`, a broken LED, or a controller that accepts writes and hangs).

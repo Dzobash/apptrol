@@ -167,7 +167,8 @@ display differs per desktop and needs a trial on GNOME first (#116).
 - [ ] On-screen feedback: a desktop notification by default, KDE's native volume OSD as an opt-in ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052](adr/0052-on-screen-display.md))
 - [ ] Config switch to turn on-screen feedback off
 - [ ] Desktop notifications when something needs attention: invalid configuration, controller unplugged ([ADR 0021](adr/0021-no-desktop-gui.md))
-- [ ] Status tray icon: OK, Warning (controller missing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([ADR 0053](adr/0053-status-tray-icon.md))
+- [ ] Status tray icon: OK, Warning (controller missing, LED output failing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([ADR 0053](adr/0053-status-tray-icon.md), [ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
+- [ ] Detected LED write fault (built after [#100](https://github.com/Dzobash/apptrol/issues/100), [#346](https://github.com/Dzobash/apptrol/issues/346) and [#31](https://github.com/Dzobash/apptrol/issues/31)): after 2 s without a complete LED frame, a normal-urgency desktop warning (at most one repeat on a rejected microphone open after it is gone) and a Warning tray line; deliberate microphone opens gated immediately on a direct M-on write ([ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
 - [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (ADR 0020)
 - [ ] Decision record for the LED language: steady, blinking by itself, blinking on request, per screen state
 - [ ] LEDs show problems, solo on a silent app, the media keys' column, and a service menu ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103), [#108](https://github.com/Dzobash/apptrol/issues/108))

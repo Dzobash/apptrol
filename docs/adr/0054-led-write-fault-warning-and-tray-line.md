@@ -1,24 +1,28 @@
 # 0054. A detected controller LED write fault: a desktop warning and a tray line
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-19
 
-Proposed only; local to this branch until the owner accepts it. Number 0054 checked
-against public `origin/main` (base `813fb5e697eb159850018d946ab7cbbe366ce9c0`, whose
-highest ADR is 0053) and an open issue/PR search ("0054": no hits). Serves
-[#100](https://github.com/Dzobash/apptrol/issues/100) (problems on the controller),
-[#31](https://github.com/Dzobash/apptrol/issues/31) (Phase 1.7 on-screen feedback,
-ADR 0052) and [#346](https://github.com/Dzobash/apptrol/issues/346) (the status tray
-icon, ADR 0053). Builds on ADR 0015 (service architecture), ADR 0017 (one shared
-session-bus connection, `internal/desktop`), ADR 0051 (the LED language, LED-04 and
-§3.1 the microphone mute, LED-12 the audio outage), ADR 0052 (desktop notifications;
-the LED-12 warning is critical and shown once per outage) and ADR 0053 (the tray
-icon: three levels, `ToolTip` carries every current line, the icon shows the highest
-active severity). Scope of this record: the decision text only — no code, no tests,
-no `docs/requirements.md` edits, no changes to accepted ADRs, no menu. Revised on
-2026-12-19 after independent exact-SHA reviews and the owner's section 4 decision
-(Option A with cough model A1, after a five-model council); still Proposed as a whole,
-nothing accepted.
+Accepted by the owner on 2026-12-25 (all four open choices decided as Option A;
+section 4 decided on 2026-12-19 as Option A with cough model A1), taking effect with
+the owner's merge. Serves [#100](https://github.com/Dzobash/apptrol/issues/100)
+(problems on the controller), [#31](https://github.com/Dzobash/apptrol/issues/31)
+(Phase 1.7 on-screen feedback, ADR 0052) and
+[#346](https://github.com/Dzobash/apptrol/issues/346) (the status tray icon, ADR 0053).
+Builds on ADR 0015 (service architecture; the mixer has no clock), ADR 0017 (one shared
+session-bus connection, `internal/desktop`), ADR 0020 (microphone column buttons),
+ADR 0051 (the LED language, LED-04 and §3.1, LED-12), ADR 0052 (desktop notifications)
+and ADR 0053 (status tray icon). Built in Phase 1.7 after #100, #346 and #31.
+
+At a glance:
+
+| # | Question | Decided | Section |
+|---|---|---|---|
+| D1 | Tray level and priority-table slot | A: `Warning` (yellow `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
+| D2 | Notification urgency, `expire_timeout` and lock screen | A: normal urgency, daemon default `expire_timeout`, dismissible, unchanged across `locked`/`inactive`/`unknown` | 2 |
+| D3 | When do the notification and tray line appear? | A: after 2 s without a complete frame delivered (both surfaces share that moment); section 4's mic gate is immediate | 1 |
+| D4 | Rejected microphone open while the fault lasts | A: if the notification was shown and is gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |
+| §4 | Deliberate microphone open while M-on cannot be sent *(2026-12-19)* | Option A with cough model A1: reject the open per press via direct M-on write; latch cough S release and reload opens as saved user mutes | 4 |
 
 ## Context
 
@@ -26,424 +30,370 @@ nothing accepted.
 MIDI device opened and button reads flow (`openRaw` in
 `internal/controller/rawmidi/device.go`). The device is one file descriptor opened
 read-write: reads (button events) and writes (LED messages) are separate operations on
-the same fd, so reads flowing does not mean writes are being accepted. Each `SetLED`
-is its own `write()` to that fd, bounded at 100 ms (`defaultLEDWriteTimeout`, SVC-05,
-LED-08, HW-02). A write can fail — timeout, backpressure, device error — while reads
-still work, so the controller is connected and M's write still fails. The LED driver
-(`internal/leds/driver.go`) sends a frame LED by LED, stops the whole frame at the
-first failed write and backs off exponentially (100 ms doubling to 3.2 s) before the
-retry, so another LED earlier in the same frame can delay M. Normal pacing alone is
-not a failure: the 2 ms `defaultLEDGap` between writes and the 100 ms bound are
-healthy behaviour, not faults.
+the same fd, so reads flowing does not mean writes are accepted. Each `SetLED` is its
+own `write()` to that fd, bounded at 100 ms (`defaultLEDWriteTimeout`, SVC-05, LED-08,
+HW-02). A write can fail — timeout, backpressure, device error — while reads still
+work. The LED driver (`internal/leds/driver.go`) sends a frame LED by LED, stops the
+whole frame at the first failed write and backs off exponentially (100 ms doubling to
+3.2 s) before retrying, so an unrelated LED earlier in the frame can delay M. Normal
+pacing alone — the 2 ms `defaultLEDGap` between writes and the 100 ms write bound — is
+healthy behaviour, not a fault.
 
-**What Apptrol can detect.** Only the OS accepting or rejecting a write: the driver's
-`sent` cache records successfully *submitted* LED state — write acceptance, not
-verified physical illumination. Apptrol cannot confirm that an LED lit, and it cannot
-distinguish the controller's KORG LED mode "Internal"/"External" today (HW-02, HW-03);
-a detected write failure says nothing about those undetectable external behaviours,
-and no warning may be raised just for Internal mode or for pacing. This record makes
-no prediction about why a write fails; it reacts only to the detected failure. Warning
-texts never carry device paths or device names.
+**What Apptrol can and cannot detect.** Apptrol only learns whether the operating
+system accepted or rejected the `write()`: the driver's `sent` cache records submitted
+LED state, never physical illumination. **Apptrol cannot detect** LED mode `"Internal"`
+(HW-02, HW-03), a broken LED, or a controller that accepts MIDI writes but hangs or
+drops them. None of those raise a warning, and section 4's microphone protection does
+not help there either. Outside unmutes in `mode = "mute"` remain governed by MUTE-07
+(section 4). Nobody has observed an LED write fault on real hardware as far as we know;
+this record predicts no failure cause and reacts only to detected write failures.
+Warning texts are generic, carry no device path or device name, and never assert
+microphone state.
 
-**The two surfaces the owner directed.** Today a failed LED write is visible only in
-the logs. The owner wants a detected LED write fault to get **both** a desktop warning
-and a persistent line in the planned ADR 0053 tray icon, for #100, #31 and #346.
+**Two surfaces, no tray dependency.** Today a failed LED write appears only in the
+logs. A sustained detected LED write fault gets **both** a desktop warning (ADR 0052)
+and a sticky line in the status tray icon (ADR 0053). Under ADR 0053, `ToolTip` joins
+every current line with `\n` while the icon shows the highest active severity; on KDE
+Plasma hovering shows all current issues at once. The GNOME AppIndicator extension's
+upstream README lists no tooltip, whether it shows a menu-less item awaits the trial,
+and bare GNOME has no tray. Nothing depends on tray visibility.
 
-**Hover and multiple issues.** Under ADR 0053 the icon shows the highest active
-severity while the `ToolTip` description joins **every current line** with `\n`, so on
-KDE Plasma (hover planned) hovering shows all current issues at once — which can differ
-from the last saved configuration's errors, because active issues are live facts. The
-GNOME AppIndicator extension's upstream README explicitly lists **no tooltip**, and
-whether it shows a menu-less item at all awaits the trial; bare GNOME has no tray.
-Nothing may depend on the tray being visible.
+## Decision
 
-## Decision (proposed; section 4 decided 2026-12-19, the rest not yet accepted)
+### 1. Fault lifecycle: active fault vs. due fault (2 s delay; D3 A)
 
-### 1. One shared current incident fact: failed frame delivery while connected and owned
+The service — which owns the LED driver, clocks and I/O (ADR 0015) — distinguishes the
+**active fault** from the moment it becomes **due**:
 
-The service — which owns the LED driver, clocks and I/O (ADR 0015) — raises **one
-shared fact**, "the last attempted LED frame was not fully delivered", when a normal
-`Draw()` while the controller is connected and owned (not released, SVC-09) fails with
-a non-`rawmidi.ErrNotConnected` write error or leaves writes pending after such a
-failure. A failed write returning `rawmidi.ErrNotConnected` — which can happen in
-`Draw()` before the queued `ControllerDisconnected` event is drained while
-`s.connected` is still `true` (the race already guarded in `service.sendLED` in
-`internal/service/service.go`) — **MUST NOT** raise the LED write-fault incident.
-There is also a second unplug window: between the physical unplug and the read loop in
-`rawmidi.Device.session` clearing `d.cur` (`internal/controller/rawmidi/device.go`), a
-`Draw()` write can fail with a real OS error such as `ENODEV` instead of
-`ErrNotConnected`. **Rule:** a write error that `rawmidi.reason()`
-(`internal/controller/rawmidi/device.go`) treats as an unplug — `ENODEV` or `EOF` —
-**MUST NOT** raise the LED write-fault incident, exactly like `ErrNotConnected`; the
-`ControllerDisconnected` that follows reports the unplug through the existing tray
-condition. (Hedge: the write-side errno is not hardware-verified — it is inferred from
-the same `reason()` classification the read side uses, not from a controlled
-unplug-while-writing trial on real hardware.) *Implementation note (not a MUST):*
-`rawmidi.reason()` is unexported and returns a string, so the ENODEV/EOF rule needs an
-exported classifier (e.g. `rawmidi.IsUnplug(error) bool`) that the service can call.
-The fact comes from frame delivery, not
-from raw per-call `SetLED` errors or the controller's per-call `lastWriteErr`. It is
-independent of
-whether any microphone opens; it is never inferred from microphone behaviour. Both
-desktop lanes (ADR 0052's notification sender and ADR 0053's tray item, both in
-`internal/desktop` after those features exist) read this one fact from the service.
-
+- **Fault opens:** when a normal `Draw()` while the controller is connected and owned
+  (not released, SVC-09) fails with a non-unplug write error, the service opens a fault
+  and starts **one** 2 s timer. Further failures, partial frames or backoff retries
+  while the fault is already open do **not** restart that timer.
+  - **Unplug errors never open a fault.** A write returning `rawmidi.ErrNotConnected`
+    (which can happen in `Draw()` before a queued `ControllerDisconnected` is drained
+    while `s.connected` is still `true`, as already guarded in `service.sendLED` in
+    `internal/service/service.go`) **MUST NOT** open a fault. Likewise, in the second
+    unplug window between physical unplug and `rawmidi.Device.session` clearing `d.cur`
+    (`internal/controller/rawmidi/device.go`), a write error that `rawmidi.reason()`
+    treats as an unplug (`ENODEV` or `EOF`) **MUST NOT** open a fault; the
+    `ControllerDisconnected` that follows reports the unplug through the existing tray
+    condition. *(The write-side errno is inferred from the read-side `reason()`
+    classification, not hardware-verified. Implementation note: `rawmidi.reason()` is
+    unexported, so expose a small classifier such as `rawmidi.IsUnplug(error) bool`.)*
+  - **Frame-delivery source only.** The fault comes from normal `Draw()` frame
+    delivery, not from raw per-call `SetLED` errors, `rawmidi`'s `lastWriteErr` or
+    `ledsOff()` (which calls `s.leds.Suspend()` and writes directly via `s.ctl.SetLED`,
+    bypassing `Draw()`). It is independent of whether any microphone opens. *(A failed
+    direct M-on write under section 4 does not itself open a fault or alter the
+    driver's retry schedule; if a controller wedges while idle before any `Draw()`
+    fails, the fault opens when the next `Draw()` fails.)*
+- **Becomes due at 2 s (D3, decided 2026-12-25: Option A):** once the fault has lasted
+  **2 s without a complete active `Draw()` frame delivered**, it becomes **due** —
+  mirroring LED-12's 2 s audio-outage delay (ADR 0051 §4). A fault that recovers before
+  2 s cancels the timer and ends cleanly: neither the desktop notification nor the tray
+  line appears. Both surfaces read this one **due** fact from the service, so they
+  never disagree. Section 4's microphone gate is **not** delayed by this timer: it
+  depends only on that action's own direct M-on write.
+  - *Rejected alternative (D3 B):* warn at the first failed write. *Cost:* warns and
+    pops up on tiny transient hiccups that `driver.go`'s backoff retries (100 ms,
+    200 ms, 400 ms, 800 ms, 1.6 s) resolve within 2 s.
 - **Cleared only on verified frame recovery:** one complete active `Draw()` frame
-  delivered with no failed and no pending writes — the same moment the driver resets
-  its whole-frame backoff (`internal/leds/driver.go`: only a whole frame resets the
-  retry state). This requires meaningful delivery after the fault, not just the
-  passage of time.
-- **Cannot clear the incident:** a retry wake that skips work during backoff; a soft
-  or stale abort of a frame; a single successful LED write in a frame that fails again
-  later (a partial frame — an ordinary LED accepted, then the frame stalls at M once
-  more — is still the same incident, with one popup across those retries); or a timeout
-  merely elapsing.
-- **Superseded** by the disconnected state (`ControllerDisconnected`): unplugging or
-  losing a connected controller supersedes the fault with the existing "Controller not
-  connected" tray condition **immediately**, with **no** 5 s grace — under ADR 0053 §2
-  / TRAY-02, the 5 s controller grace runs only after service start and after
-  `TakeController`, never when an already-connected controller disconnects. The fault
-  line does not stack on "Controller not connected". Also superseded by a deliberate
-  release (SVC-09): the fault is cleared and suppressed, because ADR 0053 / TRAY-02
-  gives a released controller no tray condition (the systemd Status line already says
-  released). On release or shutdown, `ledsOff()` calls `s.leds.Suspend()` and then
-  writes the all-off LEDs directly via `s.ctl.SetLED`, bypassing `Draw()`, so it
-  cannot raise another incident.
-- The fact is raised and cleared **even if no notification daemon exists** and even if
-  there is no tray; the logs (`led_failed`, warn once per outage by the controller
-  adapter, per-LED debug by the service — `docs/log-attributes.md`) stay the always-on
-  record. Exactly one new warning-level message is added (the rejected-open record of
-  section 4, rule 3: `microphone open rejected; LED output is failing` with the column),
-  and one new fixed `apptrol.tray.reason` value, `led_output_failing`, on acceptance
-  (section 3); no other new log messages or attribute keys.
+  delivered with no failed and no pending writes — the same moment
+  `internal/leds/driver.go` resets its whole-frame backoff — ends the fault (cancelling
+  the 2 s timer if not yet due, or ending the due state if already due). **Cannot clear
+  the fault:** a retry wake that skips work during backoff, a partial frame (some LEDs
+  accepted, then a later LED fails), a single successful LED write (including a direct
+  M-on write), or time merely elapsing.
+- **Superseded:**
+  - `ControllerDisconnected`: clears the fault (cancelling the 2 s timer or ending the
+    due state) and supersedes it with `"Controller not connected"` (`controller_missing`)
+    **immediately, with no 5 s grace** (ADR 0053 §2 / TRAY-02: the 5 s grace runs only
+    after service start and after `TakeController`, never on unplugging a connected
+    controller). The two conditions never stack.
+  - Deliberate release (`ReleaseController`, SVC-09): clears and suppresses the fault;
+    no tray condition (TRAY-02). `ledsOff()` bypasses `Draw()`.
+  - Shutdown: clears the fault; `ledsOff()` bypasses `Draw()`.
+- **No surface dependency; always-on logs:** the fault and due state run even without a
+  notification daemon or tray watcher. Existing `led_failed` logs stay the always-on
+  record (warn once per outage by the controller adapter, per-LED debug by the
+  service). Implementation adds one new warning-level log message (section 4, rule 3)
+  and one new fixed `apptrol.tray.reason` value (`led_output_failing`, section 3); no
+  new attribute keys. Because `TestLogDocListsEverything` in `make check` checks
+  `docs/log-attributes.md` against `internal/logattr`, `docs/log-attributes.md` is
+  updated in the implementation PR alongside the code constants, not here.
 
-### 2. Desktop warning (owner-directed)
+```text
+Draw() non-unplug failure ── fault opens (2 s service timer starts; mic gate already active per press)
+  ├── complete active Draw() before 2 s ──▶ fault ends, timer cancelled (neither surface shown)
+  ├── disconnect / release / shutdown   ──▶ fault ends, timer cancelled (superseded)
+  └── 2 s without a complete Draw()     ──▶ fault becomes DUE:
+                                              • tray Warning line active (section 3)
+                                              • desktop notification sent once (section 2)
+        ├── rejected mic open after popup shown & gone ──▶ notification shown once more (max 1 repeat)
+        └── complete active Draw() / disconnect / release / shutdown
+                                        ──▶ fault ends: tray line cleared, notification withdrawn
+```
 
-One **dismissible desktop notification, once per incident**, through ADR 0052's
-desktop-notification route (never a native KDE OSD slot — problem notifications always
-use the notification route, ADR 0052). It is sent when the incident becomes current;
-the driver's retries do not produce repeated copies of it. It does not depend on tray
-visibility. Like every problem notification it is **not switched off by
-`[osd] enabled = false`** (ADR 0052's rule for problem notifications). If no daemon
-owns or can activate `org.freedesktop.Notifications`, the absence is logged once per
-incident as ADR 0052 already does (`no notification daemon`); the fact still lives in
-the tray and the logs. The wording is generic, carries no device path or name, and does
-not assert any microphone state unless actually known (e.g. "Controller LED output is
-failing" — never "your microphone is …").
+### 2. Desktop warning (D2 A, D4 A)
 
-- **Desired end-of-incident withdrawal:** when the incident clears (section 1) or is
-  superseded, the notification is withdrawn — `CloseNotification` with the stored id,
-  owner-scoped, as ADR 0052 does for the LED-12 warning when an `AudioSnapshot` ends the
-  outage — if a copy is still stored; the reply-table details are ADR 0052's.
-- **Urgency, `expire_timeout` and lock-screen behaviour (open owner decision):** The
-  LED-12 warning is critical (`urgency` byte 2), sets `expire_timeout = 0`, and shows
-  unchanged while `locked`/`inactive`/`unknown` because its text names nothing (ADR
-  0052, decided 2026-12-19), and ADR 0052 explicitly states that LED-12 is currently
-  the only notification with those rules. This fault's text also names nothing, but
-  this record does **not** automatically equate it with LED-12: urgency (default vs.
-  critical), `expire_timeout` (daemon default vs. `0`), and lock-screen behaviour
-  (unchanged across lock/unlock vs. withdrawn under OD-1 B's entry rule) depend on the
-  open choice in section 5 and stay open until acceptance. Proposed meanwhile, pending
-  section 5: default (non-critical) urgency, daemon default `expire_timeout`,
-  dismissible, once per incident, and unchanged while locked because the wording names
-  nothing (which, like critical urgency or `expire_timeout = 0`, would require amending
-  ADR 0052's LED-12 exclusivity rules on acceptance).
+Sent through ADR 0052's desktop-notification route — never a native KDE OSD slot, never
+switched off by `[osd] enabled = false`, and given its own slot outside the per-target
+volume queue cap (problem-notification rules, ADR 0052). Generic text carrying no
+device path or name and asserting no microphone state:
+`Controller LED output is failing`. If no daemon owns or can activate
+`org.freedesktop.Notifications` when the fault becomes due, `no notification daemon` is
+logged once per due fault (ADR 0052 / OSD-18); the fault still lives in the tray and
+the logs.
 
-### 3. Tray line (owner-directed)
+- **Urgency, `expire_timeout` and lock screen (D2, decided 2026-12-25: Option A):**
+  **normal (default) urgency** (not critical) and the **daemon's default
+  `expire_timeout`** (not `0`), **dismissible**. It stays **unchanged across
+  `locked`/`inactive`/`unknown`** — neither withdrawn, replaced nor re-sent on screen
+  state changes — because its text names nothing (exempt from OD-1 B's entry withdrawal
+  and marking alongside LED-12; ADR 0052 amended). LED-12 remains the only critical /
+  `expire_timeout = 0` notification.
+  - *Rejected alternative (D2 B):* critical urgency (`urgency` byte 2) and
+    `expire_timeout = 0` (never expiring), like LED-12. *Cost:* pushes a persistent
+    critical banner past busy/fullscreen/banner-off rules even though audio controls
+    still work and section 4 already blocks deliberate microphone opens while M-on
+    cannot be sent.
+- **Once when due, plus at most one repeat on a rejected microphone open (D4, decided
+  2026-12-25: Option A):**
+  - Sent once (`replaces_id = 0`) when the fault becomes **due** (at 2 s). Driver
+    retries never send repeated copies.
+  - **Before 2 s (fault open, not yet due):** a rejected open (section 4) is only
+    logged; nothing is sent and the repeat budget is untouched. If the fault lasts to
+    2 s, the normal warning follows.
+  - **While still visible (or in flight):** while a stored notification id is live on
+    the current owner for this fault, or a `Notify` call for it is currently in flight,
+    a rejected open sends nothing (logged only).
+  - **After the notification was shown and is gone:** if the initial notification for
+    this fault was confirmed delivered and is now gone — `NotificationClosed` arrived
+    for it (expired, dismissed, or closed externally, including reply-table row 3), or
+    the daemon owner was replaced / session bus reconnected — while the fault still
+    lasts (still due), the **first** rejected open after that sends the notification
+    **once more** (`replaces_id = 0`). That is **at most one repeat per fault**; any
+    further rejected open during the same fault is only logged. *(Conservative reading:
+    if the initial send at 2 s was never confirmed delivered — no daemon, error or
+    timeout — it was not "shown", so a rejected open does not stack another call behind
+    an unanswered one.)*
+  - *Rejected alternative (D4 B):* log only on rejected opens. *Cost:* after the
+    normal-urgency popup expires, a user whose M press does nothing has no on-screen
+    explanation unless they check a tray tooltip (absent on GNOME) or the logs.
+- **End-of-fault withdrawal:** when the fault clears (verified complete `Draw()` frame)
+  or is superseded (disconnect, release, shutdown), any stored copy is withdrawn
+  (`CloseNotification` to its owning unique name, id forgotten at once) and any
+  outstanding call for that fault is marked so its late reply is closed via ADR 0052's
+  reply-table row 4. Per-fault notification state (shown, gone, repeat used) resets for
+  the next fault.
 
-While the incident is current, ADR 0053's tray carries **one sticky line** alongside
-the other current conditions (section 1's fact is just another condition in the same
-list): the `ToolTip` keeps listing every current line in ADR 0053's deterministic order
-(Problem lines first, then Warning lines, in the table's order), so hover shows
-multiple issues at once, and the icon keeps the highest active severity of all of them.
-The line clears when the fact clears or is superseded (disconnected / released /
-shutdown). No menu, no click action, no dependence of the notification on the tray.
-On acceptance (once the level and table slot are chosen), the line adds one fixed
-`apptrol.tray.reason` value (proposed name: `led_output_failing`) to ADR 0053 §6's
-existing set, logged on level change. The only new log message is the rejected-open
-warning of section 4, rule 3; no other new log messages or attribute keys. The
-Status line (SVC-13) is unchanged by this proposal.
+### 3. Tray line (D1 A)
 
-- **Level (open owner decision):** `Warning` (`Active`, yellow triangle "!") vs.
-  `Problem` (`NeedsAttention`, red circle "×"). Proposed, pending section 5: `Warning`
-  — the controller is connected and audio controls still work; only LED frame delivery
-  is failing. `Problem` fits if the owner treats an unreliable M indicator as a
-  high-severity privacy risk that should pull the tray icon into view.
-- **Exact slot in ADR 0053's priority table (open owner decision):** ADR 0053 §2/§3/§6
-  orders active conditions deterministically (`audio_outage`, `no_config`,
-  `controller_missing`, `reload_rejected`), and the first active condition determines
-  `Title`, `IconAccessibleDesc`, `AttentionAccessibleDesc`, and `apptrol.tray.reason`.
-  Recommended slot for each level option:
-  - *If `Warning` (proposed):* **after `controller_missing` and before
-    `reload_rejected`** (`audio_outage` → `no_config` → `controller_missing` →
-    `led_output_failing` → `reload_rejected`). Because disconnect supersedes the fault,
-    `controller_missing` and `led_output_failing` do not coexist, and an active
-    hardware indicator fault ranks above a rejected reload whose previous valid
-    configuration still runs. *(Alternative: after `reload_rejected` if config errors
-    should headline ahead of LED output.)*
-  - *If `Problem`:* **after `audio_outage` and `no_config`** (`audio_outage` →
-    `no_config` → `led_output_failing` → `controller_missing` → `reload_rejected`).
-    When the audio server is unreachable or no valid configuration is loaded, Apptrol
-    cannot control audio at all, whereas audio controls still work during an LED write
-    fault. *(Alternative: first, or between `audio_outage` and `no_config`, if the
-    owner wants the indicator fault to headline above a missing configuration.)*
+While the fault is **due** (the same 2 s moment as section 2), ADR 0053's tray carries
+one sticky line alongside any other active conditions: `ToolTip` joins every current
+line with `\n` (Problem lines first, then Warning lines in priority order) and the icon
+shows the highest active severity. Cleared when the fault clears or is superseded. No
+menu, no click action, no dependence of the notification on the tray. The Status line
+(SVC-13) is unchanged.
 
-### 4. Decided 2026-12-19: a deliberate open is rejected while its M-on cannot be sent (Option A, cough model A1)
+- **Level (D1, decided 2026-12-25: Option A):** **`Warning`** (yellow triangle "!",
+  `Status = Active`). The controller is connected and audio controls still work; only
+  LED frame delivery is failing.
+  - *Rejected alternative (D1 B):* **`Problem`** (red circle "×",
+    `Status = NeedsAttention`). *Cost:* pulls the tray icon into view and flags the
+    service red even though audio controls keep working and section 4 protects
+    deliberate microphone opens.
+- **Priority-table slot (D1, decided 2026-12-25: Option A):** **after
+  `controller_missing` and before `reload_rejected`**:
+  `audio_outage` → `no_config` → `controller_missing` → `led_output_failing` →
+  `reload_rejected`. Because disconnect supersedes the fault, `controller_missing` and
+  `led_output_failing` do not coexist, and an active hardware indicator fault ranks
+  above a rejected reload whose previous valid configuration still runs. *(Rejected
+  alternative slot: after `reload_rejected`, letting a rejected reload headline over a
+  failing hardware indicator.)*
+- **Fixed text and log reason:** tooltip/title line `Controller LED output is failing`;
+  `apptrol.tray.reason` adds `led_output_failing` in ADR 0053 §6's logging table
+  (constant in `internal/logattr` and row in `docs/log-attributes.md` added on
+  implementation).
+
+### 4. Deliberate microphone opens rejected while M-on cannot be sent (decided 2026-12-19: Option A, cough model A1)
 
 **The situation.** On a microphone column, M lit means "live" and M dark means
-"confirmed muted" (LED-04, ADR 0051 §3.1); when Apptrol cannot tell, M is lit, because
-a wrong "live" makes you careful and a wrong "muted" could make you speak into a live
-microphone. A deliberate open on a microphone column — pressing M in `mode = "mute"`
-while muted only by M (no cough held; during a cough, pressing M clears `m.muted[c]`
-while `effectiveMute` stays true, so nothing opens), pressing M in `mode =
-"hold_to_talk"` to start a hold, or **releasing S** in `mode = "cough"` **while M is
-not muted** (pressing S in `mode = "cough"` *mutes* the microphone and wants M dark,
-ADR 0020 §3, INPUT-02, `internal/mixer/mixer.go`; releasing S while M is already muted
-is *not* an open) — wants M lit. If that M-on write fails while LED frame delivery is
-failing, M keeps its previous state, so the indicator can disagree with the microphone.
+"confirmed muted" (LED-04, ADR 0051 §3.1). A deliberate open on a microphone column —
+pressing M in `mode = "mute"` while muted only by M (during a cough, pressing M clears
+`m.muted[c]` while `effectiveMute` stays true, so nothing opens), pressing M in
+`mode = "hold_to_talk"` to start a hold, **releasing S** in `mode = "cough"` **while M
+is not muted** (pressing S mutes and wants M dark, ADR 0020 §3, INPUT-02; releasing S
+while M is already muted is not an open), or a config reload that would make a muted
+mic live — wants M lit. If that M-on write fails, M stays dark while the mic goes live.
 
-**Owner decision (2026-12-19, after a five-model council): Option A with cough model
-A1.** A deliberate mic open is rejected while the column's "M on" cannot be sent. The
-mic stays muted. Recovery never opens the mic by itself. **The gate is per-press:** the
-open goes ahead exactly when that press's direct M-on write succeeds — the gate is the
-result of that write, not the incident state, so the incident (warning, tray line) can
-stay active while a press whose M-on write succeeded opens the mic. A press whose M-on
-write fails is rejected until an M-on write for that column succeeds.
+**Decided (2026-12-19, after a five-model council): Option A with cough model A1.**
+A deliberate microphone open is rejected while that column's M-on cannot be sent; the
+mic stays muted and recovery never opens it by itself. **This gate is immediate and
+per-press:** it is **not** delayed by section 1's 2 s timer, and the open goes ahead
+exactly when that action's own direct M-on write succeeds — never because an earlier
+fault cleared.
 
-**Cough model A1 (decided).** When the S release at the end of a cough cannot get M-on,
-the mic is latched muted as a user mute (`m.muted[c] = true`). The release still ends
-the cough (`held[S]` is cleared). The latched mute is saved (STATE-01/03), so it
-survives a restart, which is the safe direction. It ends M talk_over (ADR 0020 §2,
-INPUT-04). One fresh M press whose M-on write succeeds reopens the mic. An M press
-while latched is gated like any other open: it reopens only when its own direct M-on
-write succeeds, not because the incident cleared.
+**Cough model A1 (decided).** When releasing S at the end of a cough cannot get M-on,
+the cough still ends (`held[S]` clears) and the column is latched muted as a saved user
+mute (`m.muted[c] = true`). Because it is a normal user mute, it is saved (STATE-01,
+STATE-03) and survives a restart (the safe direction), and it ends M `talk_over`
+(ADR 0020 §2, INPUT-04). One fresh M press whose direct M-on write succeeds reopens the
+mic.
 
-**Council rules (rules of the decision):**
+**Rules of Option A:**
 
-1. **M-on goes first.** For a gated open, the service writes that column's M-on itself,
-   bounded like `ledsOff` (`internal/service/service.go`: `ledsOff` writes LEDs directly
-   via `s.ctl.SetLED`, bypassing `Draw()`), ahead of the rest of the frame, and updates
-   the driver's `sent` cache (`internal/leds/driver.go`). Then it applies the open only
-   if that write succeeded. This removes the circularity (the driver's cache still says
-   dark at open time) and bounds the healthy-path wait to one write: about 1–2 ms
-   normally, at most the 100 ms `defaultLEDWriteTimeout`
-   (`internal/controller/rawmidi/device.go`). An unrelated LED failure (e.g. S1) cannot
-   block M8, because the M-on write does not queue behind other LEDs in `d.order`.
-   *Implementation note (not a MUST):* `Driver.sent` is unexported and nothing outside
-   the driver sets it, so rule 1 needs a small new exported driver method that writes
-   one LED directly and updates the cache; on failure that method forgets M's cache
-   entry (`delete(d.sent, led)`) like `Draw` does (`internal/leds/driver.go`).
+1. **M-on goes first.** For a gated open, the service writes that column's M-on
+   directly ahead of the rest of the frame (bounded like `ledsOff` via `s.ctl.SetLED`,
+   bypassing `Draw()`) and updates the driver's `sent` cache (`internal/leds/driver.go`),
+   applying the open only if that write succeeds. Healthy-path latency is one write
+   (about 1–2 ms normally, at most the 100 ms `defaultLEDWriteTimeout`,
+   `internal/controller/rawmidi/device.go`), and an unrelated LED failure earlier in
+   `d.order` cannot delay M. *(Implementation note: `Driver.sent` is unexported, so add
+   a small exported driver method that writes one LED directly, updates `sent` on
+   success and deletes M's entry `delete(d.sent, led)` on failure like `Draw()` does.)*
+2. **Backoff fails fast.** While the driver is in backoff (`retryAt`, up to 3.2 s), a
+   gated open never waits out the backoff or queues behind recovery: it makes the
+   single direct M-on write of rule 1 (at most ~102 ms of event-loop time: one 2 ms
+   `defaultLEDGap` plus 100 ms `defaultLEDWriteTimeout`). Its failure does not change
+   the driver's retry schedule (`retryAt`/`retryDelay`), and its success does not reset
+   the backoff.
+3. **Every rejected open is logged** at warning level as one fixed message:
+   `microphone open rejected; LED output is failing`, carrying LOG-14's existing
+   attributes (layout, control, app, button) and `error.type=led_failed` (LOG-12) — no
+   new attribute keys. For desktop feedback on a rejected open, section 2's one-repeat
+   rule (D4 A) applies: before 2 s log only; while the fault is due and the
+   notification was shown and is gone, the first rejected open shows it once more.
+4. **Other open paths are covered.** `S` held → `M` press → `S` release during a fault
+   still gates the S release and latches `m.muted[c] = true` (A1). Any configuration
+   reload that would make a muted microphone live — such as `hold_to_talk` → `mute`
+   (where `dropHoldToTalkMutes` deleted `m.muted[c]` on entry per INPUT-03) or
+   `cough` → `off` (ending the held cough, INPUT-07) — goes through the same M-on-first
+   gate and latches `m.muted[c] = true` as a saved user mute on failure.
 
-2. **Backoff fails fast.** While the driver is in backoff (`retryAt`, up to 3.2 s;
-   `internal/leds/driver.go`), a gated open does not wait. It makes the single direct
-   M-on attempt from rule 1 — the same direct `SetLED` write, not a frame `Draw()` —
-   because rule 1 already bounds the wait to one write and only a direct attempt can
-   learn whether M-on can be sent right now; rejecting without any attempt would deny an
-   open that one write could have permitted. It never waits out the backoff. This
-   "never waits" means the open is never queued behind recovery (see "What never waits
-   on MIDI" below): a direct attempt costs at most one bounded write — about 102 ms
-   (one 2 ms `defaultLEDGap` plus the 100 ms `defaultLEDWriteTimeout`,
-   `internal/controller/rawmidi/device.go`) — of event-loop time. A direct write's
-   failure does not change the driver's retry schedule (`retryAt`/`retryDelay`,
-   `internal/leds/driver.go`), and its success does not reset the backoff. One direct
-   attempt per human press, so at most about the driver's own first backoff step rate.
-
-3. **Every rejected open is logged** at warning level, as one fixed message with the
-   column: `microphone open rejected; LED output is failing`. The record carries
-   LOG-14's existing attributes (layout, control, app, button) and, as an error record,
-   the existing `error.type=led_failed` (LOG-12) — no new attribute keys. This corrects
-   the "no new log messages" wording in sections 1 and 3: exactly one new warning-level
-   message is added (the rejected-open record above), and the one new fixed
-   `apptrol.tray.reason` value is `led_output_failing` (section 3). *Implementation
-   note (not a MUST):* the first rejected press after the popup was dismissed MAY
-   re-show the popup.
-
-4. **Other open paths are covered.** S held → M press → S release during a fault must
-   not open the mic: the S release is gated like any other open, and A1 latches
-   (`m.muted[c] = true`). A config reload that would reopen a muted mic is also gated:
-   for example a `hold_to_talk` → `mute` change (the held mute ends when the column
-   leaves `hold_to_talk`, and `dropHoldToTalkMutes` already deleted `m.muted[c]` when
-   the column entered `hold_to_talk` per INPUT-03, so no M mute remains) or a
-   `cough` → `off` change (which ends the held cough, INPUT-07) must not reopen the mic
-   while its M-on cannot be sent. A gated reload open latches `m.muted[c] = true` as a
-   saved user mute, the same way A1 latches on the S release. The minimal rule is that
-   any configuration-driven transition that would make the mic live is subject to the
-   same M-on-first gate as a button press.
-
-- **No queued unmute.** There is no spontaneous unmute when the incident clears — also
-  not while a hold-to-talk hold is still held; the user must act again with a fresh
-  press whose M-on write succeeds. For an
-  M release in `mode = "hold_to_talk"`, letting go cancels any pending open intent:
-  that release always reaches its job (ADR 0051 §3 and §11, LED-11: "A button's release
-  always reaches its normal job"), so letting go applies the mute as usual and nothing
-  stays half-open. Under A1 the S release in `mode = "cough"` is gated too: its reopen
-  is withheld when its M-on write fails and the mic is latched muted instead (above).
-- Any in-flight handshake is bound to the current action and is cancelled by: a new
-  press, a held release (such as releasing M in `hold_to_talk`), a lost or released
-  controller, a configuration change or device switch, audio loss, and shutdown.
-- A rejected open must not start talk-over ducking, and hold/cough bookkeeping must not
-  silently replay an unmute later.
+- **No queued unmute and bounded cancellation.** Clearing the fault never opens a
+  microphone spontaneously (including a still-held `hold_to_talk` M); a fresh action
+  whose direct M-on write succeeds is required. Releasing M in `hold_to_talk` cancels
+  pending open intent and always reaches its normal mute job (ADR 0051 §3, LED-11);
+  cough S release is the one carved-out exception (A1, ADR 0051 amended). Any in-flight
+  handshake is cancelled by a new press, a held release, disconnect or release of the
+  controller, config change or device switch, audio loss, or shutdown. A rejected open
+  never starts talk-over ducking.
 - **What never waits on MIDI:** mute (M mute on any column, S press to start a cough,
-  M release in `hold_to_talk`, and closing a mic on disconnect / release / reload /
+  M release in `hold_to_talk`, closing a mic on disconnect / release / reload /
   shutdown), `hold_to_talk` re-mute (INPUT-03), app and output controls, volume moves
-  including microphone volume, solo, standalone S `talk_over`, guard defence (3 s
-  device/output/input restore defence, OUT-05 / OUT-16 / INPUT-09), and `AudioSnapshot`
-  / PipeWire recovery (SVC-04) — all proceed independently of LED writes. Closing the
-  microphone stays immediate: a lit M on a muted mic is the safe error direction of
-  LED-04.
-- **Outside unmute (limit of Option A):** only in `mode = "hold_to_talk"` (INPUT-03)
-  does Apptrol undo/re-mute an outside unmute, and only after the audio server reports
-  it. In `mode = "mute"` (MUTE-07), Apptrol **takes over** an outside unmute (e.g.
-  from a desktop applet or mute key) as the live state rather than undoing it — so an
-  outside unmute arriving in `mode = "mute"` during an LED write fault leaves the mic
-  live while M cannot be lit until writes recover.
-- *Effects:* no Apptrol-initiated deliberate open makes a microphone live with a dark M
-  caused by a failed write; outside unmutes remain governed by MUTE-07 (`mode = "mute"`)
-  and INPUT-03 (`mode = "hold_to_talk"`).
-- *Costs:*
-  - **When the M-on write fails:** a deliberate open is rejected — the press does nothing
-    audible until an M-on write for that column succeeds and the user acts again.
-  - **Healthy-path latency (updated for rule 1):** a gated open waits for exactly one
-    direct M-on write — about 1–2 ms normally (under 1 ms on USB full-speed plus at most
-    one 2 ms `defaultLEDGap`), at most the 100 ms `defaultLEDWriteTimeout`
-    (`internal/controller/rawmidi/device.go`). It does not queue behind other LEDs in
-    `d.order` (`internal/leds/driver.go`), so an unrelated LED failure cannot delay it,
-    and a timeout aborts that one write — the open is rejected, not delayed. (Background,
-    pre-rule-1 frame-order numbers: during a full-frame re-send in `ledStates()` order
-    (`S1, M1, R1, …, S8, M8, R8`, then transport LEDs), M8 sat behind 22 earlier column
-    LEDs — roughly 44–46 ms of pacing, up to ~60 ms across all 30 physical LEDs — plus
-    M8's own write bounded at 100 ms.)
-- *Architecture effort and exit cost:* option A needs a handshake/state decision
-  between service-side delivery state and the mixer-owned audio and held-button state;
-  the mixer stays pure and the service keeps clocks and I/O (ADR 0015) — this record
-  does not prescribe that mechanism in detail. Exit cost: relaxing the gate later is
-  one condition, but shipping it changes press semantics for everyone, so reversing it
-  afterwards needs a changelog entry and a release note.
+  including microphone volume, solo, standalone S `talk_over`, 3 s guard defence
+  (OUT-05, OUT-16, INPUT-09) and `AudioSnapshot` / PipeWire recovery (SVC-04).
+- **Limits of Option A:**
+  - **Undetectable LED failures:** Apptrol only sees OS write acceptance; LED mode
+    `"Internal"` (HW-02), a broken LED, or a controller that accepts MIDI writes and
+    hangs pass the direct M-on write with no error, so neither the warning nor the
+    microphone gate helps there.
+  - **Outside unmutes (MUTE-07):** only `mode = "hold_to_talk"` (INPUT-03) undoes an
+    outside unmute (after the audio server reports it). In `mode = "mute"` (MUTE-07),
+    Apptrol takes over an outside unmute as live, so an outside unmute during an LED
+    write fault leaves the microphone live while M cannot be lit until writes recover.
+- **Costs and architecture:** when M-on fails, deliberate opens are rejected until a
+  fresh action's M-on write succeeds; healthy-path opens add one direct write (~1–2 ms
+  typical, ≤ 102 ms worst case). The mixer stays pure and the service owns clocks and
+  I/O (ADR 0015), with a service/mixer handshake for gated opens. Exit cost: relaxing
+  the gate is one condition, but changing shipped press semantics needs a changelog
+  entry and release note.
 
 **Rejected alternatives (kept as the record):**
 
-- **Option B — the open proceeds immediately; only the warning surfaces (rejected).**
-  The unmute goes out at once and the desktop warning still fires. *Reason rejected:* it
-  can leave a live mic with a dark M — the failure LED-04 / ADR 0051 §3.1 exist to
-  prevent — and the approved warnings are generic (they name no microphone state), while
-  GNOME has no tooltip, so the user may never learn the indicator is wrong.
-- **Model A2 — separate non-saved transient fault-mute state (rejected).** *Reason
-  rejected:* it adds a new mute cause to INPUT-05's list and to LED-04, with an unsolved
-  stop/restart hazard (INPUT-07 ends held states when Apptrol stops, so whether a
-  fault-muted mic reopens at stop is undefined).
-- **Model A3 — exempt cough release from the gate (rejected).** *Reason rejected:* like
-  Option B, it can leave a live mic with a dark M if LED writes fail while S is held —
-  the same LED-04 / ADR 0051 §3.1 failure — and the generic warnings plus GNOME's missing
-  tooltip mean the user may not notice.
+- **Option B — open proceeds immediately; warn only (rejected).** *Cost:* can leave a
+  live microphone with a dark M (the failure LED-04 / ADR 0051 §3.1 exist to prevent),
+  while the warnings are generic and GNOME has no tray tooltip.
+- **Model A2 — separate non-saved transient fault-mute state (rejected).** *Cost:* adds
+  a new mute kind to INPUT-05 and LED-04 with an undefined stop/restart behaviour
+  (INPUT-07 ends held states on stop).
+- **Model A3 — exempt cough S release from the gate (rejected).** *Cost:* same LED-04
+  dark-M live-mic failure as Option B if writes fail while S is held.
 
-### 5. Open owner decisions blocking acceptance & follow-on amendments
+### 5. Follow-on amendments and order of work
 
-This ADR stays **Proposed** as a whole until the owner decides the three open items
-below (section 4 was decided on 2026-12-19: Option A with cough model A1; there is no
-partial acceptance of sections 1–3 alone):
+Applied with acceptance on 2026-12-25:
 
-1. **Notification urgency, `expire_timeout`, and lock-screen behaviour** (section 2):
-   default urgency vs. critical, daemon default `expire_timeout` vs. `0`, and whether
-   the notification stays unchanged across `locked`/`inactive`/`unknown` (like LED-12)
-   or follows OD-1 B's general withdrawal/re-send rule.
-2. **Tray level** (section 3): `Warning` (`Active`, proposed) vs. `Problem`
-   (`NeedsAttention`).
-3. **Exact slot of `led_output_failing` in ADR 0053's priority table** (section 3):
-   recommended after `controller_missing` and before `reload_rejected` if `Warning`, or
-   after `audio_outage` and `no_config` if `Problem`.
+- **ADR 0051** (`docs/adr/0051-the-controllers-led-language.md`): dated note amending
+  §3's release rule and §11's `LED-11` for A1's gated cough S release.
+- **ADR 0052** (`docs/adr/0052-on-screen-display.md`): dated note adding this fault to
+  problem notifications (normal urgency, daemon default `expire_timeout`, 2 s due
+  delay, unchanged across `locked`/`inactive`/`unknown` — amending OD-1 B entry items
+  2–3 and the reply-table marking rules — withdrawn on clear/supersession, at most one
+  repeat on rejected open after shown and gone).
+- **ADR 0053** (`docs/adr/0053-status-tray-icon.md`): dated note adding the 2 s-delayed
+  `Warning` condition (`Controller LED output is failing`), priority slot after
+  `controller_missing` and before `reload_rejected`, immediate supersession on
+  disconnect without grace, suppression on release, and `apptrol.tray.reason` value
+  `led_output_failing`.
+- **`docs/requirements.md`:** planned Phase 1.7 rows `LED-13`, `LED-14` and `OSD-31`
+  added (`LED-12` stays reserved for ADR 0051 / #100); `TRAY-02`, `TRAY-03`, `TRAY-07`,
+  `OSD-17`, `OSD-19`, `OSD-20` updated; planned ADR 0054 notes added to `LED-04`,
+  `LED-11`, `INPUT-02`, `INPUT-04`, `INPUT-05`, `STATE-01` and `STATE-03`.
+- **`docs/roadmap.md`** and **`docs/adr/README.md`**: Phase 1.7 updated (built after
+  #100, #346 and #31) and index status set to Accepted.
+- **`docs/log-attributes.md`** is checked against `internal/logattr` by
+  `TestLogDocListsEverything` (`make check`) and is therefore updated with the
+  implementation PR, not here.
 
-**Follow-on amendments acceptance will require** (none made while this record is
-Proposed):
+## Suggested regression coverage (narrative only; tests land with implementation)
 
-- **ADR 0051 (`docs/adr/0051-the-controllers-led-language.md`):** amend §3's release
-  rule ("Releases always arrive. A button's release always reaches its normal job"; a
-  cough "ends when you let go") and §11's `LED-11` wording to carve out a cough S
-  release whose reopen is withheld during an LED write fault and latched as a user mute
-  under A1 (section 4).
-- **ADR 0052 (`docs/adr/0052-on-screen-display.md`):** add the detected LED write fault
-  to ADR 0052's problem notifications (always desktop-notification route, never a
-  native slot, never suppressed by `[osd] enabled = false`, once per incident,
-  withdrawn on clear/supersession via `CloseNotification` and the reply table), and
-  amend ADR 0052's LED-12 exclusivity clauses if critical urgency, `expire_timeout = 0`,
-  or lock-screen exemption is chosen for this fault.
-- **ADR 0053 (`docs/adr/0053-status-tray-icon.md`):** add the LED write-fault condition,
-  chosen level (`Warning` or `Problem`), fixed tooltip/title text, exact priority-table
-  slot (§2/§3), immediate supersession on disconnect without grace, suppression on
-  release, and the single new fixed `apptrol.tray.reason` value (`led_output_failing`)
-  in §6's logging table (with the corresponding constant in `internal/logattr` and row
-  in `docs/log-attributes.md` on implementation).
-- **`docs/requirements.md`:** amend `TRAY-02`, `TRAY-03`, and `TRAY-07` (§4.16) for the
-  new tray condition, order, and reason; add the LED write-fault incident and desktop
-  warning requirement; and update `LED-04`, `LED-11` (ADR 0051 §3/§11 release rule),
-  `INPUT-02`, `INPUT-04`, `INPUT-05`, `STATE-01` (whose "set with M, or taken over from
-  outside" wording also changes under A1: a cough S release or a gated config-reload
-  open can now set the saved user mute), and `STATE-03` where the decided Option A with
-  cough model A1 touches them.
-
-## Suggested regression coverage (narrative only; no tests are authored by this record)
-
-- A complete frame delivered after the fault clears it: the tray line disappears, the
-  notification is withdrawn, and no further popup is sent for the incident.
-- A partial frame — an ordinary LED accepted, then the frame stalls at M again — keeps
-  the same incident and produces no second popup across those retries.
-- A retry wake during backoff, or a single successful LED write before a later failure,
-  does not clear the incident.
-- An unrelated failed LED earlier in the same frame can delay M's write (the driver
-  stops the frame at the first failure) — the fault is detected from any LED in the
-  frame, not only from M.
-- A press whose M-on write fails opens nothing, and when the incident clears there is
-  no spontaneous unmute — a fresh press whose M-on write succeeds is required; releasing a held `hold_to_talk` M
-  cancels the pending intent. Releasing S in `mode = "cough"` while M is already muted
-  is not an open; releasing S while M is not muted is gated and latches the mic muted
-  as a user mute (A1, section 4). Mute, `hold_to_talk` re-mute, app/output controls,
-  volume moves incl. mic volume, solo, standalone S `talk_over`, guard defence, and
-  `AudioSnapshot` recovery never wait on LED writes.
-- A disconnect supersedes the fault with the existing "Controller not connected"
-  condition **immediately**, with no 5 s grace (ADR 0053 §2 / TRAY-02: the grace runs
-  only after service start and after `TakeController`, never on unplugging a connected
-  controller); a `Draw()` write failing with `rawmidi.ErrNotConnected` while
-  `s.connected` is still `true` (before `ControllerDisconnected` is drained) does not
-  raise the LED write-fault incident. A deliberate release clears/suppresses the fault
-  and adds no tray condition (TRAY-02); `ledsOff()` on release or shutdown calls
-  `s.leds.Suspend()` and writes all-off directly via `s.ctl.SetLED`, bypassing `Draw()`,
-  and cannot raise an incident.
-- Second unplug window: a `Draw()` write failing with an OS error that `rawmidi.reason()`
-  treats as an unplug (`ENODEV` / `EOF`) between physical unplug and
-  `rawmidi.Device.session` clearing `d.cur` does **not** raise the incident (section 1's
-  rule); the `ControllerDisconnected` that follows reports the unplug through the
-  existing tray condition. (The write-side errno is not hardware-verified.)
-- With one unrelated tray condition already active, the new line appears alongside it
-  in ADR 0053's deterministic order and the icon keeps the higher severity; the tooltip
-  lists all current lines (multiple lines on hover).
-- Repeat failures deduplicate: one desktop notification per incident while the tray
-  line stays active for the whole incident.
-- No false warning just because the LED mode is "Internal" (HW-02, undetectable today)
-  or because of normal pacing alone (the 2 ms gap, the 100 ms bound).
+- **2 s due delay:** a fault that recovers with a complete active `Draw()` frame before
+  2 s shows neither the notification nor the tray line and cancels the timer. A fault
+  lasting 2 s without a complete frame makes both due at the same moment (normal
+  urgency, daemon default `expire_timeout`, dismissible; tray `Warning` / `Active` with
+  `led_output_failing`).
+- **Recovery and partial frames:** a complete active `Draw()` frame after 2 s clears
+  the tray line and withdraws the notification (`CloseNotification` + outstanding calls
+  marked). A partial frame, a backoff retry skip or a single successful LED write
+  neither clears the fault nor restarts the 2 s timer nor sends another popup. An
+  unrelated failed LED earlier in the frame opens the fault (not only M).
+- **Lock screen:** entering or leaving `locked`/`inactive`/`unknown` leaves the
+  notification untouched (never withdrawn, replaced or re-sent).
+- **One repeat on rejected open:** a rejected open before 2 s is logged only (no popup,
+  repeat budget untouched; normal popup still fires at 2 s if the fault lasts). While
+  the popup is visible (stored id live or call in flight), a rejected open sends
+  nothing. Once the popup was shown and is gone (closed or expired), the first rejected
+  open sends it once more; a second rejected open in the same fault is logged only.
+- **Immediate per-press mic gate:** a deliberate open is gated immediately (even before
+  2 s) on its own direct M-on write; recovery never opens spontaneously; releasing a
+  held `hold_to_talk` M cancels intent; cough S release while M is muted is not an
+  open, while M is unmuted is gated and latches `m.muted[c] = true` (saved); gated
+  config-reload opens latch `m.muted[c] = true`; mute, `hold_to_talk` re-mute,
+  app/output controls, volume moves, solo, standalone S `talk_over`, guard defence and
+  `AudioSnapshot` recovery never wait on MIDI.
+- **Disconnect, release, unplug windows:** disconnect supersedes immediately (before or
+  after 2 s) with no 5 s grace; `rawmidi.ErrNotConnected` and `ENODEV`/`EOF` in the
+  unplug windows do not open a fault; release clears/suppresses with no tray condition;
+  `ledsOff()` bypasses `Draw()`.
+- **Tray coexistence and non-faults:** with `Problem` active, the icon stays red
+  (`NeedsAttention`); `led_output_failing` sorts above `reload_rejected`; `ToolTip`
+  lists all current lines. No warning for LED mode `"Internal"`, a broken LED, a
+  controller that accepts writes and hangs, or normal 2 ms / 100 ms pacing.
 
 ## Desktop and hardware trials — NOT RUN
 
-The UI trials stay separate and are **NOT RUN** by this record: KDE Plasma hover
-showing several current lines in the tooltip; GNOME with the AppIndicator extension
-(no tooltip per its upstream README; whether a menu-less item shows at all awaits the
-trial); bare GNOME (no tray). They belong to #346's and #31's pre-`0.4.0` trials
-(#116), together with ADR 0052's and ADR 0053's. Likewise NOT RUN: any trial on real
-controller hardware that forces an LED write fault (e.g. a wedged controller), which
-needs the live-setup lock and is out of scope here.
+Neither desktop trials nor hardware trials have been run for this record: KDE Plasma
+hover with multiple tooltip lines, GNOME AppIndicator (no tooltip per README; menu-less
+item support unconfirmed) and bare GNOME (no tray) belong to the pre-`0.4.0` trials
+(#116) alongside ADR 0052 and ADR 0053. No trial on real controller hardware forcing an
+LED write fault has been run, and nobody has observed this fault on real hardware as
+far as we know.
 
 ## Consequences
 
-- A detected LED write fault becomes visible twice: once as a dismissible desktop
-  warning (ADR 0052's lane) and persistently as a tray line (ADR 0053's lane), both fed
-  by one shared fact from the service layer, so the two surfaces can never disagree
-  about whether an incident is current.
-- The warning works with no notification daemon and the tray line works with no watcher;
-  the `led_failed` logs remain the record that needs neither.
-- Nothing depends on tray visibility, on LED mode detection, or on any prediction of
-  write-failure causes; wording stays generic, carries no device paths, and never
-  asserts microphone state.
-- This record stays **Proposed** as a whole until the owner decides the three open items
-  in section 5: notification urgency / `expire_timeout` / lock-screen behaviour, tray
-  level (`Warning` vs. `Problem`), and the exact slot of `led_output_failing` in ADR
-  0053's priority table. Section 4 was decided on 2026-12-19 (Option A with cough model
-  A1). Acceptance will then require the follow-on amendments to ADR 0051, ADR 0052,
-  ADR 0053, and `docs/requirements.md` listed in section 5.
+- A sustained detected LED write fault (2 s without a complete frame) surfaces together
+  as a normal-urgency, dismissible desktop warning (ADR 0052) and a sticky `Warning`
+  tray line after `controller_missing` and before `reload_rejected` (ADR 0053), fed by
+  one service-owned due state so both surfaces always agree.
+- Deliberate microphone opens are protected immediately per press (Option A + cough
+  model A1), and a user whose press is rejected after the popup expired gets one
+  explanatory repeat popup per fault.
+- Neither surface depends on the other; `led_failed` and the rejected-open warning
+  remain the always-on log record.
+- Documented limits stay explicit everywhere the warning is specified: Apptrol detects
+  only OS write acceptance (not LED mode `"Internal"`, a broken LED, or a controller
+  that accepts writes and hangs), and outside unmutes in `mode = "mute"` follow
+  MUTE-07.
+- Implemented in Phase 1.7 after #100, #346 and #31.
