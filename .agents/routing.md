@@ -140,11 +140,11 @@ This explains what the tool does. **It first removes** every route in the row th
 
 1. is on a plan that the [quota gate](#quota-gate) blocks, or whose data is missing or older than 60 minutes;
 2. is on a plan that has no free slot, counting the caller (unless the caller is a waiting coordinator, a main thread started by the owner with no parent thread): one on `antigravity:claude-gpt`, three on `mistral-vibe` and `cursor`, and two on the other plans;
-3. for reviews: comes from a maker that wrote any part of the change, or for a security check: did the search; for high-risk, critical, or security reviews, also the maker in `lead=`;
+3. for reviews: comes from a maker that wrote any part of the change, or for a security check: did the search; for high-risk, critical, or security reviews, also the maker in `lead=`. Only for low or normal risk, and only if the plan of every other maker is confirmed as too low, it then offers an author's maker ([Section 5](#5-exact-sha-reviews)). If one is only full, or its data is old or missing, the review waits. Council seats are exempt from this step, because all makers take part and the skill decides whose approval counts;
 4. may not see security holes, if `risk=security`, or is a low-risk trial route when `risk` is not `low`;
 5. is an overflow route (`haiku`), unless nothing else in the row is left.
 
-For low- or normal-risk reviews with `lead=` (where the lead's maker is not in `authors`), routes of the lead's maker are held back unless every independent plan of another maker in the row is too low or below −15 pace (a plan that is only full waits); when used, they always run in a new thread without history.
+Outside councils, for low- or normal-risk reviews with `lead=` (where the lead's maker is not in `authors`), routes of the lead's maker are held back unless every independent plan of another maker in the row is too low or below −15 pace (a plan that is only full waits); when used, they always run in a new thread without history.
 
 **Then it chooses** from what is left:
 
@@ -168,7 +168,7 @@ The owner starts a council with the [`council`](skills/council/SKILL.md) or [`co
 | `opinion` | Opinion (`council-opinion`) | `opus@medium`, `sol@high`, `neon@medium`, `m5-flash@high`, `glm@high`, `deepseek@high`, `grok@medium` |
 
 - **Refused seat:** if its plan is too low, leave the seat out and name it in the report. If its plan is full, it waits for a slot, and you tell the owner.
-- **Missing core seat:** `hosted-opus@high` may replace `opus@high`, for low and normal risk only. The tool then names it for `seat=opus`. The other two have no stand-in. With two core seats left, continue only if at least one is from a maker that wrote no part of the change. With one, use a normal review.
+- **Missing core seat:** `hosted-opus@high` may replace `opus@high`, for low and normal risk only. The tool then names it for `seat=opus`. The other two have no stand-in. With two core seats left, continue only if at least one is from an [independent maker](skills/council/SKILL.md#council). Otherwise, or with only one, use a normal review (`JOB: review`).
 - **Extra seats** have no stand-in, also `m5-flash` when the subject is [a security hole](#6-hard-rules), and the council goes on without a missing one. They never give the main review, whatever their verdict.
 - **Opinion seats are helpers.** Their answers are never a main review.
 
@@ -274,7 +274,7 @@ A lead whose own plan is too low still finishes its task. If its builder or revi
 ## 5. Exact-SHA Reviews
 
 - **Select by risk and maker.** `AGENTS.md` Section 7 defines the risk levels. For `JOB: review`, the tool takes the row `hard-review` if the risk is high or above. **Critical and security changes** also need a `JOB: second`.
-- **Establish independence.** The reviewer's maker must differ from the maker of every model that wrote part of the change, regardless of hosting. The [catalog](#1-model-catalog) names the makers. Include `lead=<maker>` for every review of a change that had a task lead. If the lead wrote no code, its maker is never offered for high-risk, critical, or security reviews; for low or normal risk it is offered only in a fresh session when every other maker's plan is too low or below −15 pace (not merely full). For low or normal risk only, if the tool offers the author's maker because no other can review, use a fresh session with zero chat history and document why; high-risk, critical, and security reviews wait. Never show the second opinion the first reviewer's findings.
+- **Establish independence.** The reviewer's maker must differ from the maker of every model that wrote part of the change, regardless of hosting. The [catalog](#1-model-catalog) names the makers. Include `lead=<maker>` for every review of a change that had a task lead. If the lead wrote no code, its maker is never offered for high-risk, critical, or security reviews (a [council](skills/council/SKILL.md) seats it, but does not count its approval as the independent one); for low or normal risk it is offered only in a fresh session when every other maker's plan is too low or below −15 pace (not merely full). For low or normal risk only, if the tool offers the author's maker because no other can review, use a fresh session with zero chat history and document why; high-risk, critical, and security reviews wait. Never show the second opinion the first reviewer's findings.
 - **Review one exact commit.** The first round is a full review that lists every problem it finds without stopping at the first blocker. Put all fixes of a round in one commit. Later rounds may be fix reviews, but a high-risk, critical, or security change needs a full review of the final SHA by a fresh session to get `APPROVE`; a small fix may skip the fix review and go straight to that fresh full review. Name the scope and the starting SHA in the brief. For a fix review, continue the same reviewer thread with `FOLLOW-UP:`, because it already knows the change. If that is refused, start another reviewer. Freeze the branch or review an immutable SHA. Any change starts a new round.
 - **Report and close findings** in the `AGENTS.md` format. `APPROVE` requires zero blocking findings.
 - **Main reviews** come only from the rows `review` and `hard-review`, or from the core seats of a council.
