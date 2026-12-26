@@ -742,6 +742,87 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 			t.Fatalf("new owner move lost to outside change: volumes = %v, want [%v]", *volumes, want)
 		}
 	})
+
+	t.Run("missed 10% move then talk-over then reload to known control", func(t *testing.T) {
+		mic := mixer.Device{Name: "mic-dev", Description: "Mic"}
+		s8 := mixer.LED{Button: mixer.ButtonS, Column: 8}
+		talkSetup := func() mixer.Setup {
+			s := baseSetup()
+			s.Targets["mic"] = mixer.Target{ID: "mic", Kind: mixer.Input, Match: []string{"mic-dev"}, TalkOverVolume: mixer.DefaultTalkOverVolume}
+			s.Assignments[mixer.Control{Kind: mixer.Slider, Column: 8}] = "mic"
+			s.Buttons = map[mixer.LED]mixer.Button{s8: {Mode: mixer.ModeTalkOver}}
+			return s
+		}
+		for _, tc := range []struct {
+			name   string
+			queued bool
+		}{
+			{"pending resync", false},
+			{"queued resync", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b, _, _, volumes, _ := newHarness(t)
+				b.guards = map[uint32]*guard{}
+				m := mixer.New(talkSetup(), mixer.State{})
+				applyAll(t, b, m.Handle(mixer.DeviceAdded{Device: mic}))
+				applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 64}))
+				applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 64}))
+				applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 64.0 / 127, VolumeKnown: true}))
+
+				// Slider 2 moves to 10 % and times out; server stays at 50 %.
+				b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+				errs := applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 13}))
+				if len(errs) == 0 || !errors.Is(errs[0], context.DeadlineExceeded) {
+					t.Fatalf("10%% move errs = %v, want DeadlineExceeded", errs)
+				}
+
+				// Talk-over starts (25 %): mixer thinks stream is at 10 %, so no duck is emitted.
+				applyAll(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+
+				buildSnap := func() mixer.AudioSnapshot {
+					snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 64.0 / 127, Muted: false, Channels: 2}},
+						map[uint32]mixer.Stream{id: firefox})
+					snap.Devices = []mixer.Device{mic}
+					return snap
+				}
+
+				var snap mixer.AudioSnapshot
+				if tc.queued {
+					snap = buildSnap()
+				}
+
+				// Reload moves browser to slider 4 (known 50 %) during talk-over.
+				moved := talkSetup()
+				delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+				moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+				applyAll(t, b, m.Handle(mixer.ConfigChanged{Setup: moved}))
+
+				if !tc.queued {
+					snap = buildSnap()
+				}
+
+				*volumes = nil
+				b.streamWrite = func(sid uint32, _ int, v float64) error {
+					if sid == id {
+						*volumes = append(*volumes, v)
+					}
+					return nil
+				}
+				// Resync sees server still at 50 %: must duck to 25 % (never replay
+				// slider 2's old 10 % move) and restore 50 % when talk-over ends.
+				applyAll(t, b, m.Handle(snap))
+				if len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
+					t.Fatalf("resync volumes = %v, want [0.25] (must not replay old 10%% move)", *volumes)
+				}
+				*volumes = nil
+				applyAll(t, b, m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+				want := 64.0 / 127
+				if len(*volumes) != 1 || math.Abs((*volumes)[0]-want) > 1e-6 {
+					t.Fatalf("talk-over release volumes = %v, want [%v]", *volumes, want)
+				}
+			})
+		}
+	})
 }
 
 // Reassigning a newly ducked stream to a control with a known position while

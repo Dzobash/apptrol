@@ -585,7 +585,7 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   to what Apptrol set are undone (PRIO-03, OUT-05).
   For playback streams, `ReleaseStream` clears the old volume and mute under the
   same lock as guard corrections and, if the stream becomes unassigned, can undo
-  Apptrol's own mute under that lock. An unassigned stream's outside changes
+  an active mute under that lock. An unassigned stream's outside changes
   stay. If the stream changed controls, only the new owner's writes can be
   defended for the remainder of the original window (CTRL-06, PRIO-04).
   For an output, the guard defends
@@ -697,8 +697,8 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   `ReleaseThrough`, so a released guard or earlier missed write never returns
   through a pending or queued resync (CTRL-06, PRIO-01, PRIO-04, #292). If a
   stream's matching properties changed during the stall, the resync keeps the
-  remaining window disarmed and releases the old assignment's guard and
-  Apptrol-owned mute. A `ReleaseStream{Unmute: true}` that times out schedules
+  remaining window disarmed and releases the old assignment's guard and any
+  active mute. A `ReleaseStream{Unmute: true}` that times out schedules
   a resync without recording an echo expectation, and fails fast while a resync
   is pending; as for inputs and outputs, a missed unmute of a stream that is no
   longer assigned when the resync runs (after a reload, or a solo/mute release

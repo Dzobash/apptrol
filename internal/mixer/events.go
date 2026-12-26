@@ -346,7 +346,7 @@ type SetStreamMute struct {
 }
 
 // ReleaseStream stops defending a playback stream's previous assignment.
-// Unmute releases a mute Apptrol set if the stream has no new owner (CTRL-06).
+// Unmute releases an active mute if the stream has no new owner (CTRL-06).
 type ReleaseStream struct {
 	StreamID uint32
 	Unmute   bool

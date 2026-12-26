@@ -75,7 +75,6 @@ type streamInfo struct {
 	target    string // assigned target id, "" if none
 	muteSent  bool
 	muteKnown bool
-	muteOwned bool // Apptrol wrote the mute, rather than following an outside mute
 	// level is the stream's volume as last set or read, 0–1 (above 1 when
 	// boosted); levelKnown says whether it is known. Talk-over keeps a stream
 	// that is already at or below its volume where it is (INPUT-04, #291).
@@ -639,7 +638,6 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 		return // already so
 	}
 	s.muteSent, s.muteKnown = e.Muted, true
-	s.muteOwned = false
 	m.followMute(a, s.target, e.Muted, streamAttrs(s.Stream)...)
 }
 
@@ -778,7 +776,6 @@ func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
 		return
 	}
 	s.muteSent, s.muteKnown = want, true
-	s.muteOwned = want
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
 }
 
@@ -1176,8 +1173,8 @@ func (m *Mixer) releaseStream(a *actions, s *streamInfo) {
 	m.releaseSeq++
 	s.releaseSeq = m.releaseSeq
 	s.controlSeq = 0
-	a.add(ReleaseStream{StreamID: s.ID, Unmute: s.target == "" && s.muteOwned})
-	s.muteKnown, s.muteOwned = false, false
+	a.add(ReleaseStream{StreamID: s.ID, Unmute: s.target == "" && s.muteKnown && s.muteSent})
+	s.muteKnown = false
 	if _, known := m.positions[m.controlOf[s.target]]; s.target == "" || !known {
 		s.restore, s.restoreSet = 0, false
 	}
@@ -1299,13 +1296,11 @@ func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before 
 	controlWon := false
 	if s.volumeSeq <= e.Resync.Through && known {
 		// If a write overtook this snapshot, its older read cannot tell us
-		// anything about the result. If a release overtook it, drop the old
-		// owner's guard and missed-write claims while keeping Retry (whether
-		// the server level rules out an outside change) (CTRL-06, PRIO-04,
-		// INPUT-04, SVC-04, #292).
-		rs := e.Resync.Streams[s.ID]
-		if s.releaseSeq > e.Resync.ReleaseThrough {
-			rs = ResyncStream{Retry: rs.Retry}
+		// anything about the result. If a release overtook it, old guard and
+		// missed-write facts belonged to the previous assignment (CTRL-06, #292).
+		var rs ResyncStream
+		if s.releaseSeq <= e.Resync.ReleaseThrough {
+			rs = e.Resync.Streams[s.ID]
 		}
 		controlMove := rs.MissedSince > 0 && s.controlSeq >= rs.MissedSince
 		outside := !rs.Retry && (rs.Missed || !wanted || math.Abs(actual-goal) > levelSlack)
@@ -1348,12 +1343,8 @@ func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before 
 			s.controlSeq = s.volumeSeq
 		}
 	}
-	outsideMuted := s.muteKnown && s.muteSent && !s.muteOwned
 	s.muteKnown = false
 	m.applyStreamMute(a, s)
-	if outsideMuted && s.muteSent {
-		s.muteOwned = false
-	}
 }
 
 func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
@@ -1403,7 +1394,7 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 			if old.target != "" && m.matchStream(s) != old.target {
 				// Same session, same stream ID, changed properties during the stall
 				// ended or moved its assignment: keep the old entry so streamAdded
-				// releases its guard and any Apptrol-owned mute (CTRL-06, PRIO-04,
+				// releases its guard and any active mute (CTRL-06, PRIO-04,
 				// SVC-04, #292).
 				m.streams[s.ID] = old
 				m.streamAdded(a, s, vol, volKnown, false, nil)
@@ -1412,13 +1403,8 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 			// Same target (or still unassigned) after a rename during the stall:
 			// pass old as prev with keepLevel=false so a landed talk-over duck
 			// keeps a slider move's restore while a missed duck falls back to
-			// the new control position, preserving outside-mute ownership
-			// (PRIO-01, INPUT-04, CTRL-06, SVC-04).
-			outsideMuted := old.muteKnown && old.muteSent && !old.muteOwned
+			// the new control position (PRIO-01, INPUT-04, CTRL-06, SVC-04).
 			m.streamAdded(a, s, vol, volKnown, false, old)
-			if outsideMuted && m.streams[s.ID].muteSent {
-				m.streams[s.ID].muteOwned = false
-			}
 			continue
 		}
 		var prev *streamInfo

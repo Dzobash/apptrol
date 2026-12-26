@@ -86,34 +86,6 @@ func TestPRIO04_TransferStreamToUnknownPosition(t *testing.T) {
 	}
 }
 
-func TestCTRL06_ReleaseStreamLeavesAnOutsideMute(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		setup func(*world)
-	}{
-		{"outside mute only", func(w *world) {
-			w.do(StreamAdded{Stream: firefox}, StreamMuteChanged{ID: firefox.ID, Muted: true})
-		}},
-		{"outside unmute and re-mute clears Apptrol ownership", func(w *world) {
-			w.do(StreamAdded{Stream: firefox}).
-				press(ButtonM, 2).
-				do(StreamMuteChanged{ID: firefox.ID, Muted: false}, StreamMuteChanged{ID: firefox.ID, Muted: true})
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			w := newWorld(t, testSetup(), State{})
-			tt.setup(w)
-			reloaded := testSetup()
-			delete(reloaded.Assignments, Control{Slider, 2})
-			w.do(ConfigChanged{reloaded})
-			if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) {
-				t.Fatalf("want a release without an unmute: %v", w.last)
-			}
-			w.wantMuted(true, firefox.ID)
-		})
-	}
-}
-
 // An unchanged assignment keeps the new-stream guard through a reload and
 // a property change that still matches it (PRIO-03, ADR 0005).
 func TestPRIO03_KeepStreamGuardWhileAssignmentStays(t *testing.T) {
@@ -352,6 +324,54 @@ func TestPRIO03_ReassignDuringTalkOverRearmsGuard(t *testing.T) {
 	})
 }
 
+// Ending an assignment always releases the control's mute (matching main),
+// including after an outside mute is followed by solo and M off, and when
+// talk-over muted an app on a control with an unknown position (CTRL-06,
+// MUTE-07, INPUT-04, #292).
+func TestCTRL06_ReleaseStreamUnmutesControlMute(t *testing.T) {
+	setup := testSetup()
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+	reloaded := testSetup()
+	reloaded.Buttons = setup.Buttons
+	delete(reloaded.Assignments, Control{Slider, 2})
+	unmatched := StreamAdded{Stream: Stream{ID: firefox.ID, AppName: "Unmatched app"}}
+
+	for _, end := range []struct {
+		name string
+		ev   Event
+	}{
+		{"reload", ConfigChanged{reloaded}},
+		{"property change", unmatched},
+	} {
+		t.Run("outside mute then solo then M off ("+end.name+")", func(t *testing.T) {
+			w := newWorld(t, setup, State{})
+			w.do(StreamAdded{Stream: firefox}, StreamMuteChanged{ID: firefox.ID, Muted: true}).
+				press(ButtonS, 1).
+				press(ButtonM, 2)
+			w.wantMuted(true, firefox.ID)
+
+			w.do(end.ev)
+			if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID, Unmute: true})) {
+				t.Fatalf("missing ReleaseStream{Unmute:true}: %v", w.last)
+			}
+			w.wantMuted(false, firefox.ID)
+		})
+
+		t.Run("talk-over mute of unknown-position app ("+end.name+")", func(t *testing.T) {
+			w := newWorld(t, setup, State{})
+			w.do(DeviceAdded{Device: goxlr}, StreamAdded{Stream: firefox}).
+				press(ButtonS, 8)
+			w.wantMuted(true, firefox.ID)
+
+			w.do(end.ev)
+			if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID, Unmute: true})) {
+				t.Fatalf("missing ReleaseStream{Unmute:true}: %v", w.last)
+			}
+			w.wantMuted(false, firefox.ID)
+		})
+	}
+}
+
 // A slider move during a stall must still win when talk-over ends even if the
 // stream renamed in place while staying on the same target, whether the
 // talk-over duck missed or landed (PRIO-01, INPUT-04, SVC-04).
@@ -384,36 +404,6 @@ func TestPRIO01_ResyncRenameDuringTalkOverKeepsSliderMove(t *testing.T) {
 			w.wantVolume(firefox.ID, 0.25)
 			w.release(ButtonS, 8)
 			w.wantVolume(firefox.ID, 1)
-		})
-	}
-}
-
-// A same-session resync reapplies mutes without turning an outside mute into
-// an Apptrol-owned mute, so a later unassignment leaves the user's mute alone
-// (CTRL-06, MUTE-07, SVC-04, #292).
-func TestCTRL06_ResyncPreservesOutsideMuteOwnership(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		stream Stream
-	}{
-		{"same identity", firefox},
-		{"renamed same target", Stream{ID: firefox.ID, AppName: "Browser tab", Binary: firefox.Binary}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			w := newWorld(t, testSetup(), State{})
-			w.do(StreamAdded{Stream: firefox}, StreamMuteChanged{ID: firefox.ID, Muted: true})
-			w.do(AudioSnapshot{
-				Streams:       []Stream{tt.stream},
-				StreamVolumes: map[uint32]float64{firefox.ID: 0.5},
-				Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
-			})
-			reloaded := testSetup()
-			delete(reloaded.Assignments, Control{Slider, 2})
-			w.do(ConfigChanged{reloaded})
-			if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) {
-				t.Fatalf("outside mute turned into owned mute across resync: %v", w.last)
-			}
-			w.wantMuted(true, firefox.ID)
 		})
 	}
 }

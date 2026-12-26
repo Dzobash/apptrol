@@ -1479,16 +1479,14 @@ func (b *Backend) resyncVolumes(streams []StreamInfo, prevStreams map[uint32]mix
 				rs.Guarded = true
 			}
 		}
-		if w, ok := missed[s.ID]; ok {
+		if w, ok := missed[s.ID]; ok && !w.released {
+			rs.Missed = true
+			rs.MissedSince = w.seq
 			rs.Retry = !w.hasBefore || s.Channels == 0 ||
 				math.Abs(s.Volume-w.before) <= volumeEchoSlack ||
 				(w.sent && math.Abs(s.Volume-w.first) <= volumeEchoSlack)
-			if !w.released {
-				rs.Missed = true
-				rs.MissedSince = w.seq
-			}
 		}
-		if rs.Guarded || rs.Missed || rs.Retry {
+		if rs.Guarded || rs.Missed {
 			r.Streams[s.ID] = rs
 		}
 	}

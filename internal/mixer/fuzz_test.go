@@ -135,18 +135,10 @@ func checkInvariants(t *testing.T, w *world) {
 	if lit > 1 {
 		t.Fatalf("%d solo LEDs lit", lit)
 	}
-	// Every assigned stream's audible mute matches the model. An
-	// unassigned stream may keep an outside mute, never a mute Apptrol set
-	// (CTRL-06).
+	// Every known stream's audible mute matches the model.
 	for id, s := range m.streams {
-		if s.target == "" {
-			if w.streamMuteOwned[id] {
-				t.Fatalf("unassigned stream %d (%s) kept Apptrol's mute", id, s.AppName)
-			}
-			continue
-		}
-		want := m.effectiveMute(s.target)
-		if w.muted(id) != want {
+		want := s.target != "" && m.effectiveMute(s.target)
+		if w.muted(id) != want && (s.target != "" || w.muted(id)) {
 			t.Fatalf("stream %d (%s) muted=%v, model says %v", id, s.AppName, w.muted(id), want)
 		}
 	}
