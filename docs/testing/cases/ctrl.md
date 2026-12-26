@@ -77,13 +77,17 @@ case is the one that can get loud. Put slider 1 at the bottom before saving the 
 
 ### TC-CTRL-003 — A stream's guard follows its current assignment
 
-Covers: CTRL-06, PRIO-03, PRIO-04, MUTE-07, CFG-06 · Phase 1
+Covers: CTRL-06, PRIO-03, PRIO-04, MUTE-07, CFG-06, SVC-04 · Phase 1
 Type: Automated
 
 The mixer tests in `internal/mixer/stream_release_test.go` exercise a reload and
 a property change during solo and held talk-over, a move to an unknown control
-position, and an unchanged assignment. The service reload test verifies that
-the release reaches the audio adapter. `TestCTRL06_ReleaseStreamGuard` feeds the
-adapter changes within the original guard window and checks that old writes
-are no longer defended, late echoes are filtered, and the latest move of a
-new owner is defended.
+position, an unchanged assignment, a property change observed on resync, and a
+queued resync overtaken by a release. The service reload test verifies that the
+release reaches the audio adapter. `TestCTRL06_ReleaseStreamGuard` and
+`TestCTRL06_ReleaseStreamDuringStallAndResync` in
+`internal/audio/pulse/stream_release_test.go` feed the adapter changes within
+the original guard window and across slow-request resyncs, checking that old
+guards and missed writes never return after release, late echoes are filtered,
+timed-out unmute releases schedule a resync, and a surviving assignment keeps
+its remaining window with the latest slider move winning.

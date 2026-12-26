@@ -1,6 +1,9 @@
 package pulse
 
 import (
+	"context"
+	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -101,4 +104,397 @@ func TestCTRL06_ReleaseStreamGuard(t *testing.T) {
 			}
 		})
 	}
+}
+
+// (CTRL-06, PRIO-01, PRIO-03, PRIO-04, MUTE-07, CFG-06, SVC-04, #292, #339)
+//
+// Deterministic adapter + mixer interaction tests across slow requests,
+// pending resyncs, and queued resync snapshots.
+func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
+	const id uint32 = 7
+	firefox := mixer.Stream{ID: id, AppName: "Firefox", Binary: "firefox"}
+	spotify := mixer.Stream{ID: 1, AppName: "Spotify", Binary: "spotify"}
+
+	baseSetup := func() mixer.Setup {
+		return mixer.Setup{
+			Targets: map[string]mixer.Target{
+				"spotify": {Kind: mixer.App, Match: []string{"spotify"}},
+				"browser": {Kind: mixer.App, Match: []string{"firefox"}},
+			},
+			Assignments: map[mixer.Control]string{
+				{Kind: mixer.Slider, Column: 1}: "spotify",
+				{Kind: mixer.Slider, Column: 2}: "browser",
+			},
+		}
+	}
+
+	newHarness := func(t *testing.T) (*Backend, *mixer.Mixer, *time.Time, *[]float64, *[]bool) {
+		t.Helper()
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		b := New(quietLog(), "")
+		b.now = func() time.Time { return now }
+		b.cur = &conn{resyncReq: make(chan struct{}, 1)}
+		b.channels = map[uint32]int{id: 2, spotify.ID: 2}
+		b.guards = map[uint32]*guard{id: newGuardAt(now)}
+		b.muteWant = map[uint32]muteWant{}
+		var volumes []float64
+		var mutes []bool
+		b.streamWrite = func(sid uint32, _ int, v float64) error {
+			if sid == id {
+				volumes = append(volumes, v)
+			}
+			return nil
+		}
+		b.streamMuteWrite = func(sid uint32, muted bool) error {
+			if sid == id {
+				mutes = append(mutes, muted)
+			}
+			return nil
+		}
+		m := mixer.New(baseSetup(), mixer.State{})
+		return b, m, &now, &volumes, &mutes
+	}
+
+	applyAll := func(t *testing.T, b *Backend, acts []mixer.Action) []error {
+		t.Helper()
+		var errs []error
+		for _, a := range acts {
+			switch a.(type) {
+			case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.ReleaseStream:
+				errs = append(errs, b.Apply(a))
+			}
+		}
+		return errs
+	}
+
+	resyncSnap := func(b *Backend, streams []StreamInfo, prev map[uint32]mixer.Stream) mixer.AudioSnapshot {
+		b.wire.Lock()
+		b.mu.Lock()
+		r := b.resyncVolumes(streams, prev, true)
+		b.cur.resyncPending.Store(false)
+		b.mu.Unlock()
+		b.wire.Unlock()
+		snap := Snapshot(streams, nil, nil, "", "")
+		snap.StreamVolumes = streamVolumes(streams)
+		snap.Resync = r
+		return snap
+	}
+
+	t.Run("reload unassigns after missed guard write and missed control move", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			advance time.Duration
+		}{
+			{"within guard window", time.Second},
+			{"guard expired after stall start", 4 * time.Second},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b, m, now, volumes, mutes := newHarness(t)
+				applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 102}))
+				applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}))
+				applyAll(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 2}))
+
+				// Guard write times out, recording a missed guard write and starting a stall.
+				b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+				b.wire.Lock()
+				_, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 0.3, Muted: true, Channels: 2})
+				b.noteStall(*now)
+				b.cur.resyncPending.Store(true)
+				b.wire.Unlock()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("defend err = %v, want DeadlineExceeded", err)
+				}
+
+				// Control move during the stall records a missed control move too.
+				errs := applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 120}))
+				if len(errs) == 0 || !errors.Is(errs[0], ErrNotConnected) {
+					t.Fatalf("stalled move errs = %v, want ErrNotConnected", errs)
+				}
+
+				// Reload removes slider 2 during the stall.
+				reloaded := baseSetup()
+				delete(reloaded.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+				acts := m.Handle(mixer.ConfigChanged{Setup: reloaded})
+				if !slices.Contains(acts, mixer.Action(mixer.ReleaseStream{StreamID: id, Unmute: true})) {
+					t.Fatalf("missing ReleaseStream{Unmute:true}: %v", acts)
+				}
+				errs = applyAll(t, b, acts)
+				if len(errs) != 1 || !errors.Is(errs[0], ErrNotConnected) {
+					t.Fatalf("stalled ReleaseStream{Unmute:true} errs = %v, want ErrNotConnected", errs)
+				}
+
+				// Resync completes after tc.advance.
+				*now = now.Add(tc.advance)
+				*volumes, *mutes = nil, nil
+				b.streamWrite = func(sid uint32, _ int, v float64) error {
+					if sid == id {
+						*volumes = append(*volumes, v)
+					}
+					return nil
+				}
+				snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.3, Muted: true, Channels: 2}},
+					map[uint32]mixer.Stream{id: firefox})
+				if _, ok := snap.Resync.Streams[id]; ok {
+					t.Fatalf("released stream still had resync recovery facts: %+v", snap.Resync.Streams[id])
+				}
+				if resyncActs := m.Handle(snap); len(applyAll(t, b, resyncActs)) != 0 {
+					t.Fatalf("resync emitted audio actions for released stream: %v", resyncActs)
+				}
+
+				// Outside volume and mute changes afterwards cause no corrective writes.
+				b.wire.Lock()
+				defendedVol, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 0.9, Muted: false, Channels: 2})
+				b.wire.Unlock()
+				if err != nil || defendedVol || len(*volumes) != 0 || len(*mutes) != 0 {
+					t.Fatalf("defend after release+resync: defended=%v err=%v vols=%v mutes=%v", defendedVol, err, *volumes, *mutes)
+				}
+				if !b.outsideStreamVolume(id, 0.9) || !b.outsideStreamMute(id, false) {
+					t.Fatal("outside change held after release+resync")
+				}
+			})
+		}
+	})
+
+	t.Run("queued resync overtaken by reload to unknown position", func(t *testing.T) {
+		b, m, _, volumes, mutes := newHarness(t)
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 102}))
+		applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}))
+
+		// A control move times out, arming both guard and missed-control-move recovery.
+		b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+		errs := applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 120}))
+		if len(errs) == 0 || !errors.Is(errs[0], context.DeadlineExceeded) {
+			t.Fatalf("move errs = %v, want DeadlineExceeded", errs)
+		}
+
+		// Resync reads the stream BEFORE the reload runs and queues snap.
+		snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.4, Muted: false, Channels: 2}},
+			map[uint32]mixer.Stream{id: firefox})
+		if rs := snap.Resync.Streams[id]; !rs.Guarded || !rs.Missed || rs.MissedSince == 0 {
+			t.Fatalf("expected queued snap to carry old guard+missed facts: %+v", rs)
+		}
+
+		// Before snap is processed, reload moves browser to slider 4 (unknown position).
+		*volumes, *mutes = nil, nil
+		b.streamWrite = func(sid uint32, _ int, v float64) error {
+			if sid == id {
+				*volumes = append(*volumes, v)
+			}
+			return nil
+		}
+		moved := baseSetup()
+		delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+		moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+		applyAll(t, b, m.Handle(mixer.ConfigChanged{Setup: moved}))
+
+		// Deliver the queued snapshot: nothing from slider 2 may be restored.
+		resyncActs := m.Handle(snap)
+		applyAll(t, b, resyncActs)
+		if len(*volumes) != 0 {
+			t.Fatalf("queued resync restored old owner's volume after release: %v", *volumes)
+		}
+
+		// Outside volume change within original guard window causes no corrective write.
+		b.wire.Lock()
+		defendedVol, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 0.9, Muted: false, Channels: 2})
+		b.wire.Unlock()
+		if err != nil || defendedVol || len(*volumes) != 0 {
+			t.Fatalf("old volume guard came back: defended=%v err=%v vols=%v", defendedVol, err, *volumes)
+		}
+		_ = mutes
+	})
+
+	t.Run("reassignment to unknown position during stall restores nothing", func(t *testing.T) {
+		b, m, _, volumes, mutes := newHarness(t)
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 102}))
+		applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}))
+
+		// Timed-out control move starts a stall.
+		b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 120}))
+
+		// Reload moves browser to slider 4 (unknown position) during the stall.
+		moved := baseSetup()
+		delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+		moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+		errs := applyAll(t, b, m.Handle(mixer.ConfigChanged{Setup: moved}))
+		// ReleaseStream{Unmute:false} succeeds; SetStreamMute fails fast with ErrNotConnected.
+		if len(errs) != 2 || errs[0] != nil || !errors.Is(errs[1], ErrNotConnected) {
+			t.Fatalf("reload during stall errs = %v, want [nil ErrNotConnected]", errs)
+		}
+
+		*volumes, *mutes = nil, nil
+		b.streamWrite = func(sid uint32, _ int, v float64) error {
+			if sid == id {
+				*volumes = append(*volumes, v)
+			}
+			return nil
+		}
+		snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.4, Muted: false, Channels: 2}},
+			map[uint32]mixer.Stream{id: firefox})
+		applyAll(t, b, m.Handle(snap))
+		if len(*volumes) != 0 || !slices.Equal(*mutes, []bool{false}) {
+			t.Fatalf("resync after unknown-position transfer: vols=%v mutes=%v", *volumes, *mutes)
+		}
+
+		// New owner defends only its mute, not the old volume.
+		*mutes = nil
+		b.wire.Lock()
+		defendedVol, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 0.9, Muted: true, Channels: 2})
+		b.wire.Unlock()
+		if err != nil || defendedVol || len(*volumes) != 0 || !slices.Equal(*mutes, []bool{false}) {
+			t.Fatalf("new owner defense: defended=%v err=%v vols=%v mutes=%v", defendedVol, err, *volumes, *mutes)
+		}
+	})
+
+	t.Run("release unmute timeout schedules resync and fails fast while pending", func(t *testing.T) {
+		b, _, _, _, _ := newHarness(t)
+		v := 0.8
+		muted := true
+		b.guards[id].volume = &v
+		b.guards[id].muted = &muted
+		b.missed = map[uint32]missedVolume{id: {seq: 1, before: 0.4, hasBefore: true, first: 0.8, sent: true}}
+		b.muteWant[id] = muteWant{muted: true, until: time.Now().Add(ownMute)}
+
+		calls := 0
+		b.streamMuteWrite = func(uint32, bool) error {
+			calls++
+			return context.DeadlineExceeded
+		}
+		err := b.Apply(mixer.ReleaseStream{StreamID: id, Unmute: true})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Apply(ReleaseStream{Unmute:true}) = %v, want DeadlineExceeded", err)
+		}
+		if !b.cur.resyncPending.Load() || b.stallAt.IsZero() {
+			t.Fatalf("timeout did not schedule resync: pending=%v stallAt=%v", b.cur.resyncPending.Load(), b.stallAt)
+		}
+		select {
+		case <-b.cur.resyncReq:
+		default:
+			t.Fatal("timeout did not signal resyncReq")
+		}
+		if _, ok := b.muteWant[id]; ok {
+			t.Fatal("timed-out ReleaseStream left muteWant entry")
+		}
+		if _, ok := b.missed[id]; ok {
+			t.Fatal("ReleaseStream did not clear missed entry")
+		}
+		if g := b.guards[id]; g.volume != nil || g.muted != nil || !g.released {
+			t.Fatalf("ReleaseStream did not disarm guard: %+v", g)
+		}
+
+		// While resyncPending is true, ReleaseStream{Unmute:true} fails fast and
+		// ReleaseStream{Unmute:false} succeeds without touching the wire.
+		if err := b.Apply(mixer.ReleaseStream{StreamID: id, Unmute: true}); !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("stalled ReleaseStream{Unmute:true} = %v, want ErrNotConnected", err)
+		}
+		if err := b.Apply(mixer.ReleaseStream{StreamID: id, Unmute: false}); err != nil {
+			t.Fatalf("stalled ReleaseStream{Unmute:false} = %v, want nil", err)
+		}
+		if calls != 1 {
+			t.Fatalf("streamMuteWrite called %d times, want 1", calls)
+		}
+	})
+
+	t.Run("property change during stall releases guard and unmutes on resync", func(t *testing.T) {
+		const expiredID uint32 = 8
+		b, m, now, volumes, mutes := newHarness(t)
+		origUntil := b.guards[id].until
+		expiredStream := mixer.Stream{ID: expiredID, AppName: "Firefox", Binary: "firefox"}
+		b.channels[expiredID] = 2
+		b.guards[expiredID] = &guard{until: now.Add(-time.Second)}
+
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 102}))
+		applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}))
+		applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: expiredStream, Volume: 0.4, VolumeKnown: true}))
+		applyAll(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1})) // solo spotify -> mutes firefox streams
+
+		// Stall starts; both streams rename to an unmatched app during the stall.
+		*now = now.Add(time.Second)
+		b.wire.Lock()
+		b.noteStall(*now)
+		b.cur.resyncPending.Store(true)
+		b.wire.Unlock()
+
+		*volumes, *mutes = nil, nil
+		renamed7 := mixer.Stream{ID: id, AppName: "Unmatched app"}
+		renamed8 := mixer.Stream{ID: expiredID, AppName: "Unmatched app"}
+		snap := resyncSnap(b, []StreamInfo{
+			{Stream: renamed7, Volume: 0.4, Muted: true, Channels: 2},
+			{Stream: renamed8, Volume: 0.4, Muted: true, Channels: 2},
+		}, map[uint32]mixer.Stream{id: firefox, expiredID: expiredStream})
+
+		// Active guard keeps original deadline disarmed; expired stream gets no fresh guard.
+		if g := b.guards[id]; g == nil || !g.until.Equal(origUntil) || g.volume != nil || g.muted != nil || !g.released {
+			t.Fatalf("renamed active stream guard = %+v, want disarmed with until=%v", g, origUntil)
+		}
+		if b.guards[expiredID] != nil {
+			t.Fatalf("renamed expired stream got a fresh guard: %+v", b.guards[expiredID])
+		}
+
+		acts := m.Handle(snap)
+		if !slices.Contains(acts, mixer.Action(mixer.ReleaseStream{StreamID: id, Unmute: true})) {
+			t.Fatalf("missing ReleaseStream{Unmute:true} on resync rename: %v", acts)
+		}
+		applyAll(t, b, acts)
+		if len(*volumes) != 0 || !slices.Equal(*mutes, []bool{false}) {
+			t.Fatalf("resync rename writes: vols=%v mutes=%v", *volumes, *mutes)
+		}
+
+		// Outside changes afterwards cause no corrective writes and are not held.
+		*mutes = nil
+		b.wire.Lock()
+		defendedVol, err := b.defend(b.cur, StreamInfo{Stream: renamed7, Volume: 0.9, Muted: true, Channels: 2})
+		b.wire.Unlock()
+		if err != nil || defendedVol || len(*volumes) != 0 || len(*mutes) != 0 {
+			t.Fatalf("defend after resync rename: defended=%v err=%v vols=%v mutes=%v", defendedVol, err, *volumes, *mutes)
+		}
+		if !b.outsideStreamVolume(id, 0.9) || !b.outsideStreamMute(id, true) {
+			t.Fatal("outside change held after resync rename")
+		}
+	})
+
+	t.Run("stream that stays assigned keeps guard and latest slider move wins", func(t *testing.T) {
+		b, m, now, volumes, _ := newHarness(t)
+		origUntil := b.guards[id].until
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 51}))
+		applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.9, VolumeKnown: true}))
+
+		// At +1 s, a move times out, then a second move fails fast while resyncPending.
+		*now = now.Add(time.Second)
+		b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 70}))
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 108}))
+
+		// At +1.5 s, resync reads an outside/restored level 0.2.
+		*now = now.Add(500 * time.Millisecond)
+		*volumes = nil
+		b.streamWrite = func(sid uint32, _ int, v float64) error {
+			if sid == id {
+				*volumes = append(*volumes, v)
+			}
+			return nil
+		}
+		snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.2, Muted: false, Channels: 2}},
+			map[uint32]mixer.Stream{id: firefox})
+		applyAll(t, b, m.Handle(snap))
+
+		want := 108.0 / 127
+		if len(*volumes) != 1 || math.Abs((*volumes)[0]-want) > 1e-6 {
+			t.Fatalf("resync volume = %v, want [%v]", *volumes, want)
+		}
+		if g := b.guards[id]; g == nil || !g.until.Equal(origUntil) {
+			t.Fatalf("guard window changed across resync: %+v, want until=%v", g, origUntil)
+		}
+
+		// Still within original window (+2 s): defend restores the latest slider position.
+		*now = now.Add(500 * time.Millisecond)
+		*volumes = nil
+		b.wire.Lock()
+		defendedVol, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 0.2, Muted: false, Channels: 2})
+		b.wire.Unlock()
+		if err != nil || !defendedVol || len(*volumes) != 1 || math.Abs((*volumes)[0]-want) > 1e-6 {
+			t.Fatalf("defend after resync: defended=%v err=%v vols=%v, want [%v]", defendedVol, err, *volumes, want)
+		}
+	})
 }

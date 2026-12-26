@@ -233,9 +233,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Latest stable Go: in older versions, such as go1.26.11, a fuzz test that
+      # ends normally at its -fuzztime can fail with "context deadline exceeded"
+      # (golang/go#75804). "Test (Go minimum)" covers the oldest version (QA-08).
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
       - name: Run every fuzz test briefly (QA-08)
         # Discovery fails closed: a package listing or test listing error fails
         # the job; only a package whose listing succeeds and holds no fuzz

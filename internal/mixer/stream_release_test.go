@@ -114,3 +114,116 @@ func TestPRIO03_KeepStreamGuardWhileAssignmentStays(t *testing.T) {
 	w.move(Slider, 2, 89)
 	w.wantVolume(firefox.ID, Volume(89))
 }
+
+// A property change that happens during a stall is observed on the resync
+// snapshot itself. On the same session, the mixer must release the old
+// assignment's guard and any mute Apptrol owned, leave an unknown-position
+// new owner's volume untouched, and keep the assignment when the new
+// properties still match the same target (CTRL-06, PRIO-03, PRIO-04, SVC-04, #292).
+func TestCTRL06_ResyncAfterPropertyChangeReleasesOwnedMute(t *testing.T) {
+	t.Run("unassigned on resync releases Apptrol mute", func(t *testing.T) {
+		w := newWorld(t, testSetup(), State{})
+		w.move(Slider, 2, MaxValue).
+			do(StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}).
+			press(ButtonS, 1) // solo spotify -> mutes firefox
+		w.wantMuted(true, firefox.ID)
+
+		renamed := Stream{ID: firefox.ID, AppName: "Unmatched app"}
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify, renamed},
+			StreamVolumes: map[uint32]float64{spotify.ID: 1, renamed.ID: 0.4},
+			Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
+		})
+		if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID, Unmute: true})) {
+			t.Fatalf("missing ReleaseStream{Unmute:true} on resync: %v", w.last)
+		}
+		w.noVolumeFor(firefox.ID)
+		w.wantMuted(false, firefox.ID)
+	})
+
+	t.Run("reassigned to unknown position on resync keeps volume and applies new mute", func(t *testing.T) {
+		w := newWorld(t, testSetup(), State{})
+		w.move(Slider, 2, MaxValue).
+			do(StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}).
+			press(ButtonS, 1) // solo spotify -> mutes firefox
+		w.wantMuted(true, firefox.ID)
+
+		// Rename to Discord (slider 3, unknown position, also silenced by solo).
+		renamed := Stream{ID: firefox.ID, AppName: "Discord"}
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify, renamed},
+			StreamVolumes: map[uint32]float64{spotify.ID: 1, renamed.ID: 0.35},
+			Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
+		})
+		release := slices.Index(w.last, Action(ReleaseStream{StreamID: firefox.ID}))
+		mute := slices.Index(w.last, Action(SetStreamMute{StreamID: firefox.ID, Muted: true}))
+		if release < 0 || mute <= release {
+			t.Fatalf("want ReleaseStream before new owner's SetStreamMute: %v", w.last)
+		}
+		w.noVolumeFor(firefox.ID)
+		w.wantMuted(true, firefox.ID)
+	})
+
+	t.Run("same target on resync keeps assignment and reapplies mute", func(t *testing.T) {
+		w := newWorld(t, testSetup(), State{})
+		w.move(Slider, 2, 51).
+			do(StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}).
+			press(ButtonM, 2)
+		w.wantMuted(true, firefox.ID)
+
+		renamed := firefox
+		renamed.AppName = "Browser tab"
+		w.do(AudioSnapshot{
+			Streams:       []Stream{renamed},
+			StreamVolumes: map[uint32]float64{renamed.ID: 0.4},
+			Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
+		})
+		if slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) ||
+			slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID, Unmute: true})) {
+			t.Fatalf("unchanged target released on resync rename: %v", w.last)
+		}
+		if !slices.Contains(w.last, Action(SetStreamMute{StreamID: firefox.ID, Muted: true})) {
+			t.Fatalf("same target did not reapply mute on resync rename: %v", w.last)
+		}
+	})
+}
+
+// A queued resync snapshot built before a ReleaseStream may still carry the
+// previous assignment's Guarded or Missed flags. Once ReleaseStream advances
+// releaseSeq past ReleaseThrough, the queued snapshot must restore nothing
+// when the stream moved to an unknown-position control (CTRL-06, PRIO-04, SVC-04, #292).
+func TestPRIO04_QueuedResyncAfterReleaseDoesNotRestoreOldOwner(t *testing.T) {
+	setup := testSetup()
+	moved := testSetup()
+	delete(moved.Assignments, Control{Slider, 2})
+	moved.Assignments[Control{Slider, 4}] = "browser"
+
+	w := newWorld(t, setup, State{})
+	w.move(Slider, 2, MaxValue).
+		do(StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}).
+		move(Slider, 2, 100)
+	missedSeq := w.m.volumeSeq
+	beforeRelease := w.m.releaseSeq
+
+	// Reload moves browser to slider 4 (unknown position) after the resync
+	// read already ran and queued its snapshot.
+	w.do(ConfigChanged{moved})
+	if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) {
+		t.Fatalf("missing ReleaseStream on reload: %v", w.last)
+	}
+	w.noVolumeFor(firefox.ID)
+
+	// Deliver the queued snapshot from before the release.
+	w.do(AudioSnapshot{
+		Streams:       []Stream{firefox},
+		StreamVolumes: map[uint32]float64{firefox.ID: 0.4},
+		Resync: &StreamResync{
+			Through:        missedSeq,
+			ReleaseThrough: beforeRelease,
+			Streams: map[uint32]ResyncStream{
+				firefox.ID: {Guarded: true, Missed: true, MissedSince: missedSeq, Retry: true},
+			},
+		},
+	})
+	w.noVolumeFor(firefox.ID)
+}

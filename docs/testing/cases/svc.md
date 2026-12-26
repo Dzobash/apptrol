@@ -191,3 +191,30 @@ plus `TestCFG10_ListCanceledExitsQuietlyWith130` in `cmd/apptrol/main_test.go` (
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-SVC-006 — Slow audio requests keep the connection up and reconnects back off until stable
+
+Covers: SVC-04 · Phase 1
+Config: none (private TCP socket and fake clock)
+Type: Automated
+
+Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
+`TestSVC04_NonEOFReadErrorMarksConnectionLost`,
+`TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession`,
+`TestSVC04_ServerErrorSchedulesResyncWithoutDroppingSession`,
+`TestSVC04_StreamWritesAcrossResync`,
+`TestSVC04_SustainedRequestTimeoutsBackOffWithBoundedLogs`,
+`TestSVC04_TimedOutWritesAreNotRememberedAsDone`,
+`TestSVC04_TimedOutWriteTriggersResyncAndReappliesMicMute`,
+`TestSVC04_FrozenPeerWriteDeadlineEndsSessionAndUnblocksCancel`,
+`TestSVC04_PartialSlownessBacksOffResyncUntilStable`,
+`TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync`,
+`TestSVC04_ControlMoveDuringStallBeatsOutsideChange`,
+`TestSVC04_NewStreamGuardSurvivesResync`, and
+`TestSVC04_ReconnectBacksOffUntilSessionIsStable` in
+`internal/audio/pulse/timeout_test.go`, plus `TestSVC04_InvalidOutputLayoutIsLocal`
+in `internal/audio/pulse/output_balance_test.go` and `TestSVC04_TalkOverResync`
+in `internal/mixer/input_test.go` (`make check`).
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

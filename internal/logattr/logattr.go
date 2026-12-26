@@ -165,6 +165,7 @@ const (
 	ErrStateNotSaved         = "state_not_saved"
 	ErrAudioUnreachable      = "audio_server_unreachable"
 	ErrAudioLost             = "audio_connection_lost"
+	ErrAudioTimeout          = "audio_request_timed_out"
 	ErrAudioApply            = "audio_change_failed"
 	ErrControllerBusy        = "controller_busy"
 	ErrControllerDenied      = "controller_permission_denied"
