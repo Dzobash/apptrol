@@ -59,7 +59,7 @@ How the service is put together. Decisions and their reasons are in
 | `internal/controller` | MIDI decoding; the nanoKONTROL2 CC/LED map, including which buttons have LEDs |
 | `internal/controller/rawmidi` | Linux raw MIDI backend: discovery by sound card id, plug/unplug, read/write; lets go of the controller and takes it back (ADR 0029) |
 | `internal/audio/pulse` | PulseAudio-protocol backend for PipeWire (`pipewire-pulse`): playback streams, capture devices and output devices, their volume and mute; default inputs and outputs and their changes; output channel positions and ratios; input/output ownership guards; reconnects; `apptrol list` data |
-| `internal/desktop` | D-Bus session bus (`godbus`, ADR 0017): finds MPRIS media players and follows them, sends them commands; reconnects; never starts a service |
+| `internal/desktop` | D-Bus session bus (`godbus`, ADR 0017): finds MPRIS media players and follows them, sends them commands; exports the status tray icon (ADR 0053); reconnects; never starts a service |
 | `internal/session` | logind on the D-Bus system bus (`godbus`, ADR 0023, ADR 0024): reports each wake-up, repeated while the controller starts, whether the user's graphical session is unlocked, locked, behind another session or unknown, and whose session is in front at the seat (ADR 0029); reconnects |
 | `internal/launcher` | Installed apps from their desktop files (XDG folders, `Exec` parsing) for `apptrol list apps`; starts launcher apps through systemd (`go-systemd`, ADR 0019) |
 | `internal/systemd` | The unit's Status line: sends `STATUS=` to systemd through go-systemd's `daemon` package (pure Go, no `sdjournal`, ADR 0017); sends nothing without `NOTIFY_SOCKET` (SVC-13, ADR 0007) |
@@ -973,6 +973,41 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   no longer sends rereads: the startup scan's own queued acquisition, which used to
   cause them, is skipped (see the adapter above). Buttons always act on the player's
   actual status.
+- **Status tray icon** (TRAY-01, TRAY-04 to TRAY-07, ADR 0053): a StatusNotifierItem at
+  `/StatusNotifierItem`, without a menu. `Bus.SetTray(TrayStatus)` stores the level and
+  texts and wakes the tray goroutine through a one-slot channel; it never blocks, and of
+  several values set in a row only the last counts. Without a first call there is no item
+  and no D-Bus traffic for it. *The service does not call it yet; that is the next part
+  of [#346](https://github.com/Dzobash/apptrol/issues/346).*
+
+  ```text
+  SetTray ─► latest status ─► tray goroutine ─► published snapshot ─► NewStatus, NewIcon, …
+                                    │                   ▲
+                                    │                   └── Get / GetAll from hosts
+                                    └─► export ─► match ─► GetNameOwner ─► register
+  ```
+  One goroutine per connection makes every tray call and sends every signal. It waits
+  for the watcher's answer in its `select`, so new levels, owner changes and the end of
+  the session are handled meanwhile. Hosts read only what the goroutine has published,
+  never a value still waiting: with OK → Problem → OK set quickly nothing is announced,
+  and a host that had read Problem in between would keep showing it. The accessible
+  descriptions carry the title and have no signal of their own, so a new title is also
+  announced with `NewIcon` and `NewAttentionIcon`.
+
+  Owner changes of `org.kde.StatusNotifierWatcher` come through the same `signalQueue`,
+  but into a slot of their own that keeps the newest one, so they do not wait while the
+  players' loop reads a slow player. The arrival numbers order them against the
+  `GetNameOwner` answer, and only the newest word on the owner counts:
+
+  ```text
+  answer: owner A   number 5
+  change: A → B     number 7   →  register with B; A is never called
+  ```
+  Before an answer to a registration counts, the slot is looked at: a success from a
+  former owner is dropped. A failed registration is logged at debug and tried again only
+  on the next owner change or reconnect. No tray failure ends the session. **Known
+  limit:** godbus sends under one lock, so a stalled bus socket blocks a tray write and
+  every other write behind it, media commands and shutdown included (TRAY-06, ADR 0053).
 
 ## LED frames
 
@@ -1324,7 +1359,11 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   connection with two player names, and a backlog of changes that must keep its order
   ([TC-MEDIA-004](testing/cases/media.md#tc-media-004--a-program-with-several-player-names-is-followed-under-each)),
   and players that are ready only after taking their name, never, or go first
-  ([TC-MEDIA-005](testing/cases/media.md#tc-media-005--a-player-that-is-ready-a-moment-after-taking-its-name-is-found)).
+  ([TC-MEDIA-005](testing/cases/media.md#tc-media-005--a-player-that-is-ready-a-moment-after-taking-its-name-is-found));
+  the tray icon with a fake watcher: late, replaced, silent and refusing watchers, a bus
+  restart, and reads while the status changes (TRAY-01, TRAY-05 to TRAY-07). The order of
+  owner changes and answers is unit-tested on a fake bus that sends them in a fixed
+  order, without sleeps (QA-11).
 - `session`: the same private bus stands in for the system bus, with a fake logind that
   sends the sleep signal and offers a user and a graphical session: wake-ups and their
   repeats, a signal from another program, lock, unlock, another session in front, no

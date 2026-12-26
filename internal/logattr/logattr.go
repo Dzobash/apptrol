@@ -24,7 +24,7 @@ const (
 	State      = "state"      // saved state
 	Audio      = "audio"      // audio server connection
 	Controller = "controller" // MIDI controller
-	Desktop    = "desktop"    // session bus: media players (ADR 0017)
+	Desktop    = "desktop"    // session bus: media players (ADR 0017), the tray icon (ADR 0053)
 	Session    = "session"    // logind on the system bus: sleep, wake-up (ADR 0023)
 	Launcher   = "launcher"   // starting apps (ADR 0019)
 	Systemd    = "systemd"    // the unit's Status line (SVC-13, ADR 0007)
@@ -175,6 +175,7 @@ const (
 	ErrDesktopLost           = "desktop_bus_lost"
 	ErrPlayerUnreadable      = "media_player_unreadable"
 	ErrMediaCommand          = "media_command_failed"
+	ErrTrayRegister          = "tray_register_failed"
 	ErrAppStart              = "app_start_failed"
 	ErrRunningCheck          = "running_check_failed"
 	ErrDesktopFileUnreadable = "desktop_file_unreadable"

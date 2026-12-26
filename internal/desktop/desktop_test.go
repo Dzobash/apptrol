@@ -464,7 +464,8 @@ type fakeConfig struct {
 	// owner. Every NameOwnerChanged the bus itself sends changes it, as the
 	// bus's own change does (fake.setOwner).
 	owners map[string]string
-	// errs: a property Get to this destination answers this D-Bus error.
+	// errs: a property Get or a tray registration to this destination answers
+	// this D-Bus error.
 	errs map[string]string
 	// before: the signals the bus sends, in order, just before its first
 	// answer to the call with this key (callKey), e.g. "ListNames",
@@ -507,10 +508,11 @@ func (w writeFailer) Write(p []byte) (int, error) {
 }
 
 // callKey is how fakeConfig names a call: "<member>", "<member> <first
-// argument>", or for a property Get, whose first argument is the interface,
-// "Get <destination>" (#277, #278).
+// argument>", or "<member> <destination>" for a property Get, whose first
+// argument is the interface (#277, #278), and for the tray's registration,
+// whose first argument is always the same (TRAY-05).
 func callKey(member, dest string, body []any) string {
-	if member == "Get" {
+	if member == "Get" || member == "RegisterStatusNotifierItem" {
 		return member + " " + dest
 	}
 	if len(body) > 0 {
@@ -679,6 +681,10 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		case "AddMatch":
 			// The bus accepts a match rule with an empty reply, so the real
 			// session's subscriptions complete (DESK-02, #328).
+		case "RegisterStatusNotifierItem":
+			if name, failing := f.cfg.errs[dest]; failing {
+				fail(name)
+			}
 		case "ListNames":
 			reply.Body = []any{slices.Sorted(maps.Keys(f.cfg.owners))}
 		case "GetNameOwner":

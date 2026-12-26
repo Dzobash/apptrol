@@ -1,57 +1,20 @@
 package service
 
-import "strings"
+import (
+	"strings"
 
-// TrayLevel is the tray icon's level: what a glance tells the owner about
-// whether Apptrol can still do its job (TRAY-02, ADR 0053 section 2). The
-// values are ordered by severity, which is how trayStatus picks the worst one.
-type TrayLevel int
-
-const (
-	// TrayOK means none of the conditions below holds.
-	TrayOK TrayLevel = iota
-	// TrayWarning means Apptrol runs, but something it needs is missing.
-	TrayWarning
-	// TrayProblem means Apptrol cannot do its job at all.
-	TrayProblem
+	"github.com/Dzobash/apptrol/internal/desktop"
 )
-
-// String gives the level's fixed word for logs and tests. An unknown value
-// says "unknown" instead of panicking, so a level that a later part adds
-// cannot crash the service (TRAY-07, ADR 0053 section 6).
-func (l TrayLevel) String() string {
-	switch l {
-	case TrayOK:
-		return "ok"
-	case TrayWarning:
-		return "warning"
-	case TrayProblem:
-		return "problem"
-	default:
-		return "unknown"
-	}
-}
-
-// TrayStatus is one immutable snapshot of what the tray shows: the level and
-// the texts that go with it (TRAY-02, TRAY-03, ADR 0053 sections 2 and 3).
-// The event loop builds it and the tray goroutine only reads it, so it is a
-// plain comparable value and never holds mixer state (TRAY-06).
-type TrayStatus struct {
-	Level  TrayLevel
-	Title  string
-	Text   string
-	Reason string
-}
 
 // trayFacts are the service's own status facts that decide the tray icon's
 // level and text (TRAY-02, TRAY-03, ADR 0053 section 2). The service sets
 // them from what the mixer exposes read-only (ADR 0015); the tray rule only
 // reads them.
 type trayFacts struct {
-	// audioOutage is true from the first audio.Lost until an audio snapshot
-	// arrives, 2 s later for the tray as for LED-12 (ADR 0051) — false while
-	// audio is fine.
-	audioOutage bool
+	// audioOutageDue is true once 2 s have passed after the first
+	// mixer.AudioLost without an AudioSnapshot, the same moment as LED-12
+	// (ADR 0051), until a snapshot arrives.
+	audioOutageDue bool
 	// noConfig is true while the mixer waits for a valid configuration,
 	// SVC-13's "waiting for a valid configuration".
 	noConfig bool
@@ -76,30 +39,29 @@ const trayReasonNone = "none"
 // current row gives the title's line and the reason.
 type trayCondition struct {
 	active func(trayFacts) bool
-	level  TrayLevel
+	level  desktop.TrayLevel
 	line   string
 	reason string
 }
 
-// trayConditions is the whole tray rule. ADR 0054 adds one row for
-// led_output_failing between controller_missing and reload_rejected; nothing
-// else here changes (ADR 0054, issue #371).
+// trayConditions is the whole tray rule. ADR 0054 will add a fact and its row,
+// led_output_failing, between controller_missing and reload_rejected (#371).
 var trayConditions = []trayCondition{
 	{
-		active: func(f trayFacts) bool { return f.audioOutage },
-		level:  TrayProblem,
+		active: func(f trayFacts) bool { return f.audioOutageDue },
+		level:  desktop.TrayProblem,
 		line:   "Audio server not reachable",
 		reason: "audio_outage",
 	},
 	{
 		active: func(f trayFacts) bool { return f.noConfig },
-		level:  TrayProblem,
+		level:  desktop.TrayProblem,
 		line:   "No valid configuration",
 		reason: "no_config",
 	},
 	{
 		active: func(f trayFacts) bool { return f.controllerMissing },
-		level:  TrayWarning,
+		level:  desktop.TrayWarning,
 		line:   "Controller not connected",
 		reason: "controller_missing",
 	},
@@ -108,7 +70,7 @@ var trayConditions = []trayCondition{
 		// checking noConfig here too keeps a rejected reload that outlives
 		// its configuration out of the text (TRAY-02, ADR 0053 section 2).
 		active: func(f trayFacts) bool { return f.reloadRejected && !f.noConfig },
-		level:  TrayWarning,
+		level:  desktop.TrayWarning,
 		line:   "Configuration reload rejected; previous configuration active",
 		reason: "reload_rejected",
 	},
@@ -116,9 +78,10 @@ var trayConditions = []trayCondition{
 
 // trayStatus turns the service's status facts into the tray's level and text
 // (TRAY-02, TRAY-03, ADR 0053 sections 2 and 3). Problem wins over Warning,
-// and every current line is listed once, in priority order.
-func trayStatus(f trayFacts) TrayStatus {
-	level := TrayOK
+// and every current line is listed once, in priority order: Text has them all,
+// for the tooltip's description, and Title only the first (desktop.TrayStatus).
+func trayStatus(f trayFacts) desktop.TrayStatus {
+	level := desktop.TrayOK
 	reason := trayReasonNone
 	var lines []string
 	for _, c := range trayConditions {
@@ -135,7 +98,7 @@ func trayStatus(f trayFacts) TrayStatus {
 		}
 		lines = append(lines, c.line)
 	}
-	st := TrayStatus{Level: level, Reason: reason}
+	st := desktop.TrayStatus{Level: level, Reason: reason}
 	if len(lines) == 0 {
 		st.Title = "Apptrol"
 		st.Text = "Running"
