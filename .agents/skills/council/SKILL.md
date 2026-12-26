@@ -27,7 +27,7 @@ The owner can change the size: "council, only the big three" leaves out the extr
    - the exact SHA, the scope with its starting SHA, and the risk level
    - how to read that SHA, if it [is not checked out](#a-change-in-another-worktree) in your checkout
    - the intent in one or two sentences, and what is out of scope
-   - "Read-only. Do not start agents. Read the surrounding code. Report real bugs, broken callers, rule violations, and mismatches with the intent. Name code or tests that are not needed. Ask for a new test only if you can name the realistic failure it would catch."
+   - "Read-only. Do not start agents. Read the surrounding code. List every problem you find in this round; do not stop at the first blocker. Report real bugs, broken callers, rule violations, and mismatches with the intent. Name code or tests that are not needed. Ask for a new test only if you can name the realistic failure it would catch."
    - the review output format from `AGENTS.md` Section 7, and the [score](#scores) table with "Add the line `Score: <n>/10`, and name the one change that would raise it most, or `none`."
 3. Never tell a seat what another seat found or answered. The only exceptions are the two checks by a core seat described below.
 4. Check every finding against the files yourself, above all those that only one seat reports. Merge duplicates and note who found what.
@@ -63,7 +63,7 @@ Two cases need one more step, once everything else under [Finish](#finish) is tr
 - A high-risk, critical, or security change got a new commit after round 1.
 - No core seat from a maker that wrote no part of the change says `APPROVE` for the final SHA, because the owner rejected its finding.
 
-Launch a new session for a full review of the final SHA, as a `JOB: review` with the risk, authors, and commits. It must come from a maker that wrote no part of the change, so do not use the tool's same-maker exception here. This does not count as a round. Settle its disputed findings first, then:
+Launch a new session for a full review of the final SHA, as a `JOB: review` with the risk, authors, `lead=<maker>` (if there was a task lead), and commits. It must come from a maker that wrote no part of the change, so do not use the tool's same-maker exception here. This does not count as a round. Settle its disputed findings first, then:
 
 - **It says `APPROVE`:** the step is done.
 - **It has a confirmed blocking finding:** fix it, and let every core seat check the new SHA in a fix review, which does not count as a round either. If that leaves no blocking finding open, launch a second fresh full review if one of the two cases still applies.
