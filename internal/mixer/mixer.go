@@ -1286,16 +1286,19 @@ func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before 
 	controlWon := false
 	if s.volumeSeq <= e.Resync.Through && known {
 		// If a write overtook this snapshot, its older read cannot tell us
-		// anything about the result. If a release overtook it, old guard and
-		// missed-write facts belonged to the previous assignment (CTRL-06, #292).
-		var rs ResyncStream
-		if s.releaseSeq <= e.Resync.ReleaseThrough {
-			rs = e.Resync.Streams[s.ID]
+		// anything about the result. If a release overtook it, drop the old
+		// owner's guard and missed-write claims while keeping Retry (whether
+		// the server level rules out an outside change) (CTRL-06, PRIO-04,
+		// INPUT-04, SVC-04, #292).
+		rs := e.Resync.Streams[s.ID]
+		if s.releaseSeq > e.Resync.ReleaseThrough {
+			rs = ResyncStream{Retry: rs.Retry}
 		}
 		controlMove := rs.MissedSince > 0 && s.controlSeq >= rs.MissedSince
 		outside := !rs.Retry && (rs.Missed || !wanted || math.Abs(actual-goal) > levelSlack)
+		_, hasPos := m.positions[m.controlOf[s.target]]
 		switch {
-		case s.target == "":
+		case s.target == "", !hasPos:
 			goal, wanted = actual, true
 			s.restore, s.restoreSet = 0, false
 		case controlMove:
@@ -1389,17 +1392,17 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 				// ended or moved its assignment: keep the old entry so streamAdded
 				// releases its guard and any Apptrol-owned mute (CTRL-06, PRIO-04,
 				// SVC-04, #292).
-				old.muteKnown = false
 				m.streams[s.ID] = old
 				m.streamAdded(a, s, vol, volKnown, false, nil)
 				continue
 			}
 			// Same target (or still unassigned) after a rename during the stall:
-			// treat as a fresh identity so a missed talk-over duck never hides a
-			// slider move made during the stall, while keeping outside-mute
-			// ownership (PRIO-01, INPUT-04, CTRL-06, SVC-04).
+			// pass old as prev with keepLevel=false so a landed talk-over duck
+			// keeps a slider move's restore while a missed duck falls back to
+			// the new control position, preserving outside-mute ownership
+			// (PRIO-01, INPUT-04, CTRL-06, SVC-04).
 			outsideMuted := old.muteKnown && old.muteSent && !old.muteOwned
-			m.streamAdded(a, s, vol, volKnown, false, nil)
+			m.streamAdded(a, s, vol, volKnown, false, old)
 			if outsideMuted && m.streams[s.ID].muteSent {
 				m.streams[s.ID].muteOwned = false
 			}

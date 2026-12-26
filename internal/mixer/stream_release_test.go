@@ -87,15 +87,31 @@ func TestPRIO04_TransferStreamToUnknownPosition(t *testing.T) {
 }
 
 func TestCTRL06_ReleaseStreamLeavesAnOutsideMute(t *testing.T) {
-	w := newWorld(t, testSetup(), State{})
-	w.do(StreamAdded{Stream: firefox}, StreamMuteChanged{ID: firefox.ID, Muted: true})
-	reloaded := testSetup()
-	delete(reloaded.Assignments, Control{Slider, 2})
-	w.do(ConfigChanged{reloaded})
-	if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) {
-		t.Fatalf("want a release without an unmute: %v", w.last)
+	for _, tt := range []struct {
+		name  string
+		setup func(*world)
+	}{
+		{"outside mute only", func(w *world) {
+			w.do(StreamAdded{Stream: firefox}, StreamMuteChanged{ID: firefox.ID, Muted: true})
+		}},
+		{"outside unmute and re-mute clears Apptrol ownership", func(w *world) {
+			w.do(StreamAdded{Stream: firefox}).
+				press(ButtonM, 2).
+				do(StreamMuteChanged{ID: firefox.ID, Muted: false}, StreamMuteChanged{ID: firefox.ID, Muted: true})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t, testSetup(), State{})
+			tt.setup(w)
+			reloaded := testSetup()
+			delete(reloaded.Assignments, Control{Slider, 2})
+			w.do(ConfigChanged{reloaded})
+			if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) {
+				t.Fatalf("want a release without an unmute: %v", w.last)
+			}
+			w.wantMuted(true, firefox.ID)
+		})
 	}
-	w.wantMuted(true, firefox.ID)
 }
 
 // An unchanged assignment keeps the new-stream guard through a reload and
@@ -230,23 +246,31 @@ func TestPRIO04_QueuedResyncAfterReleaseDoesNotRestoreOldOwner(t *testing.T) {
 
 // Releasing an assignment clears the previous control's controlSeq so a later
 // resync with a missed write cannot mistake the earlier owner's move for a
-// move by the new owner (CTRL-06, PRIO-04, SVC-04, #292).
+// move by the new owner (CTRL-06, PRIO-01, PRIO-04, SVC-04, #292).
 func TestCTRL06_ReleaseClearsOldControlSeq(t *testing.T) {
 	setup := testSetup()
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
 	moved := testSetup()
+	moved.Buttons = setup.Buttons
 	delete(moved.Assignments, Control{Slider, 2})
 	moved.Assignments[Control{Slider, 4}] = "browser"
 
 	w := newWorld(t, setup, State{})
-	w.move(Slider, 2, MaxValue).
-		do(StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}).
+	w.do(DeviceAdded{Device: goxlr}).
+		move(Slider, 4, 64).
+		move(Slider, 2, MaxValue).
+		do(StreamAdded{Stream: firefox, Volume: 1, VolumeKnown: true}).
+		press(ButtonS, 8).
 		move(Slider, 2, 100)
 	w.do(ConfigChanged{moved})
 	w.noVolumeFor(firefox.ID)
 
+	// An outside raise to 0.70 during the stall must not be overridden by
+	// slider 2's earlier controlSeq.
 	w.do(AudioSnapshot{
 		Streams:       []Stream{firefox},
-		StreamVolumes: map[uint32]float64{firefox.ID: 0.35},
+		StreamVolumes: map[uint32]float64{firefox.ID: 0.70},
+		Devices:       []Device{goxlr},
 		Resync: &StreamResync{
 			Through:        ^uint64(0),
 			ReleaseThrough: ^uint64(0),
@@ -255,33 +279,45 @@ func TestCTRL06_ReleaseClearsOldControlSeq(t *testing.T) {
 			},
 		},
 	})
-	w.noVolumeFor(firefox.ID)
+	w.wantVolume(firefox.ID, 0.25)
+	w.release(ButtonS, 8)
+	w.wantVolume(firefox.ID, 0.70)
 }
 
 // A slider move during a stall must still win when talk-over ends even if the
-// stream renamed in place while staying on the same target (PRIO-01, INPUT-04,
-// SVC-04).
+// stream renamed in place while staying on the same target, whether the
+// talk-over duck missed or landed (PRIO-01, INPUT-04, SVC-04).
 func TestPRIO01_ResyncRenameDuringTalkOverKeepsSliderMove(t *testing.T) {
-	setup := testSetup()
-	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
-	w := newWorld(t, setup, State{})
-	w.do(DeviceAdded{Device: goxlr}).
-		move(Slider, 2, 51).
-		do(StreamAdded{Stream: firefox, Volume: Volume(51), VolumeKnown: true}).
-		press(ButtonS, 8).
-		move(Slider, 2, MaxValue)
+	for _, tt := range []struct {
+		name        string
+		serverLevel float64
+	}{
+		{"missed talk-over duck", Volume(51)},
+		{"landed talk-over duck", 0.25},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setup := testSetup()
+			setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+			w := newWorld(t, setup, State{})
+			w.do(DeviceAdded{Device: goxlr}).
+				move(Slider, 2, 51).
+				do(StreamAdded{Stream: firefox, Volume: Volume(51), VolumeKnown: true}).
+				press(ButtonS, 8).
+				move(Slider, 2, MaxValue)
 
-	renamed := firefox
-	renamed.AppName = "Browser tab"
-	w.do(AudioSnapshot{
-		Streams:       []Stream{renamed},
-		StreamVolumes: map[uint32]float64{renamed.ID: Volume(51)},
-		Devices:       []Device{goxlr},
-		Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
-	})
-	w.wantVolume(firefox.ID, 0.25)
-	w.release(ButtonS, 8)
-	w.wantVolume(firefox.ID, 1)
+			renamed := firefox
+			renamed.AppName = "Browser tab"
+			w.do(AudioSnapshot{
+				Streams:       []Stream{renamed},
+				StreamVolumes: map[uint32]float64{renamed.ID: tt.serverLevel},
+				Devices:       []Device{goxlr},
+				Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
+			})
+			w.wantVolume(firefox.ID, 0.25)
+			w.release(ButtonS, 8)
+			w.wantVolume(firefox.ID, 1)
+		})
+	}
 }
 
 // A same-session resync reapplies mutes without turning an outside mute into
