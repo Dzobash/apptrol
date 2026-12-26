@@ -1116,27 +1116,65 @@ func startDaemon(t *testing.T, address string) *exec.Cmd {
 	}
 }
 
+// TestIntegration_LED09_LAUNCH13_ReconnectsAfterTheBusRestarts restarts the
+// private bus twice with stableAfter = 0, so every established session counts
+// as stable and each loss re-enables the warning: two WARN system_bus_lost
+// records are expected. This runs the real session(), so it covers its
+// onEstablished call — without that call no session ever counts as
+// established and the second loss would stay at DEBUG (LAUNCH-13, ADR 0024;
+// SVC-12, ADR 0029, #344).
 func TestIntegration_LED09_LAUNCH13_ReconnectsAfterTheBusRestarts(t *testing.T) {
 	requireBus(t)
 	addr := "unix:path=" + filepath.Join(t.TempDir(), "bus")
 	daemon := startDaemon(t, addr)
 	newLogind(t, addr, true)
-	h := run(t, addr)
+
+	logBuf := &syncBuffer{}
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), addr)
+	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+	w.stableAfter = 0 // every established session counts as stable (#344)
+	events := make(chan mixer.Event, 64)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = w.Run(ctx, events); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	h := &harness{t: t, events: events, log: logBuf}
+
 	h.waitScreen(mixer.ScreenUnlocked)
 
+	// First restart: the loss of the established session warns.
 	_ = daemon.Process.Kill()
 	_ = daemon.Wait()
 	h.waitScreen(mixer.ScreenUnknown) // launchers blocked while the bus is gone
+	unreachable := "system bus still unreachable"
+	n0 := strings.Count(h.log.String(), unreachable)
+	h.waitLog(unreachable, n0+1) // the watcher has seen that the bus is down
+	daemon = startDaemon(t, addr)
+	newLogind(t, addr, true)
+	h.waitScreen(mixer.ScreenUnlocked)
+
+	// Second restart: the reconnected session was established and stable too,
+	// so this loss warns again.
+	_ = daemon.Process.Kill()
+	_ = daemon.Wait()
+	h.waitScreen(mixer.ScreenUnknown)
+	n0 = strings.Count(h.log.String(), unreachable)
+	h.waitLog(unreachable, n0+1)
 	startDaemon(t, addr)
 	logind := newLogind(t, addr, true)
 	h.waitScreen(mixer.ScreenUnlocked)
-	for _, want := range []string{"lost the connection to the system bus", "error.type=system_bus_lost",
-		"apptrol.screen.reason=system_bus_lost"} {
+
+	h.waitLog("lost the connection to the system bus; reconnecting", 2)
+	warnCount, debugCount := countSystemBusLost(h.log.String())
+	if warnCount != 2 || debugCount != 0 {
+		t.Errorf("system_bus_lost counts = (%d WARN, %d DEBUG), want (2, 0):\n%s", warnCount, debugCount, h.log.String())
+	}
+	for _, want := range []string{"error.type=system_bus_lost", "apptrol.screen.reason=system_bus_lost"} {
 		if !strings.Contains(h.log.String(), want) {
 			t.Errorf("log lacks %q:\n%s", want, h.log.String())
 		}
 	}
-	// Still listening after the reconnect.
+	// Still listening after the reconnects.
 	logind.prepareForSleep(false)
 	if n := h.count(200 * time.Millisecond); n != 1 {
 		t.Errorf("%d wake-ups after the reconnect, want 1", n)

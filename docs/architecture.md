@@ -1051,6 +1051,8 @@ Apptrol's open raw MIDI file: no disconnect is seen, so the re-send after a conn
   connect. The first loss of an outage is logged at warn (`system_bus_lost`); repeated
   losses are logged at debug, `system bus connection lost again; reconnecting`, with
   `apptrol.retry.delay_s`, until a stable session makes the next loss a warning again.
+  One exception: after `system_bus_unreachable` has already warned, a connection that drops
+  before it is stable logs only at debug.
   After every loss the screen and the seat are reported unknown before the wait, so
   launchers stay blocked and the controller is held as before (LAUNCH-13, SVC-12, #344).
 
