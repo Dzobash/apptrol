@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- Apptrol now logs an error when the access rights of the configuration file
+  change so that it can no longer read it, instead of staying silent until the
+  next save. The last valid configuration stays active, as before
+  (CFG-06, ADR 0013, #344).
 - A slow reply after the first audio snapshot no longer drops the connection.
   After 2 seconds Apptrol logs the timeout and reads the audio state again.
   It reapplies mutes and fixed-device volumes for currently assigned targets,
