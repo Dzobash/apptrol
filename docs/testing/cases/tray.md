@@ -5,7 +5,10 @@ The status tray icon of [ADR 0053](../../adr/0053-status-tray-icon.md) and
 desktop panel shows on KDE Plasma and on GNOME. "The warning icon" and "the problem icon"
 name the two non-normal levels; their drawing is not described here. The cases run on the
 desktop with the controller (KDE Plasma) and in a GNOME virtual machine, against the
-candidate package, and only describe what to run — nothing here is run by the writer.
+candidate package. Stopping the audio server in these cases means
+`systemctl --user stop pipewire-pulse.socket pipewire-pulse.service`: stopping
+`pipewire-pulse` alone does not last, because systemd's socket activation starts it again
+as soon as Apptrol reconnects.
 
 ### TC-TRAY-001 — Starting on KDE Plasma shows the normal icon with the tooltip "Running"; clicking it does nothing; a panel restart brings it back
 
@@ -46,6 +49,8 @@ Scope: release
 - [ ] Run `docs/testing/release-helper.sh mark` and note the time
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] Watch the system tray from the moment Apptrol starts
+- [ ] Wait until the warning icon appears (after about 5 seconds)
+- [ ] Hover over the tray icon
 - [ ] Plug the controller back in
 
 **See & Hear**
@@ -139,12 +144,12 @@ Type: Manual
 Scope: release
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in. To go back after this step: run `systemctl --user start pipewire pipewire-pulse`
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in
 - [ ] Run `docs/testing/release-helper.sh mark` and note the time
-- [ ] Run `systemctl --user stop pipewire pipewire-pulse`
+- [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service` (to go back, run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`)
 - [ ] Wait 3 seconds
 - [ ] Hover over the tray icon
-- [ ] Run `systemctl --user start pipewire pipewire-pulse`
+- [ ] Run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
 - [ ] Wait a few seconds
 
 **See & Hear**
@@ -165,10 +170,13 @@ Type: Manual
 Scope: release
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in. To go back afterwards: run `systemctl --user start pipewire pipewire-pulse` and plug the controller back in
-- [ ] Run `systemctl --user stop pipewire pipewire-pulse`
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in
+- [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service`
+- [ ] Wait 3 seconds, so the problem icon is shown first
 - [ ] Unplug the controller
 - [ ] Hover over the tray icon
+- [ ] To go back: run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
+- [ ] Plug the controller back in
 
 **See & Hear**
 - [ ] The problem icon is shown (the problem wins over the warning)
@@ -196,7 +204,7 @@ Scope: release
 - [ ] Switch the theme to the light variant
 - [ ] Look at the warning icon again
 - [ ] Plug the controller back in
-- [ ] Run `systemctl --user stop pipewire pipewire-pulse`, so the problem icon shows (to go back afterwards, run `systemctl --user start pipewire pipewire-pulse`)
+- [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service`, so the problem icon shows (to go back afterwards, run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`)
 - [ ] Look at the problem icon at the panel's normal size on the light theme
 - [ ] Switch the theme to the dark variant
 - [ ] Look at the problem icon again
