@@ -71,7 +71,11 @@ type guard struct {
 // check returns what to set again, given the current values. It is called
 // with Backend.mu held; expired reports that the guard can be dropped.
 func (g *guard) check(volume float64, muted bool) (setVol *float64, setMute *bool, expired bool) {
-	if time.Now().After(g.until) {
+	return g.checkAt(time.Now(), volume, muted)
+}
+
+func (g *guard) checkAt(now time.Time, volume float64, muted bool) (setVol *float64, setMute *bool, expired bool) {
+	if now.After(g.until) {
 		return nil, nil, true
 	}
 	if g.volume != nil && math.Abs(volume-*g.volume) > 0.005 {
@@ -83,7 +87,8 @@ func (g *guard) check(volume float64, muted bool) (setVol *float64, setMute *boo
 	return setVol, setMute, false
 }
 
-func newGuardNow() *guard { return &guard{until: time.Now().Add(newGuard)} }
+func newGuardAt(now time.Time) *guard { return &guard{until: now.Add(newGuard)} }
+func newGuardNow() *guard             { return newGuardAt(time.Now()) }
 
 // outputRecheck is how long after a volume or mute write within the new-output
 // guard's window the adapter reads the output again. The server answers a
@@ -129,11 +134,14 @@ type volumeWant struct {
 	until  time.Time
 }
 
-// Only the first missed action could have reached the server. Later writes
+// Only the first missed write could have reached the server. Later writes
 // fail fast until the next complete read (SVC-04, INPUT-04, #339).
 type missedVolume struct {
-	first float64
-	sent  bool
+	seq       uint64 // sequence of first missed mixer SetStreamVolume; 0 if only a guard write missed
+	before    float64
+	hasBefore bool
+	first     float64
+	sent      bool
 }
 
 func pruneVolumeWant(q []volumeWant, now time.Time) []volumeWant {
@@ -248,6 +256,13 @@ type Backend struct {
 	// afterHold, if set, runs in sinkEvent between heldMute and the guard's
 	// defense, so a test can end the window there (QA-11, #177); nil in use.
 	afterHold func()
+}
+
+func (b *Backend) nowTime() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
 }
 
 // New returns a Backend. server is a PulseAudio server string; "" uses the
@@ -420,6 +435,7 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 		if err != nil {
 			return err
 		}
+		prevStreams := t.streams
 		t = tracker{streams: map[uint32]mixer.Stream{}, devices: map[uint32]mixer.Device{},
 			muted: map[uint32]bool{}, vol: map[uint32]float64{}, devMute: map[uint32]bool{}, outputs: map[uint32]mixer.Device{}, outMute: map[uint32]bool{},
 			defaultSink: info.DefaultSinkName, defaultSource: info.DefaultSourceName}
@@ -453,9 +469,9 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			outChans[d.Name] = d.Channels
 		}
 		b.cur, b.channels, b.devChans, b.outChans = k, chans, devChans, outChans
-		b.guards, b.devGuard, b.outGuard = map[uint32]*guard{}, map[string]*guard{}, map[string]*guard{}
+		b.devGuard, b.outGuard = map[string]*guard{}, map[string]*guard{}
 		b.muteWant, b.devMuteWant = map[uint32]muteWant{}, map[string]muteWant{}
-		recovery := b.resyncVolumes(streams, reason == "resync")
+		recovery := b.resyncVolumes(streams, prevStreams, reason == "resync")
 		b.outMuteWant = map[string]muteWant{}
 		k.resyncPending.Store(false)
 		b.mu.Unlock()
@@ -665,7 +681,7 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 				b.mu.Lock()
 				b.channels[s.ID] = s.Channels
 				if !known {
-					b.guards[s.ID] = newGuardNow()
+					b.guards[s.ID] = newGuardAt(b.nowTime())
 				}
 				b.mu.Unlock()
 				wasMuted := t.muted[s.ID]
@@ -953,7 +969,7 @@ func (b *Backend) defend(k *conn, s StreamInfo) (defendedVol bool, err error) {
 	b.mu.Lock()
 	if g := b.guards[s.ID]; g != nil {
 		var expired bool
-		if vol, muted, expired = g.check(s.Volume, s.Muted); expired {
+		if vol, muted, expired = g.checkAt(b.nowTime(), s.Volume, s.Muted); expired {
 			delete(b.guards, s.ID)
 		}
 	}
@@ -965,6 +981,9 @@ func (b *Backend) defend(k *conn, s StreamInfo) (defendedVol bool, err error) {
 			logattr.KeyVolume, percent(s.Volume), logattr.KeyWanted, percent(*vol))
 		defendedVol = true
 		if err := b.setStreamVolume(k, s.ID, s.Channels, *vol); err != nil && !IsGone(err) {
+			if isRequestTimeout(err) || (k != nil && k.isPerRequestError(err)) {
+				b.missGuardVolume(s.ID, s.Volume, s.Channels > 0, *vol, isRequestTimeout(err))
+			}
 			return defendedVol, err
 		}
 	}
@@ -1346,7 +1365,7 @@ func (b *Backend) logOutputRead(d SinkInfo, state string) {
 func (b *Backend) outsideStreamMute(id uint32, muted bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if g := b.guards[id]; g != nil && time.Now().Before(g.until) {
+	if g := b.guards[id]; g != nil && b.nowTime().Before(g.until) {
 		return false
 	}
 	return outsideMute(b.muteWant, id, muted)
@@ -1380,25 +1399,50 @@ func (b *Backend) outsideStreamVolume(id uint32, vol float64) bool {
 }
 
 // resyncVolumes consumes the old echo queue and missed writes under wire
-// then mu. The read supersedes all queued notifications. A different level
-// from both possible outcomes of the first write is an outside adjustment
-// and must not be overwritten (SVC-04, PRIO-02, INPUT-04, ADR 0020).
-func (b *Backend) resyncVolumes(streams []StreamInfo, sameSession bool) *mixer.StreamResync {
+// then mu, and preserves unexpired new-stream guards for surviving streams
+// across a same-session resync (keeping the remaining window, no new full
+// window). The read supersedes all queued notifications. A different level
+// from both possible outcomes of the first write proves an outside adjustment
+// unless a control move was missed or the stream is still guarded (SVC-04,
+// PRIO-01, PRIO-02, PRIO-03, INPUT-04, INPUT-06, ADR 0020).
+func (b *Backend) resyncVolumes(streams []StreamInfo, prevStreams map[uint32]mixer.Stream, sameSession bool) *mixer.StreamResync {
+	now := b.nowTime()
+	prevGuards := b.guards
+	b.guards = map[uint32]*guard{}
 	b.volWant = map[uint32][]volumeWant{}
-	previous := b.levels
 	b.levels = streamVolumes(streams)
 	missed := b.missed
 	b.missed = nil
 	if !sameSession {
 		return nil
 	}
-	r := &mixer.StreamResync{Through: b.volumeSeq, Retry: make(map[uint32]bool)}
+	r := &mixer.StreamResync{Through: b.volumeSeq, Streams: make(map[uint32]mixer.ResyncStream)}
 	for _, s := range streams {
+		same := true
+		if prevStreams != nil {
+			old, known := prevStreams[s.ID]
+			same = known && mixer.SameStream(old, s.Stream)
+		}
+		if !same {
+			b.guards[s.ID] = newGuardAt(now)
+			continue
+		}
+		var rs mixer.ResyncStream
+		if g := prevGuards[s.ID]; g != nil && !now.After(g.until) {
+			b.guards[s.ID] = g
+			if g.volume != nil {
+				rs.Guarded = true
+			}
+		}
 		if w, ok := missed[s.ID]; ok {
-			level, known := previous[s.ID]
-			r.Retry[s.ID] = !known || s.Channels == 0 ||
-				math.Abs(s.Volume-level) <= volumeEchoSlack ||
+			rs.Missed = true
+			rs.MissedSince = w.seq
+			rs.Retry = !w.hasBefore || s.Channels == 0 ||
+				math.Abs(s.Volume-w.before) <= volumeEchoSlack ||
 				(w.sent && math.Abs(s.Volume-w.first) <= volumeEchoSlack)
+		}
+		if rs.Guarded || rs.Missed {
+			r.Streams[s.ID] = rs
 		}
 	}
 	return r
@@ -1415,8 +1459,34 @@ func (b *Backend) missVolume(a mixer.SetStreamVolume, sent bool) {
 	if b.missed == nil {
 		b.missed = make(map[uint32]missedVolume)
 	}
-	if _, ok := b.missed[a.StreamID]; !ok {
-		b.missed[a.StreamID] = missedVolume{first: a.Volume, sent: sent}
+	if w, ok := b.missed[a.StreamID]; ok {
+		if w.seq == 0 {
+			w.seq = b.volumeSeq
+			b.missed[a.StreamID] = w
+		}
+		return
+	}
+	before, hasBefore := b.levels[a.StreamID]
+	b.missed[a.StreamID] = missedVolume{
+		seq:       b.volumeSeq,
+		before:    before,
+		hasBefore: hasBefore,
+		first:     a.Volume,
+		sent:      sent,
+	}
+}
+
+func (b *Backend) missGuardVolume(id uint32, before float64, hasBefore bool, want float64, sent bool) {
+	if b.missed == nil {
+		b.missed = make(map[uint32]missedVolume)
+	}
+	if _, ok := b.missed[id]; !ok {
+		b.missed[id] = missedVolume{
+			before:    before,
+			hasBefore: hasBefore,
+			first:     want,
+			sent:      sent,
+		}
 	}
 }
 

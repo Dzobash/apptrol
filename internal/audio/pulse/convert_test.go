@@ -333,7 +333,7 @@ func TestINPUT04_LateOwnVolumeEchoesDoNotCorruptTalkOver(t *testing.T) {
 			streams := []StreamInfo{{Stream: s, Channels: 2, Volume: level}}
 			snap := Snapshot(streams, nil, nil, "", "")
 			snap.StreamVolumes = streamVolumes(streams)
-			snap.Resync = b.resyncVolumes(streams, true)
+			snap.Resync = b.resyncVolumes(streams, nil, true)
 			b.cur.resyncPending.Store(false)
 			return snap
 		}

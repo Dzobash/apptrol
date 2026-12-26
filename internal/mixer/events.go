@@ -102,14 +102,35 @@ type AudioSnapshot struct {
 	DefaultInput  string // server's default capture device (INPUT-09, ADR 0038)
 }
 
-// StreamResync distinguishes writes that may need retrying from changes
-// outside Apptrol. Through is the last stream volume action handled before
-// the read. Later actions can overtake a snapshot in the event queue (SVC-04).
+// StreamResync reconciles surviving streams after a full re-read on the same
+// connection. Through is the last stream volume action handled before the read;
+// later actions can overtake a queued snapshot (SVC-04).
+//
+// After a resync, stream volume priority is:
+//
+//	control move > guard > outside change > talk-over step
 type StreamResync struct {
 	Through uint64
-	// Only missed actions have entries. False means the read proves an
-	// outside adjustment, even if it matches a later skipped action.
-	Retry map[uint32]bool
+	// Streams holds per-stream facts needed to reconcile surviving streams.
+	// Streams without a missed write or an active guard are absent.
+	Streams map[uint32]ResyncStream
+}
+
+// ResyncStream describes what the audio adapter observed for one surviving
+// stream across a resync (SVC-04, PRIO-01, PRIO-02, PRIO-03, INPUT-04, INPUT-06).
+type ResyncStream struct {
+	// MissedSince is the sequence number of the first missed mixer
+	// SetStreamVolume for this stream, or 0 if no mixer write was missed.
+	MissedSince uint64
+	// Guarded reports that the stream is still inside its new-stream guard
+	// window with a wanted volume (PRIO-03).
+	Guarded bool
+	// Missed reports that a write for this stream (from the mixer or the
+	// new-stream guard) was missed before the read.
+	Missed bool
+	// Retry reports that the read level matches either the pre-stall level or
+	// the first sent write, so no outside change was proved (PRIO-02).
+	Retry bool
 }
 
 // AudioLost reports that the audio adapter started or a connection ended.

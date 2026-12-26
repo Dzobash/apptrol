@@ -80,6 +80,7 @@ type streamInfo struct {
 	level      float64
 	levelKnown bool
 	volumeSeq  uint64
+	controlSeq uint64 // sequence of the last control move (or its retry) on this stream (SVC-04, PRIO-01)
 	// restore is the volume to return the stream to when talk-over ends (or
 	// its level rises), and restoreSet says whether talk-over owns that
 	// return. It is set only when talk-over ducks the stream or when its
@@ -435,6 +436,7 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 					s.restore, s.restoreSet = 0, false
 					m.setStreamVolume(a, s, vol) // CTRL-02, CTRL-04
 				}
+				s.controlSeq = s.volumeSeq
 			}
 		}
 		if m.talkingOver() {
@@ -1133,6 +1135,7 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 	oldTarget := info.target
 	newTarget := m.matchStream(s)
 	if newIdentity {
+		info.controlSeq = 0
 		// Another stream has the id now: carry over talk-over's pending
 		// restore only for a resync or in-place rename of the same target
 		// whose volume still matches what Apptrol wrote (INPUT-04, #291).
@@ -1253,19 +1256,31 @@ func (m *Mixer) applyVolumes(a *actions, after talkOverState) {
 	}
 }
 
-// resyncStream reconciles a surviving stream on the same connection. The
-// mixer has already handled any controls moved during the stall. Retry only
-// their final result, never an intermediate duck or the slider position in
-// place of the earlier level (SVC-04, INPUT-04, INPUT-06, PRIO-02, ADR 0020).
+// resyncStream reconciles a surviving stream on the same connection using
+// one priority rule: control move > guard > outside change > talk-over step.
+// The mixer has already handled any controls moved during the stall; later
+// writes overtake a queued snapshot (SVC-04, PRIO-01, PRIO-02, PRIO-03,
+// INPUT-04, INPUT-06, ADR 0020).
 func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before talkOverState) {
 	actual, known := e.StreamVolumes[s.ID]
 	goal, wanted := s.level, s.levelKnown
+	controlWon := false
 	if s.volumeSeq <= e.Resync.Through && known {
 		// If a write overtook this snapshot, its older read cannot tell us
-		// anything about the result. Otherwise prefer the fresh outside level.
-		retry, missed := e.Resync.Retry[s.ID]
-		changed := !wanted || math.Abs(actual-goal) > levelSlack
-		if s.target == "" || !retry && (missed || changed) {
+		// anything about the result.
+		rs := e.Resync.Streams[s.ID]
+		controlMove := rs.MissedSince > 0 && s.controlSeq >= rs.MissedSince
+		outside := !rs.Retry && (rs.Missed || !wanted || math.Abs(actual-goal) > levelSlack)
+		switch {
+		case s.target == "":
+			goal, wanted = actual, true
+			s.restore, s.restoreSet = 0, false
+		case controlMove:
+			controlWon = true
+		case rs.Guarded:
+			// Inside the new-stream guard window: keep the wanted level and
+			// any talk-over restore instead of taking over the server restore.
+		case outside:
 			goal, wanted = actual, true
 			s.restore, s.restoreSet = 0, false
 		}
@@ -1290,6 +1305,9 @@ func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before 
 	}
 	if wanted && (!s.levelKnown || math.Abs(s.level-goal) > levelSlack) {
 		m.setStreamVolume(a, s, goal)
+		if controlWon {
+			s.controlSeq = s.volumeSeq
+		}
 	}
 	s.muteKnown = false
 	m.applyStreamMute(a, s)

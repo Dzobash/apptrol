@@ -677,12 +677,17 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   output balance (OUT-15), reapplies mutes and sets known volumes on fixed inputs
   and outputs. A control following the default input or output sets volume only
   on a move (INPUT-09, OUT-03, ADR 0038). A missed move needs another move.
-  For streams still present, the read replaces old echo expectations. If a volume
-  write timed out, either the previous level or the attempted level can be on the
-  server. In either case the mixer applies only the latest missed change, preserving
-  the volume to restore after talk-over. A different level counts as an outside
-  change. A write made after the read takes precedence over that queued snapshot
-  (INPUT-04, INPUT-06, PRIO-02, ADR 0020).
+  For streams still present, the read replaces old echo expectations and keeps
+  unexpired new-stream guards for the rest of their original 3 s window (no new
+  full window); a timed-out guard write is also recorded as missed. Volume
+  reconciliation after a resync follows one priority rule:
+  **control move > guard > outside change > talk-over step**. If a missed write
+  is not a control move and the stream is not guarded, either the previous level
+  or the first sent level can be on the server; in either case the mixer retries
+  only the latest missed talk-over step, preserving the volume to restore after
+  talk-over, while any other level counts as an outside change. A write made
+  after the read takes precedence over that queued snapshot (PRIO-01, PRIO-02,
+  PRIO-03, INPUT-04, INPUT-06, ADR 0020).
 - A server refusal during event handling or resync also schedules a resync, as
   does an inconsistent output channel layout during guard defense. The first
   such failure or timeout logs one WARN (`audio_change_failed` or
@@ -700,8 +705,9 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
 - PipeWire (WirePlumber) remembers each app's volume and mute and restores them when the
   app starts again — also when Apptrol is not running. Apptrol therefore sets the mute of
   every stream it controls explicitly, and ends solo on shutdown (SVC-07).
-  **Known limit:** if Apptrol quits with solo on while the audio server is slow,
-  the final unmute can fail and leave other apps muted.
+  **Known limit:** if Apptrol quits with solo or talk-over active while the audio server
+  is slow, the final unmute or volume restore can fail and leave apps muted or at the
+  talk-over level.
 
 ## Desktop access
 

@@ -609,52 +609,55 @@ func TestSVC04_TalkOverResync(t *testing.T) {
 		w.wantVolume(spotify.ID, 0.25)
 		return w
 	}
-	snapshot := func(level float64, retry bool) AudioSnapshot {
+	snapshot := func(level float64, rs ResyncStream) AudioSnapshot {
+		streams := map[uint32]ResyncStream{}
+		if rs.Missed || rs.Guarded {
+			streams[spotify.ID] = rs
+		}
 		return AudioSnapshot{
 			Streams:       []Stream{spotify},
 			StreamVolumes: map[uint32]float64{spotify.ID: level},
 			Devices:       []Device{goxlr, webcam},
-			Resync:        &StreamResync{Through: ^uint64(0), Retry: map[uint32]bool{spotify.ID: retry}},
+			Resync:        &StreamResync{Through: ^uint64(0), Streams: streams},
 		}
 	}
 	t.Run("release while stalled", func(t *testing.T) {
 		w := start(t)
 		w.release(ButtonS, 8)
-		w.do(snapshot(0.25, true))
+		w.do(snapshot(0.25, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: true}))
 		w.wantVolume(spotify.ID, 0.50)
 	})
 	t.Run("release already applied", func(t *testing.T) {
 		w := start(t)
 		w.release(ButtonS, 8)
-		w.do(snapshot(0.50, true))
+		w.do(snapshot(0.50, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: true}))
 		w.noVolumeFor(spotify.ID)
 	})
 	t.Run("outside adjustment beats missed release", func(t *testing.T) {
 		w := start(t)
 		w.release(ButtonS, 8)
-		w.do(snapshot(0.07, false))
+		w.do(snapshot(0.07, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: false}))
 		w.noVolumeFor(spotify.ID)
 		w.press(ButtonS, 8)
 		w.noVolumeFor(spotify.ID)
 	})
 	t.Run("resync loses microphone", func(t *testing.T) {
 		w := start(t)
-		snap := snapshot(0.25, false)
-		snap.Resync.Retry = nil // the duck succeeded before the stall
+		snap := snapshot(0.25, ResyncStream{}) // the duck succeeded before the stall
 		snap.Devices = nil
 		w.do(snap)
 		w.wantVolume(spotify.ID, 0.50)
 	})
 	t.Run("outside adjustment matches skipped duck", func(t *testing.T) {
 		w := start(t)
-		w.do(snapshot(0.25, false)) // no duck was sent, the user set 25 %
+		w.do(snapshot(0.25, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: false})) // no duck was sent, the user set 25 %
 		w.release(ButtonS, 8)
 		w.noVolumeFor(spotify.ID)
 	})
 	t.Run("missed lower level", func(t *testing.T) {
 		w := start(t)
 		w.press(ButtonS, 7)
-		w.do(snapshot(0.25, true))
+		w.do(snapshot(0.25, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: true}))
 		w.wantVolume(spotify.ID, 0.10)
 		w.release(ButtonS, 7)
 		w.wantVolume(spotify.ID, 0.25)
@@ -664,8 +667,9 @@ func TestSVC04_TalkOverResync(t *testing.T) {
 	t.Run("missed higher level", func(t *testing.T) {
 		w := start(t)
 		w.press(ButtonS, 7)
+		first := w.m.volumeSeq
 		w.release(ButtonS, 7)
-		w.do(snapshot(0.10, true))
+		w.do(snapshot(0.10, ResyncStream{Missed: true, MissedSince: first, Retry: true}))
 		w.wantVolume(spotify.ID, 0.25)
 		w.release(ButtonS, 8)
 		w.wantVolume(spotify.ID, 0.50)
@@ -673,14 +677,39 @@ func TestSVC04_TalkOverResync(t *testing.T) {
 	t.Run("move during stall", func(t *testing.T) {
 		w := start(t)
 		w.move(Slider, 1, 13)
-		w.do(snapshot(0.25, true))
+		w.do(snapshot(0.25, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: true}))
 		w.wantVolume(spotify.ID, 13.0/127)
 		w.release(ButtonS, 8)
 		w.wantVolume(spotify.ID, 13.0/127)
 	})
+	t.Run("move during stall beats outside level", func(t *testing.T) {
+		w := start(t)
+		w.move(Slider, 1, 13)
+		w.do(snapshot(1.0, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: false}))
+		w.wantVolume(spotify.ID, 13.0/127)
+		w.release(ButtonS, 8)
+		w.noVolumeFor(spotify.ID)
+	})
+	t.Run("guarded new stream beats restored level during talk-over", func(t *testing.T) {
+		w := twoTalkOverInputs(t, 10)
+		w.move(Slider, 1, 76) // ~60 %
+		w.press(ButtonS, 8)   // talk-over 25 %
+		newStream := Stream{ID: 99, AppName: spotify.AppName}
+		w.do(StreamAdded{Stream: newStream, Volume: 0.50, VolumeKnown: true})
+		w.wantVolume(newStream.ID, 0.25)
+		w.do(AudioSnapshot{
+			Streams:       []Stream{spotify, newStream},
+			StreamVolumes: map[uint32]float64{spotify.ID: 0.25, newStream.ID: 0.80},
+			Devices:       []Device{goxlr, webcam},
+			Resync:        &StreamResync{Through: ^uint64(0), Streams: map[uint32]ResyncStream{newStream.ID: {Guarded: true}}},
+		})
+		w.wantVolume(newStream.ID, 0.25)
+		w.release(ButtonS, 8)
+		w.wantVolume(newStream.ID, 76.0/127)
+	})
 	t.Run("start overtakes queued read", func(t *testing.T) {
 		w := start(t)
-		snap := snapshot(0.50, false)
+		snap := snapshot(0.50, ResyncStream{Missed: true, MissedSince: w.m.volumeSeq, Retry: false})
 		snap.Resync.Through = 0
 		w.do(snap)
 		w.noVolumeFor(spotify.ID)
@@ -690,8 +719,7 @@ func TestSVC04_TalkOverResync(t *testing.T) {
 	t.Run("new stream during stall", func(t *testing.T) {
 		w := start(t)
 		newStream := Stream{ID: 45, AppName: spotify.AppName}
-		snap := snapshot(0.25, false)
-		snap.Resync.Retry = nil
+		snap := snapshot(0.25, ResyncStream{})
 		snap.Streams = append(snap.Streams, newStream)
 		snap.StreamVolumes[newStream.ID] = 0.45
 		w.do(snap)

@@ -73,11 +73,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A slow reply after the first audio snapshot no longer drops the connection.
   After 2 seconds Apptrol logs the timeout and reads the audio state again.
-  It retries missed changes such as a microphone mute. A control that follows
-  the default input or output sets its volume only when moved, so move it again
-  if the change was missed. A blocked socket write still ends the connection
-  after 2 seconds. Reconnect waits grow from 500 ms to 5 seconds and reset after
-  5 seconds of stable operation (SVC-04, INPUT-09, OUT-03, #339).
+  It reapplies mutes and fixed-device volumes for currently assigned targets,
+  and retries missed control moves and new-stream guards; a missed unmute of
+  an input or output that is no longer assigned after a default-device change
+  is not retried, and a control that follows the default input or output sets
+  its volume only when moved, so move it again if the change was missed. A
+  blocked socket write still ends the connection after 2 seconds. Reconnect
+  waits grow from 500 ms to 5 seconds and reset after 5 seconds of stable
+  operation (SVC-04, PRIO-01, PRIO-03, INPUT-09, OUT-03, #339).
 - Talk-over no longer makes an app louder when it starts, changes level, or ends.
   Each stream it turns down returns to its earlier volume unless its control moved
   or its volume changed outside Apptrol meanwhile, and quiet streams stay untouched.

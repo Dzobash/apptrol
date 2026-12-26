@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"slices"
 	"strings"
@@ -551,8 +552,9 @@ func TestSVC04_StreamWritesAcrossResync(t *testing.T) {
 				t.Fatalf("second write = %v, want ErrNotConnected", err)
 			}
 			s := StreamInfo{Stream: mixer.Stream{ID: 7}, Volume: tc.read, Channels: 2}
-			r := b.resyncVolumes([]StreamInfo{s}, true)
-			if r.Through != 2 || r.Retry[7] != tc.retry || len(b.missed) != 0 {
+			r := b.resyncVolumes([]StreamInfo{s}, nil, true)
+			rs := r.Streams[7]
+			if r.Through != 2 || !rs.Missed || rs.MissedSince != 1 || rs.Retry != tc.retry || len(b.missed) != 0 {
 				t.Fatalf("recovery = %+v, missed = %v", r, b.missed)
 			}
 			// A queued notification reads the same level as the snapshot.
@@ -1809,4 +1811,1060 @@ func TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync(t *testing.T) {
 	if !finalMute.Load() {
 		t.Fatal("server did not receive final SetSourceMute(true); mic was left live")
 	}
+}
+
+func (p *fakePulsePeer) replySpotifySinkInput(seq, id uint32, vol float64) error {
+	var body []byte
+	addStr := func(s string) {
+		if s == "" {
+			body = append(body, 'N')
+			return
+		}
+		body = append(body, 't')
+		body = append(body, s...)
+		body = append(body, 0)
+	}
+	addU32 := func(v uint32) {
+		body = append(body, 'L')
+		body = binary.BigEndian.AppendUint32(body, v)
+	}
+	addU64 := func(v uint64) {
+		body = append(body, 'U')
+		body = binary.BigEndian.AppendUint64(body, v)
+	}
+	addBool := func(b bool) {
+		if b {
+			body = append(body, '1')
+		} else {
+			body = append(body, '0')
+		}
+	}
+	const appName = "Spotify"
+	cv := channelVolumes(2, vol)
+	addU32(id)                     // SinkInputIndex
+	addStr(appName)                // MediaName
+	addU32(proto.Undefined)        // ModuleIndex
+	addU32(proto.Undefined)        // ClientIndex
+	addU32(0)                      // SinkIndex
+	body = append(body, 'a', 3, 2) // SampleSpec: s16le, 2 ch, 48000 Hz
+	body = binary.BigEndian.AppendUint32(body, 48000)
+	body = append(body, 'm', 2, 1, 2) // ChannelMap: 2 ch
+	body = append(body, 'v', 2)       // ChannelVolumes: 2 ch
+	body = binary.BigEndian.AppendUint32(body, uint32(cv[0]))
+	body = binary.BigEndian.AppendUint32(body, uint32(cv[1]))
+	addU64(0)          // SinkInputLatency
+	addU64(0)          // SinkLatency
+	addStr("copy")     // ResampleMethod
+	addStr("pipewire") // Driver
+	addBool(false)     // Muted (ver >= 11)
+	// PropList (ver >= 13)
+	body = append(body, 'P')
+	addStr("application.name")
+	nameBytes := append([]byte(appName), 0)
+	addU32(uint32(len(nameBytes)))
+	body = append(body, 'x')
+	body = binary.BigEndian.AppendUint32(body, uint32(len(nameBytes)))
+	body = append(body, nameBytes...)
+	body = append(body, 'N') // end of PropList
+	addBool(false)           // Corked (ver >= 19)
+	addBool(true)            // VolumeReadable (ver >= 20)
+	addBool(true)            // VolumeWritable (ver >= 20)
+	// FormatInfo (ver >= 21): tag 'f', encoding 'B'+byte, PropList 'P'+'N'
+	body = append(body, 'f', 'B', 1, 'P', 'N')
+	return p.writeReply(seq, body)
+}
+
+func parseSetSinkInputVolume(rest []byte) (id uint32, vol float64, err error) {
+	// 'L' + uint32(index) + 'v' + uint8(channels) + channels*uint32
+	if len(rest) < 7 || rest[0] != 'L' || rest[5] != 'v' {
+		return 0, 0, fmt.Errorf("unexpected SetSinkInputVolume payload %x", rest)
+	}
+	id = binary.BigEndian.Uint32(rest[1:5])
+	ch := int(rest[6])
+	if ch == 0 || len(rest) < 7+ch*4 {
+		return 0, 0, fmt.Errorf("short SetSinkInputVolume payload %x", rest)
+	}
+	cv := make(proto.ChannelVolumes, ch)
+	for i := range ch {
+		cv[i] = proto.Volume(binary.BigEndian.Uint32(rest[7+i*4 : 11+i*4]))
+	}
+	return id, fromChannelVolumes(cv), nil
+}
+
+// A control move missed during a stall wins over the level read by the resync,
+// with and without talk-over, while a missed talk-over step still gives way to
+// an outside adjustment (SVC-04, PRIO-01, PRIO-02, INPUT-04, INPUT-06, #339).
+func TestSVC04_ControlMoveDuringStallBeatsOutsideChange(t *testing.T) {
+	const streamID = uint32(42)
+	const vol10 = 13.0 / 127 // ~10.2 %
+	const vol60 = 76.0 / 127 // ~59.8 %
+
+	newSetup := func() mixer.Setup {
+		return mixer.Setup{
+			Layout: "default",
+			Targets: map[string]mixer.Target{
+				"spotify": {ID: "spotify", Name: "Spotify", Kind: mixer.App, Match: []string{"spotify"}},
+				"mic":     {ID: "mic", Name: "Mic", Kind: mixer.Input, Match: []string{"mic"}, TalkOverVolume: 25},
+			},
+			Assignments: map[mixer.Control]string{
+				{Kind: mixer.Slider, Column: 1}: "spotify",
+				{Kind: mixer.Slider, Column: 8}: "mic",
+			},
+			Buttons: map[mixer.LED]mixer.Button{
+				{Button: mixer.ButtonS, Column: 8}: {Mode: mixer.ModeTalkOver},
+			},
+		}
+	}
+
+	applyVolume := func(t *testing.T, b *Backend, acts []mixer.Action) (float64, bool, error) {
+		t.Helper()
+		var (
+			got float64
+			set bool
+			err error
+		)
+		for _, a := range acts {
+			switch a := a.(type) {
+			case mixer.SetStreamVolume:
+				got, set = a.Volume, true
+				err = b.Apply(a)
+			case mixer.SetStreamMute, mixer.SetDeviceMute, mixer.SetDeviceVolume, mixer.KeepDevice, mixer.ReleaseDevice:
+				_ = b.Apply(a)
+			}
+		}
+		return got, set, err
+	}
+
+	startLive := func(t *testing.T, talkOver bool, startVal int) (
+		b *Backend, m *mixer.Mixer, out chan mixer.Event,
+		setServerVol func(float64), getServerVol func() float64,
+		dropNextRead func(), dropNextWrite func(), notify func(),
+		cleanup func(),
+	) {
+		t.Helper()
+		ln, server := listenFakePulse(t, "tcp")
+		b = New(quietLog(), server)
+		b.retryMin, b.retryMax = 20*time.Millisecond, 100*time.Millisecond
+
+		var (
+			srvMu       sync.Mutex
+			peerWriteMu sync.Mutex
+			srvVol      = 0.50
+			dropRead    bool
+			dropWrite   bool
+			peerDone    = make(chan error, 1)
+			peerReadyCh = make(chan *fakePulsePeer, 1)
+		)
+		withPeerWrite := func(fn func() error) error {
+			peerWriteMu.Lock()
+			defer peerWriteMu.Unlock()
+			return fn()
+		}
+		setServerVol = func(v float64) {
+			srvMu.Lock()
+			srvVol = v
+			srvMu.Unlock()
+		}
+		getServerVol = func() float64 {
+			srvMu.Lock()
+			defer srvMu.Unlock()
+			return srvVol
+		}
+		dropNextRead = func() {
+			srvMu.Lock()
+			dropRead = true
+			srvMu.Unlock()
+		}
+		dropNextWrite = func() {
+			srvMu.Lock()
+			dropWrite = true
+			srvMu.Unlock()
+		}
+
+		go func() {
+			peer, err := acceptFakePulse(ln)
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			defer func() { _ = peer.close() }()
+			if err := peer.completeHandshake(); err != nil {
+				peerDone <- err
+				return
+			}
+			peerReadyCh <- peer
+			for {
+				op, seq, rest, err := peer.readRequest()
+				if err != nil {
+					peerDone <- nil
+					return
+				}
+				switch op {
+				case proto.OpSubscribe:
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetServerInfo:
+					if err := withPeerWrite(func() error { return peer.replyServerInfo(seq, "PipeWire", "1.6.0", "sink-1", "mic") }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSourceInfoList:
+					if err := withPeerWrite(func() error { return peer.replyMicSource(seq, false) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSinkInfoList:
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSinkInputInfoList:
+					srvMu.Lock()
+					v := srvVol
+					srvMu.Unlock()
+					if err := withPeerWrite(func() error { return peer.replySpotifySinkInput(seq, streamID, v) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSinkInputInfo:
+					srvMu.Lock()
+					drop := dropRead
+					dropRead = false
+					v := srvVol
+					srvMu.Unlock()
+					if drop {
+						continue // withhold reply so read times out
+					}
+					if err := withPeerWrite(func() error { return peer.replySpotifySinkInput(seq, streamID, v) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpSetSinkInputVolume:
+					gotID, v, err := parseSetSinkInputVolume(rest)
+					if err != nil {
+						peerDone <- err
+						return
+					}
+					if gotID != streamID {
+						peerDone <- fmt.Errorf("SetSinkInputVolume id = %d, want %d", gotID, streamID)
+						return
+					}
+					srvMu.Lock()
+					drop := dropWrite
+					dropWrite = false
+					if !drop {
+						srvVol = v
+					}
+					srvMu.Unlock()
+					if drop {
+						continue // withhold reply so write times out
+					}
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpSetSinkInputMute, proto.OpSetSourceMute, proto.OpSetSourceVolume:
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				default:
+					peerDone <- fmt.Errorf("unexpected op %d", op)
+					return
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		out = make(chan mixer.Event, 32)
+		runDone := make(chan error, 1)
+		go func() {
+			runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
+				k, err := dial(ctx, srv)
+				if err != nil {
+					return nil, err
+				}
+				k.setTimeout(35 * time.Millisecond)
+				return k, nil
+			}, b.session)
+		}()
+
+		peer := <-peerReadyCh
+		notify = func() {
+			if err := withPeerWrite(func() error { return peer.sendSubscribeEvent(proto.EventSinkSinkInput|proto.EventChange, streamID) }); err != nil {
+				t.Errorf("sendSubscribeEvent: %v", err)
+			}
+		}
+
+		m = mixer.New(newSetup(), mixer.State{
+			Positions: map[mixer.Control]int{{Kind: mixer.Slider, Column: 1}: startVal},
+		})
+		<-out // AudioLost
+		snap1 := <-out
+		if _, _, err := applyVolume(t, b, m.Handle(snap1)); err != nil {
+			t.Fatalf("initial snapshot apply: %v", err)
+		}
+		if talkOver {
+			if _, _, err := applyVolume(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8})); err != nil {
+				t.Fatalf("talk-over start apply: %v", err)
+			}
+		}
+
+		cleanup = func() {
+			cancel()
+			if err := <-runDone; !errors.Is(err, context.Canceled) {
+				t.Errorf("runWith = %v, want context.Canceled", err)
+			}
+			if err := <-peerDone; err != nil {
+				t.Errorf("peer: %v", err)
+			}
+		}
+		return b, m, out, setServerVol, getServerVol, dropNextRead, dropNextWrite, notify, cleanup
+	}
+
+	waitResync := func(t *testing.T, out chan mixer.Event) mixer.AudioSnapshot {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-out:
+				if s, ok := ev.(mixer.AudioSnapshot); ok && s.Resync != nil {
+					return s
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for resync AudioSnapshot")
+			}
+		}
+	}
+
+	waitPending := func(t *testing.T, b *Backend) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			b.mu.Lock()
+			k := b.cur
+			b.mu.Unlock()
+			if k != nil && k.resyncPending.Load() {
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for resyncPending")
+	}
+
+	t.Run("without talk-over", func(t *testing.T) {
+		b, m, out, setSrv, getSrv, dropRead, _, notify, cleanup := startLive(t, false, 38)
+		defer cleanup()
+
+		// Outside program sets 100 %; notification read times out.
+		setSrv(1.0)
+		dropRead()
+		notify()
+		waitPending(t, b)
+
+		// User pulls slider to 10 % during the stall.
+		_, set, err := applyVolume(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 13}))
+		if !set || !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("stalled slider move: set=%v err=%v, want set=true ErrNotConnected", set, err)
+		}
+
+		snap := waitResync(t, out)
+		got, set, err := applyVolume(t, b, m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol10) > 1e-4 {
+			t.Fatalf("resync volume = %v (set=%v), want %.4f (10 %%)", got, set, vol10)
+		}
+		if sv := getSrv(); math.Abs(sv-vol10) > 1e-4 {
+			t.Fatalf("server volume = %.4f, want %.4f", sv, vol10)
+		}
+	})
+
+	t.Run("during talk-over slider below limit", func(t *testing.T) {
+		b, m, out, setSrv, getSrv, dropRead, _, notify, cleanup := startLive(t, true, 38)
+		defer cleanup()
+
+		setSrv(1.0)
+		dropRead()
+		notify()
+		waitPending(t, b)
+
+		_, set, err := applyVolume(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 13}))
+		if !set || !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("stalled slider move: set=%v err=%v, want set=true ErrNotConnected", set, err)
+		}
+
+		snap := waitResync(t, out)
+		got, set, err := applyVolume(t, b, m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol10) > 1e-4 {
+			t.Fatalf("resync volume during talk-over = %v (set=%v), want %.4f (10 %%, not 25 %%)", got, set, vol10)
+		}
+		if sv := getSrv(); math.Abs(sv-vol10) > 1e-4 {
+			t.Fatalf("server volume during talk-over = %.4f, want %.4f", sv, vol10)
+		}
+
+		// Releasing talk-over must keep 10 %, never return to 100 %.
+		relVol, relSet, err := applyVolume(t, b, m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+		if err != nil {
+			t.Fatalf("talk-over release apply: %v", err)
+		}
+		if relSet && math.Abs(relVol-vol10) > 1e-4 {
+			t.Fatalf("talk-over release set %.4f, want %.4f (not 100 %%)", relVol, vol10)
+		}
+		if sv := getSrv(); math.Abs(sv-vol10) > 1e-4 {
+			t.Fatalf("server volume after talk-over release = %.4f, want %.4f", sv, vol10)
+		}
+	})
+
+	t.Run("during talk-over slider above limit", func(t *testing.T) {
+		b, m, out, setSrv, getSrv, dropRead, _, notify, cleanup := startLive(t, true, 38)
+		defer cleanup()
+
+		setSrv(1.0)
+		dropRead()
+		notify()
+		waitPending(t, b)
+
+		// User moves slider to 60 % during talk-over (25 %): capped at 25 %, restore 60 %.
+		_, set, err := applyVolume(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 76}))
+		if !set || !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("stalled slider move: set=%v err=%v, want set=true ErrNotConnected", set, err)
+		}
+
+		snap := waitResync(t, out)
+		got, set, err := applyVolume(t, b, m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-0.25) > 1e-4 {
+			t.Fatalf("resync volume during talk-over = %v (set=%v), want 0.25", got, set)
+		}
+
+		relVol, relSet, err := applyVolume(t, b, m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+		if err != nil {
+			t.Fatalf("talk-over release apply: %v", err)
+		}
+		if !relSet || math.Abs(relVol-vol60) > 1e-4 {
+			t.Fatalf("talk-over release = %.4f (set=%v), want %.4f (60 %%, not 100 %%)", relVol, relSet, vol60)
+		}
+		if sv := getSrv(); math.Abs(sv-vol60) > 1e-4 {
+			t.Fatalf("server volume after release = %.4f, want %.4f", sv, vol60)
+		}
+	})
+
+	t.Run("control move write times out while outside level present", func(t *testing.T) {
+		b, m, out, setSrv, getSrv, _, dropWrite, _, cleanup := startLive(t, false, 38)
+		defer cleanup()
+
+		setSrv(1.0)
+		dropWrite()
+		_, set, err := applyVolume(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 13}))
+		if !set || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timed-out slider move: set=%v err=%v, want set=true DeadlineExceeded", set, err)
+		}
+
+		snap := waitResync(t, out)
+		got, set, err := applyVolume(t, b, m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol10) > 1e-4 {
+			t.Fatalf("resync volume = %v (set=%v), want %.4f", got, set, vol10)
+		}
+		if sv := getSrv(); math.Abs(sv-vol10) > 1e-4 {
+			t.Fatalf("server volume = %.4f, want %.4f", sv, vol10)
+		}
+	})
+
+	t.Run("double stall keeps missed control move", func(t *testing.T) {
+		b, m, out, setSrv, getSrv, dropRead, dropWrite, notify, cleanup := startLive(t, false, 38)
+		defer cleanup()
+
+		setSrv(1.0)
+		dropRead()
+		notify()
+		waitPending(t, b)
+
+		_, _, err := applyVolume(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 13}))
+		if !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("stalled move err = %v, want ErrNotConnected", err)
+		}
+
+		// Resync 1 retries 10 %, but THAT retry write also times out.
+		snap1 := waitResync(t, out)
+		dropWrite()
+		got1, set1, err1 := applyVolume(t, b, m.Handle(snap1))
+		if !set1 || math.Abs(got1-vol10) > 1e-4 || !errors.Is(err1, context.DeadlineExceeded) {
+			t.Fatalf("resync 1 retry: got=%.4f set=%v err=%v, want %.4f DeadlineExceeded", got1, set1, err1, vol10)
+		}
+
+		// Resync 2 still sees 100 % on server and must still apply 10 %.
+		snap2 := waitResync(t, out)
+		got2, set2, err2 := applyVolume(t, b, m.Handle(snap2))
+		if err2 != nil {
+			t.Fatalf("resync 2 apply: %v", err2)
+		}
+		if !set2 || math.Abs(got2-vol10) > 1e-4 {
+			t.Fatalf("resync 2 volume = %v (set=%v), want %.4f", got2, set2, vol10)
+		}
+		if sv := getSrv(); math.Abs(sv-vol10) > 1e-4 {
+			t.Fatalf("server volume = %.4f, want %.4f", sv, vol10)
+		}
+	})
+
+	t.Run("missed talk-over step still gives way to outside change", func(t *testing.T) {
+		b, m, out, setSrv, getSrv, _, dropWrite, _, cleanup := startLive(t, false, 76)
+		defer cleanup()
+
+		// Talk-over press times out; outside program sets 15 %.
+		dropWrite()
+		_, set, err := applyVolume(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+		if !set || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timed-out talk-over: set=%v err=%v, want set=true DeadlineExceeded", set, err)
+		}
+		setSrv(0.15)
+
+		snap := waitResync(t, out)
+		got, set, err := applyVolume(t, b, m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if set {
+			t.Fatalf("resync overwrote outside 15 %% with %.4f", got)
+		}
+		relVol, relSet, err := applyVolume(t, b, m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+		if err != nil {
+			t.Fatalf("release apply: %v", err)
+		}
+		if relSet {
+			t.Fatalf("talk-over release overwrote outside 15 %% with %.4f", relVol)
+		}
+		if sv := getSrv(); math.Abs(sv-0.15) > 1e-4 {
+			t.Fatalf("server volume = %.4f, want 0.15", sv)
+		}
+	})
+}
+
+// A new stream still inside its 3 s guard window keeps its wanted level across
+// a resync (timed-out guard read, timed-out guard write, timed-out first write
+// with a third server level, or event overflow) and stays guarded only for the
+// rest of the original window (SVC-04, PRIO-03, INPUT-06, #339).
+func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
+	const streamID = uint32(77)
+	const vol30 = 38.0 / 127 // ~29.9 %
+	const vol60 = 76.0 / 127 // ~59.8 %
+
+	newSetup := func() mixer.Setup {
+		return mixer.Setup{
+			Layout: "default",
+			Targets: map[string]mixer.Target{
+				"spotify": {ID: "spotify", Name: "Spotify", Kind: mixer.App, Match: []string{"spotify"}},
+				"mic":     {ID: "mic", Name: "Mic", Kind: mixer.Input, Match: []string{"mic"}, TalkOverVolume: 25},
+			},
+			Assignments: map[mixer.Control]string{
+				{Kind: mixer.Slider, Column: 1}: "spotify",
+				{Kind: mixer.Slider, Column: 8}: "mic",
+			},
+			Buttons: map[mixer.LED]mixer.Button{
+				{Button: mixer.ButtonS, Column: 8}: {Mode: mixer.ModeTalkOver},
+			},
+		}
+	}
+
+	applyAll := func(t *testing.T, b *Backend, acts []mixer.Action) (float64, bool, error) {
+		t.Helper()
+		var (
+			got float64
+			set bool
+			err error
+		)
+		for _, a := range acts {
+			switch a := a.(type) {
+			case mixer.SetStreamVolume:
+				got, set = a.Volume, true
+				err = b.Apply(a)
+			case mixer.SetStreamMute, mixer.SetDeviceMute, mixer.SetDeviceVolume, mixer.KeepDevice, mixer.ReleaseDevice:
+				_ = b.Apply(a)
+			}
+		}
+		return got, set, err
+	}
+
+	type harness struct {
+		b            *Backend
+		m            *mixer.Mixer
+		out          chan mixer.Event
+		clock        *pulseClock
+		sendEvent    func(proto.SubscriptionEventType, uint32) error
+		releaseWait  chan struct{}
+		waitCh       chan time.Duration
+		setStream    func(present bool, vol float64)
+		dropNextRead func()
+		dropNextWrt  func()
+		writeCh      chan float64
+		cleanup      func()
+	}
+
+	startHarness := func(t *testing.T, sliderVal int, talkOver bool) *harness {
+		t.Helper()
+		ln, server := listenFakePulse(t, "tcp")
+		b := New(quietLog(), server)
+		b.retryMin, b.retryMax = 500*time.Millisecond, 5*time.Second
+
+		clock := newPulseClock()
+		b.now = clock.now
+		waitCh := make(chan time.Duration, 8)
+		releaseWait := make(chan struct{}, 8)
+		b.after = func(d time.Duration) <-chan time.Time {
+			clock.mu.Lock()
+			tNow := clock.cur.Add(d)
+			clock.cur = tNow
+			clock.mu.Unlock()
+			waitCh <- d
+			ch := make(chan time.Time, 1)
+			go func() {
+				<-releaseWait
+				ch <- tNow
+			}()
+			return ch
+		}
+
+		var (
+			srvMu       sync.Mutex
+			peerWriteMu sync.Mutex
+			hasStream   bool
+			srvVol      = 0.50
+			dropRead    bool
+			dropWrite   bool
+			peerDone    = make(chan error, 1)
+			peerReady   = make(chan *fakePulsePeer, 1)
+			writeCh     = make(chan float64, 16)
+		)
+		withPeerWrite := func(fn func() error) error {
+			peerWriteMu.Lock()
+			defer peerWriteMu.Unlock()
+			return fn()
+		}
+
+		go func() {
+			peer, err := acceptFakePulse(ln)
+			if err != nil {
+				peerDone <- err
+				return
+			}
+			defer func() { _ = peer.close() }()
+			if err := peer.completeHandshake(); err != nil {
+				peerDone <- err
+				return
+			}
+			peerReady <- peer
+			for {
+				op, seq, rest, err := peer.readRequest()
+				if err != nil {
+					peerDone <- nil
+					return
+				}
+				switch op {
+				case proto.OpSubscribe:
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetServerInfo:
+					if err := withPeerWrite(func() error { return peer.replyServerInfo(seq, "PipeWire", "1.6.0", "sink-1", "mic") }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSourceInfoList:
+					if err := withPeerWrite(func() error { return peer.replyMicSource(seq, false) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSinkInfoList:
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSinkInputInfoList:
+					srvMu.Lock()
+					present, v := hasStream, srvVol
+					srvMu.Unlock()
+					if !present {
+						if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+							peerDone <- err
+							return
+						}
+					} else if err := withPeerWrite(func() error { return peer.replySpotifySinkInput(seq, streamID, v) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpGetSinkInputInfo:
+					srvMu.Lock()
+					drop := dropRead
+					dropRead = false
+					v := srvVol
+					srvMu.Unlock()
+					if drop {
+						continue
+					}
+					if err := withPeerWrite(func() error { return peer.replySpotifySinkInput(seq, streamID, v) }); err != nil {
+						peerDone <- err
+						return
+					}
+				case proto.OpSetSinkInputVolume:
+					gotID, v, err := parseSetSinkInputVolume(rest)
+					if err != nil {
+						peerDone <- err
+						return
+					}
+					if gotID != streamID {
+						peerDone <- fmt.Errorf("SetSinkInputVolume id = %d, want %d", gotID, streamID)
+						return
+					}
+					srvMu.Lock()
+					drop := dropWrite
+					dropWrite = false
+					if !drop {
+						srvVol = v
+					}
+					srvMu.Unlock()
+					if drop {
+						continue
+					}
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+					writeCh <- v
+				case proto.OpSetSinkInputMute, proto.OpSetSourceMute, proto.OpSetSourceVolume:
+					if err := withPeerWrite(func() error { return peer.replyEmpty(seq) }); err != nil {
+						peerDone <- err
+						return
+					}
+				default:
+					peerDone <- fmt.Errorf("unexpected op %d", op)
+					return
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		out := make(chan mixer.Event, 32)
+		runDone := make(chan error, 1)
+		go func() {
+			runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
+				k, err := dial(ctx, srv)
+				if err != nil {
+					return nil, err
+				}
+				k.setTimeout(35 * time.Millisecond)
+				return k, nil
+			}, b.session)
+		}()
+
+		peer := <-peerReady
+		m := mixer.New(newSetup(), mixer.State{
+			Positions: map[mixer.Control]int{{Kind: mixer.Slider, Column: 1}: sliderVal},
+		})
+		<-out // AudioLost
+		snap1 := <-out
+		_, _, _ = applyAll(t, b, m.Handle(snap1))
+		if talkOver {
+			_, _, _ = applyAll(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+		}
+
+		return &harness{
+			b:     b,
+			m:     m,
+			out:   out,
+			clock: clock,
+			sendEvent: func(ev proto.SubscriptionEventType, idx uint32) error {
+				return withPeerWrite(func() error { return peer.sendSubscribeEvent(ev, idx) })
+			},
+			releaseWait: releaseWait,
+			waitCh:      waitCh,
+			writeCh:     writeCh,
+			setStream: func(present bool, vol float64) {
+				srvMu.Lock()
+				hasStream, srvVol = present, vol
+				srvMu.Unlock()
+			},
+			dropNextRead: func() {
+				srvMu.Lock()
+				dropRead = true
+				srvMu.Unlock()
+			},
+			dropNextWrt: func() {
+				srvMu.Lock()
+				dropWrite = true
+				srvMu.Unlock()
+			},
+			cleanup: func() {
+				cancel()
+				close(releaseWait)
+				if err := <-runDone; !errors.Is(err, context.Canceled) {
+					t.Errorf("runWith = %v, want context.Canceled", err)
+				}
+				if err := <-peerDone; err != nil {
+					t.Errorf("peer: %v", err)
+				}
+			},
+		}
+	}
+
+	appear := func(t *testing.T, h *harness, failFirstWrite bool) {
+		t.Helper()
+		h.setStream(true, 0.50)
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventNew, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent(new): %v", err)
+		}
+		var ev mixer.Event
+		select {
+		case ev = <-h.out:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for StreamAdded")
+		}
+		if _, ok := ev.(mixer.StreamAdded); !ok {
+			t.Fatalf("ev = %#v, want StreamAdded", ev)
+		}
+		if failFirstWrite {
+			h.dropNextWrt()
+		}
+		_, set, err := applyAll(t, h.b, h.m.Handle(ev))
+		if !set {
+			t.Fatal("StreamAdded did not emit SetStreamVolume")
+		}
+		if failFirstWrite {
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("first write err = %v, want DeadlineExceeded", err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("first write apply: %v", err)
+		}
+		select {
+		case <-h.writeCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first server write")
+		}
+	}
+
+	waitResyncSnap := func(t *testing.T, h *harness, triggerWait bool) mixer.AudioSnapshot {
+		t.Helper()
+		if triggerWait {
+			select {
+			case <-h.waitCh:
+				h.releaseWait <- struct{}{}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for resync backoff")
+			}
+		}
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-h.out:
+				if s, ok := ev.(mixer.AudioSnapshot); ok && s.Resync != nil {
+					return s
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for resync AudioSnapshot")
+			}
+		}
+	}
+
+	// Verify guard defends before original 3 s deadline and expires afterwards (no new full window).
+	checkRemainingWindow := func(t *testing.T, h *harness, wantVol float64, elapsedSoFar time.Duration) {
+		t.Helper()
+		// Advance to 2.5 s from stream appearance (still inside original 3 s window).
+		if d := 2500*time.Millisecond - elapsedSoFar; d > 0 {
+			h.clock.advance(d)
+		}
+		h.setStream(true, 0.80)
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent(inside window): %v", err)
+		}
+		select {
+		case v := <-h.writeCh:
+			if math.Abs(v-wantVol) > 1e-4 {
+				t.Fatalf("guard rewrite inside remaining window = %.4f, want %.4f", v, wantVol)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("guard did not defend stream inside remaining window after resync")
+		}
+
+		// Advance past original 3 s window (3.5 s from stream appearance; would still be
+		// inside a new 3 s window if resync had reset it!).
+		h.clock.advance(time.Second)
+		h.setStream(true, 0.85)
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent(past window): %v", err)
+		}
+		select {
+		case ev := <-h.out:
+			vc, ok := ev.(mixer.StreamVolumeChanged)
+			if !ok || math.Abs(vc.Volume-0.85) > 1e-4 {
+				t.Fatalf("ev past window = %#v, want StreamVolumeChanged(0.85)", ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("guard did not expire at original 3 s deadline (window was reset)")
+		}
+	}
+
+	t.Run("timed-out guard read", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, false)
+
+		h.clock.advance(time.Second) // t = 1.0 s
+		h.setStream(true, 0.80)
+		h.dropNextRead()
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+
+		snap := waitResyncSnap(t, h, true) // clock advances +0.5 s -> t = 1.5 s
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol30) > 1e-4 {
+			t.Fatalf("resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
+		}
+		<-h.writeCh
+		checkRemainingWindow(t, h, vol30, 1500*time.Millisecond)
+	})
+
+	t.Run("timed-out guard write", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, false)
+
+		h.clock.advance(time.Second) // t = 1.0 s
+		h.setStream(true, 0.80)
+		h.dropNextWrt() // defend's write times out
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+
+		snap := waitResyncSnap(t, h, true) // t = 1.5 s
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol30) > 1e-4 {
+			t.Fatalf("resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
+		}
+		<-h.writeCh
+		checkRemainingWindow(t, h, vol30, 1500*time.Millisecond)
+	})
+
+	t.Run("timed-out guard write whose resync lands after window", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, false)
+
+		h.clock.advance(2800 * time.Millisecond) // t = 2.8 s (inside window)
+		h.setStream(true, 0.80)
+		h.dropNextWrt() // defend starts inside window and times out
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+
+		snap := waitResyncSnap(t, h, true) // t = 3.3 s (past 3 s window)
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol30) > 1e-4 {
+			t.Fatalf("resync volume after timed-out guard write = %v (set=%v), want %.4f", got, set, vol30)
+		}
+		<-h.writeCh
+	})
+
+	t.Run("timed-out first write and server restores third level", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, true) // first write (30 %) times out
+
+		// Server restores a third level (80 %, neither initial 50 % nor 30 %).
+		h.clock.advance(time.Second) // t = 1.0 s
+		h.setStream(true, 0.80)
+
+		snap := waitResyncSnap(t, h, true) // t = 1.5 s
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol30) > 1e-4 {
+			t.Fatalf("resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
+		}
+		<-h.writeCh
+		checkRemainingWindow(t, h, vol30, 1500*time.Millisecond)
+	})
+
+	t.Run("event overflow inside guard window", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, false)
+
+		h.clock.advance(time.Second) // t = 1.0 s
+		h.setStream(true, 0.80)
+		// Trigger an overflow resync without any slow request.
+		h.b.mu.Lock()
+		k := h.b.cur
+		h.b.mu.Unlock()
+		k.overflow.Store(true)
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+
+		snap := waitResyncSnap(t, h, false) // immediate resync at t = 1.0 s
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol30) > 1e-4 {
+			t.Fatalf("overflow resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
+		}
+		<-h.writeCh
+		checkRemainingWindow(t, h, vol30, time.Second)
+	})
+
+	t.Run("during talk-over returns to control position", func(t *testing.T) {
+		h := startHarness(t, 76, true) // slider at 60 %, talk-over active at 25 %
+		defer h.cleanup()
+		appear(t, h, false) // sets 25 %, restore = 60 %
+
+		h.clock.advance(time.Second)
+		h.setStream(true, 0.80)
+		h.dropNextRead()
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+
+		snap := waitResyncSnap(t, h, true)
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-0.25) > 1e-4 {
+			t.Fatalf("resync volume during talk-over = %v (set=%v), want 0.25", got, set)
+		}
+		<-h.writeCh
+
+		relVol, relSet, err := applyAll(t, h.b, h.m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+		if err != nil {
+			t.Fatalf("talk-over release apply: %v", err)
+		}
+		if !relSet || math.Abs(relVol-vol60) > 1e-4 {
+			t.Fatalf("talk-over release = %.4f (set=%v), want %.4f (60 %%, not restored 80 %%)", relVol, relSet, vol60)
+		}
+	})
 }

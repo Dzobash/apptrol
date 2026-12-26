@@ -208,7 +208,9 @@ Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
 `TestSVC04_TimedOutWriteTriggersResyncAndReappliesMicMute`,
 `TestSVC04_FrozenPeerWriteDeadlineEndsSessionAndUnblocksCancel`,
 `TestSVC04_PartialSlownessBacksOffResyncUntilStable`,
-`TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync`, and
+`TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync`,
+`TestSVC04_ControlMoveDuringStallBeatsOutsideChange`,
+`TestSVC04_NewStreamGuardSurvivesResync`, and
 `TestSVC04_ReconnectBacksOffUntilSessionIsStable` in
 `internal/audio/pulse/timeout_test.go`, plus `TestSVC04_InvalidOutputLayoutIsLocal`
 in `internal/audio/pulse/output_balance_test.go` and `TestSVC04_TalkOverResync`
