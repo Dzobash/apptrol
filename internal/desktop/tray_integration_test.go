@@ -105,7 +105,7 @@ func checkItem(t *testing.T, all map[string]dbus.Variant, st TrayStatus) {
 	if tip.Title != "Apptrol" || tip.Text != st.Text || tip.IconName != "" || len(tip.IconPixmap) != 0 {
 		t.Errorf("ToolTip = %+v, want Apptrol: %q", tip, st.Text)
 	}
-	want, err := trayPixmaps(st.Level.badge())
+	want, err := trayPixmaps(st.Level.image())
 	if err != nil {
 		t.Fatal(err)
 	}

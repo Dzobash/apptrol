@@ -222,10 +222,10 @@ shows the highest active severity. Cleared when the fault clears or is supersede
 menu, no click action, no dependence of the notification on the tray. The Status line
 (SVC-13) is unchanged.
 
-- **Level (D1, decided 2026-12-25: Option A):** **`Warning`** (yellow triangle "!",
-  `Status = Active`). The controller is connected and audio controls still work; only
+- **Level (D1, decided 2026-12-25: Option A):** **`Warning`** (the amber tile's dark
+  "!", `Status = Active`). The controller is connected and audio controls still work; only
   LED frame delivery is failing.
-  - *Rejected alternative (D1 B):* **`Problem`** (red circle "×",
+  - *Rejected alternative (D1 B):* **`Problem`** (the red tile's white "×",
     `Status = NeedsAttention`). *Cost:* pulls the tray icon into view and flags the
     service red even though audio controls keep working and section 4 protects
     deliberate microphone opens.

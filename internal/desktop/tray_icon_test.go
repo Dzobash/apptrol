@@ -38,34 +38,34 @@ func TestTRAY04_TheEmbeddedPNGsMatchTheBrandOriginals(t *testing.T) {
 // order and the a(iiay) data length, and that every call returns fresh memory
 // (TRAY-04, ADR 0053 §4).
 func TestTRAY04_PixmapsComeIn16_24_32Order(t *testing.T) {
-	for _, badge := range []trayBadge{trayBadgeNone, trayBadgeWarning, trayBadgeProblem} {
-		pixmaps, err := trayPixmaps(badge)
+	for _, img := range []trayImage{trayImageNormal, trayImageWarning, trayImageProblem} {
+		pixmaps, err := trayPixmaps(img)
 		if err != nil {
-			t.Fatalf("badge %d: %v", badge, err)
+			t.Fatalf("image %d: %v", img, err)
 		}
 		if len(pixmaps) != len(trayIconSizes) {
-			t.Fatalf("badge %d: got %d pixmaps, want %d", badge, len(pixmaps), len(trayIconSizes))
+			t.Fatalf("image %d: got %d pixmaps, want %d", img, len(pixmaps), len(trayIconSizes))
 		}
 		for k, s := range trayIconSizes {
 			pm := pixmaps[k]
 			if pm.Width != int32(s.pixels) || pm.Height != int32(s.pixels) {
-				t.Errorf("badge %d: pixmap %d is %dx%d, want %dx%d", badge, k, pm.Width, pm.Height, s.pixels, s.pixels)
+				t.Errorf("image %d: pixmap %d is %dx%d, want %dx%d", img, k, pm.Width, pm.Height, s.pixels, s.pixels)
 			}
 			if want := int(pm.Width) * int(pm.Height) * 4; len(pm.Data) != want {
-				t.Errorf("badge %d: pixmap %d holds %d bytes, want %d", badge, k, len(pm.Data), want)
+				t.Errorf("image %d: pixmap %d holds %d bytes, want %d", img, k, len(pm.Data), want)
 			}
 		}
 	}
 
 	// A pixmap must share no memory with a later result: the tray keeps the
 	// pixmaps of a level while it already serves the next one.
-	first, err := trayPixmaps(trayBadgeNone)
+	first, err := trayPixmaps(trayImageNormal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := first[0].Data[0]
 	first[0].Data[0]++
-	again, err := trayPixmaps(trayBadgeNone)
+	again, err := trayPixmaps(trayImageNormal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +74,86 @@ func TestTRAY04_PixmapsComeIn16_24_32Order(t *testing.T) {
 	}
 }
 
+// trayPixel returns the pixmap's pixel at (x, y) as straight (not
+// premultiplied) NRGBA, the way IconPixmap data must hold it (TRAY-04, ADR
+// 0053 §4).
+func trayPixel(pm trayPixmap, x, y int) color.NRGBA {
+	i := (y*int(pm.Width) + x) * 4
+	return color.NRGBA{A: pm.Data[i], R: pm.Data[i+1], G: pm.Data[i+2], B: pm.Data[i+3]}
+}
+
 // trayStraight returns m's pixel at (x, y) as straight (not premultiplied)
 // NRGBA, the way IconPixmap data must hold it (TRAY-04, ADR 0053 §4).
 func trayStraight(m image.Image, x, y int) color.NRGBA {
 	return color.NRGBAModel.Convert(m.At(x, y)).(color.NRGBA)
+}
+
+// TestTRAY04_TheNormalImageIsTheUntouchedMark checks, at all three sizes,
+// that the normal image is the brand PNG itself, pixel for pixel and laid
+// out as A, R, G, B in network byte order (TRAY-04, ADR 0053 §4).
+func TestTRAY04_TheNormalImageIsTheUntouchedMark(t *testing.T) {
+	pixmaps, err := trayPixmaps(trayImageNormal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, s := range trayIconSizes {
+		encoded, err := trayIconPNGs.ReadFile(s.file)
+		if err != nil {
+			t.Fatalf("read the embedded %s: %v", s.file, err)
+		}
+		decoded, err := png.Decode(bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatalf("decode the embedded %s: %v", s.file, err)
+		}
+		pm := pixmaps[k]
+		for y := 0; y < s.pixels; y++ {
+			for x := 0; x < s.pixels; x++ {
+				c := trayStraight(decoded, x, y)
+				want := [4]byte{c.A, c.R, c.G, c.B}
+				i := (y*s.pixels + x) * 4
+				var got [4]byte
+				copy(got[:], pm.Data[i:i+4])
+				if got != want {
+					t.Errorf("%s: pixel (%d,%d) holds %v, want the PNG's A,R,G,B %v (TRAY-04)", s.file, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestTRAY04_DataIsStraightARGBInNetworkByteOrder proves the encoding bites
+// where a premultiplied one would differ: the mark's rounded corners have a
+// half-transparent pixel at every size, and its pixmap bytes keep the
+// straight color, not the alpha-scaled one (TRAY-04, ADR 0053 §4).
+func TestTRAY04_DataIsStraightARGBInNetworkByteOrder(t *testing.T) {
+	pixmaps, err := trayPixmaps(trayImageNormal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, s := range trayIconSizes {
+		encoded, err := trayIconPNGs.ReadFile(s.file)
+		if err != nil {
+			t.Fatalf("read the embedded %s: %v", s.file, err)
+		}
+		decoded, err := png.Decode(bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatalf("decode the embedded %s: %v", s.file, err)
+		}
+		hx, hy, ok := trayHalfTransparent(decoded)
+		if !ok {
+			t.Fatalf("%s: no half-transparent pixel to prove the straight encoding", s.file)
+		}
+		straight := trayStraight(decoded, hx, hy)
+		premultiplied, _, _, _ := decoded.At(hx, hy).RGBA()
+		if uint8(premultiplied>>8) == straight.R {
+			t.Fatalf("%s: the test pixel's premultiplied and straight red are equal; the check cannot bite", s.file)
+		}
+		pm := pixmaps[k]
+		i := (hy*s.pixels + hx) * 4
+		if pm.Data[i+1] != straight.R {
+			t.Errorf("%s: the half-transparent pixel's red is %02x, premultiplied; want the straight %02x (TRAY-04)", s.file, pm.Data[i+1], straight.R)
+		}
+	}
 }
 
 // trayHalfTransparent returns the coordinates of a pixel of m whose alpha is
@@ -96,100 +172,135 @@ func trayHalfTransparent(m image.Image) (x, y int, ok bool) {
 	return 0, 0, false
 }
 
-// TestTRAY04_DataIsStraightARGBInNetworkByteOrder checks the pixmap bytes
-// against the decoded PNG: per pixel the bytes A, R, G, B in network byte
-// order, straight and not premultiplied (TRAY-04, ADR 0053 §4). The check
-// bites on a half-transparent pixel, where a premultiplied conversion would
-// scale the color channels down with the alpha.
-func TestTRAY04_DataIsStraightARGBInNetworkByteOrder(t *testing.T) {
-	pixmaps, err := trayPixmaps(trayBadgeNone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k, s := range trayIconSizes {
-		encoded, err := trayIconPNGs.ReadFile(s.file)
-		if err != nil {
-			t.Fatalf("read the embedded %s: %v", s.file, err)
-		}
-		decoded, err := png.Decode(bytes.NewReader(encoded))
-		if err != nil {
-			t.Fatalf("decode the embedded %s: %v", s.file, err)
-		}
-		pm := pixmaps[k]
-		for y := 0; y < s.pixels; y++ {
-			for x := 0; x < s.pixels; x++ {
-				c := trayStraight(decoded, x, y)
-				i := (y*s.pixels + x) * 4
-				want := [4]byte{c.A, c.R, c.G, c.B}
-				var got [4]byte
-				copy(got[:], pm.Data[i:i+4])
-				if got != want {
-					t.Errorf("%s: pixel (%d,%d) holds %v, want A,R,G,B %v (TRAY-04)", s.file, x, y, got, want)
-				}
-			}
-		}
-
-		// The explicit half-transparent proof: the mark's rounded corners
-		// have such pixels in every size.
-		hx, hy, ok := trayHalfTransparent(decoded)
-		if !ok {
-			t.Fatalf("%s: no half-transparent pixel to prove the straight encoding", s.file)
-		}
-		straight := trayStraight(decoded, hx, hy)
-		premultiplied, _, _, _ := decoded.At(hx, hy).RGBA()
-		if uint8(premultiplied>>8) == straight.R {
-			t.Fatalf("%s: the test pixel's premultiplied and straight red are equal; the check cannot bite", s.file)
-		}
-		i := (hy*s.pixels + hx) * 4
-		if pm.Data[i+1] != straight.R {
-			t.Errorf("%s: the half-transparent pixel's red is %02x, premultiplied; want the straight %02x (TRAY-04)", s.file, pm.Data[i+1], straight.R)
-		}
-	}
-}
-
-// TestTRAY04_TheBadgeStaysInsideTheBottomRightQuarter checks that drawing a
-// badge changes only the mark's bottom-right quarter, so the icon itself is
-// recognizable at every level (TRAY-04, ADR 0053 §4).
-func TestTRAY04_TheBadgeStaysInsideTheBottomRightQuarter(t *testing.T) {
-	plain, err := trayPixmaps(trayBadgeNone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	badged := map[trayBadge][]trayPixmap{
-		trayBadgeWarning: mustTrayPixmaps(t, trayBadgeWarning),
-		trayBadgeProblem: mustTrayPixmaps(t, trayBadgeProblem),
-	}
-	for k, s := range trayIconSizes {
-		for badge, pixmaps := range badged {
+// TestTRAY04_TheTileCoversTheIconAndItsCornersAreTransparent checks drawing
+// D's tile at every size and in both problem states: the tile covers the
+// whole icon — every pixel outside the four rounded corners is fully opaque
+// — and the corners are transparent, anti-aliased from fully transparent at
+// the icon's corner pixels (TRAY-04, ADR 0053 §4).
+func TestTRAY04_TheTileCoversTheIconAndItsCornersAreTransparent(t *testing.T) {
+	for _, img := range []trayImage{trayImageWarning, trayImageProblem} {
+		pixmaps := mustTrayPixmaps(t, img)
+		for k, s := range trayIconSizes {
+			pm := pixmaps[k]
+			grid := trayTileGrids[s.pixels]
+			sharp := 0 // corner pixels with a partial alpha, one per corner at least
 			for y := 0; y < s.pixels; y++ {
 				for x := 0; x < s.pixels; x++ {
-					if x >= s.pixels/2 && y >= s.pixels/2 {
-						continue // the badge's quarter
+					a := trayPixel(pm, x, y).A
+					if !trayInCornerZone(x, y, s.pixels, grid.radius) {
+						if a != 0xff {
+							t.Errorf("image %d, %d px: pixel (%d,%d) outside the corners has alpha %02x, want ff: the tile must cover the icon (TRAY-04)", img, s.pixels, x, y, a)
+						}
+						continue
 					}
-					i := (y*s.pixels + x) * 4
-					if !bytes.Equal(plain[k].Data[i:i+4], pixmaps[k].Data[i:i+4]) {
-						t.Errorf("%d px, badge %d: pixel (%d,%d) outside the quarter changed (TRAY-04)", s.pixels, badge, x, y)
+					if a > 0 && a < 0xff {
+						sharp++
 					}
+				}
+			}
+			if sharp == 0 {
+				t.Errorf("image %d, %d px: no anti-aliased corner pixel; the tile's corners are not rounded (TRAY-04)", img, s.pixels)
+			}
+			for _, c := range [][2]int{{0, 0}, {s.pixels - 1, 0}, {0, s.pixels - 1}, {s.pixels - 1, s.pixels - 1}} {
+				if a := trayPixel(pm, c[0], c[1]).A; a != 0 {
+					t.Errorf("image %d, %d px: the corner pixel (%d,%d) has alpha %02x, want 0: outside the tile nothing is drawn (TRAY-04)", img, s.pixels, c[0], c[1], a)
 				}
 			}
 		}
 	}
 }
 
-// TestTRAY04_WarningAndProblemDifferByShape compares the badges' masks — the
-// pixels each changes against the plain mark — not their colors: the two
-// levels must be told apart by shape alone, for color-blind users and at
-// 16 px (TRAY-04, ADR 0053 §4). Identical masks would mean the badges differ
-// only by color, so each mask must have pixels the other lacks.
+// trayInCornerZone reports whether the pixel (x, y) is one the tile's corner
+// arcs can cut: only such a pixel may carry a partial alpha.
+func trayInCornerZone(x, y, s int, r float64) bool {
+	far := float64(s) - r
+	return (float64(x) < r || float64(x)+1 > far) &&
+		(float64(y) < r || float64(y)+1 > far)
+}
+
+// TestTRAY04_TheTileAndSignUseTheExactColours checks the served pixels
+// against the palette, at every size and in both problem states: the hole
+// shows the tile, the sign and the logo carry the ink, and an anti-aliased
+// corner pixel keeps the tile's undimmed color under a partial alpha —
+// straight ARGB32, not premultiplied (TRAY-04, ADR 0053 §4).
+func TestTRAY04_TheTileAndSignUseTheExactColours(t *testing.T) {
+	for _, img := range []trayImage{trayImageWarning, trayImageProblem} {
+		tile, ink := trayTileWarning, trayInkWarning
+		if img == trayImageProblem {
+			tile, ink = trayTileProblem, trayInkProblem
+		}
+		pixmaps := mustTrayPixmaps(t, img)
+		for k, s := range trayIconSizes {
+			pm := pixmaps[k]
+			grid := trayTileGrids[s.pixels]
+
+			// The button frame's hole shows the tile.
+			for y := grid.hole.y; y < grid.hole.y+grid.hole.h; y++ {
+				for x := grid.hole.x; x < grid.hole.x+grid.hole.w; x++ {
+					if c := trayPixel(pm, x, y); c != tile {
+						t.Errorf("image %d, %d px: the hole's pixel (%d,%d) is %v, want the tile %v (TRAY-04)", img, s.pixels, x, y, c, tile)
+					}
+				}
+			}
+
+			// The top edge's middle carries the tile's color.
+			mid := s.pixels / 2
+			if c := trayPixel(pm, mid, 0); c != tile {
+				t.Errorf("image %d, %d px: the tile's top-edge pixel is %v, want %v (TRAY-04)", img, s.pixels, c, tile)
+			}
+
+			// The sign's center carries the ink: the "!"'s bar for Warning,
+			// the "×"'s center for Problem.
+			sign := grid.bang[0]
+			if img == trayImageProblem {
+				sign = trayRect{x: int(grid.cross.cx), y: int(grid.cross.cy), w: 1, h: 1}
+			}
+			if c := trayPixel(pm, sign.x, sign.y); c != ink {
+				t.Errorf("image %d, %d px: the sign's pixel (%d,%d) is %v, want the ink %v (TRAY-04)", img, s.pixels, sign.x, sign.y, c, ink)
+			}
+
+			// A rounded corner's partial pixel keeps the tile's undimmed
+			// color with a partial alpha: straight, not premultiplied.
+			found := false
+		corner:
+			for _, corner := range [][2]float64{{0, 0}, {float64(s.pixels), 0}, {0, float64(s.pixels)}, {float64(s.pixels), float64(s.pixels)}} {
+				for dy := -3; dy <= 3; dy++ {
+					for dx := -3; dx <= 3; dx++ {
+						x, y := int(corner[0])+dx, int(corner[1])+dy
+						if x < 0 || y < 0 || x >= s.pixels || y >= s.pixels {
+							continue
+						}
+						c := trayPixel(pm, x, y)
+						if c.A > 0 && c.A < 0xff {
+							found = true
+							if c.R != tile.R || c.G != tile.G || c.B != tile.B {
+								t.Errorf("image %d, %d px: the corner pixel (%d,%d) is %v, premultiplied; want the tile's color %v with alpha %02x (TRAY-04)", img, s.pixels, x, y, c, tile, c.A)
+							}
+							break corner
+						}
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("image %d, %d px: no partially transparent corner pixel to prove the straight encoding", img, s.pixels)
+			}
+		}
+	}
+}
+
+// TestTRAY04_WarningAndProblemDifferByShape compares the signs' ink masks —
+// the pixels each level draws in its ink color — not the tiles' colors:
+// the two levels must be told apart by shape alone, for color-blind users
+// and at 16 px (TRAY-04, ADR 0053 §4). Identical masks would mean the signs
+// differ only by color, so each mask must have pixels the other lacks.
 func TestTRAY04_WarningAndProblemDifferByShape(t *testing.T) {
-	plain := mustTrayPixmaps(t, trayBadgeNone)
-	warning := mustTrayPixmaps(t, trayBadgeWarning)
-	problem := mustTrayPixmaps(t, trayBadgeProblem)
+	warning := mustTrayPixmaps(t, trayImageWarning)
+	problem := mustTrayPixmaps(t, trayImageProblem)
 	for k, s := range trayIconSizes {
-		warningMask := trayChangedPixels(plain[k], warning[k])
-		problemMask := trayChangedPixels(plain[k], problem[k])
+		warningMask := trayInkMask(warning[k], trayInkWarning)
+		problemMask := trayInkMask(problem[k], trayInkProblem)
 		if len(warningMask) == 0 || len(problemMask) == 0 {
-			t.Fatalf("%d px: a badge changed no pixel; nothing was drawn (TRAY-04)", s.pixels)
+			t.Fatalf("%d px: a sign drew no ink; nothing was drawn (TRAY-04)", s.pixels)
 		}
 		var onlyWarning, onlyProblem int
 		for p := range warningMask {
@@ -203,43 +314,43 @@ func TestTRAY04_WarningAndProblemDifferByShape(t *testing.T) {
 			}
 		}
 		if onlyWarning == 0 || onlyProblem == 0 {
-			t.Errorf("%d px: the badges' masks are the same; they differ only by color, not by shape (TRAY-04)", s.pixels)
+			t.Errorf("%d px: the signs' masks are the same; they differ only by color, not by shape (TRAY-04)", s.pixels)
 		}
 	}
 }
 
-// trayChangedPixels returns the pixels whose bytes differ between the two
-// pixmaps — a shape mask that ignores color.
-func trayChangedPixels(a, b trayPixmap) map[int]bool {
+// trayInkMask returns the pixels of pm that carry the ink color, as a shape
+// mask that ignores the tile.
+func trayInkMask(pm trayPixmap, ink color.NRGBA) map[int]bool {
 	mask := make(map[int]bool)
-	for i := range a.Data {
-		if a.Data[i] != b.Data[i] {
-			mask[i/4] = true
+	for p := 0; p < len(pm.Data); p += 4 {
+		if pm.Data[p] == ink.A && pm.Data[p+1] == ink.R && pm.Data[p+2] == ink.G && pm.Data[p+3] == ink.B {
+			mask[p/4] = true
 		}
 	}
 	return mask
 }
 
-// TestTRAY04_AnUnknownBadgeIsAnError keeps an unknown level from silently
-// serving the plain mark, which would hide a problem (TRAY-04).
-func TestTRAY04_AnUnknownBadgeIsAnError(t *testing.T) {
-	for _, badge := range []trayBadge{-1, 3, 42} {
-		pixmaps, err := trayPixmaps(badge)
+// TestTRAY04_AnUnknownImageIsAnError keeps an unknown level from silently
+// serving the normal image, which would hide a problem (TRAY-04).
+func TestTRAY04_AnUnknownImageIsAnError(t *testing.T) {
+	for _, img := range []trayImage{-1, 3, 42} {
+		pixmaps, err := trayPixmaps(img)
 		if err == nil {
-			t.Errorf("badge %d: want an error for an unknown badge", badge)
+			t.Errorf("image %d: want an error for an unknown image", img)
 		}
 		if pixmaps != nil {
-			t.Errorf("badge %d: want no pixmaps with the error", badge)
+			t.Errorf("image %d: want no pixmaps with the error", img)
 		}
 	}
 }
 
 // mustTrayPixmaps is the tests' trayPixmaps.
-func mustTrayPixmaps(t *testing.T, badge trayBadge) []trayPixmap {
+func mustTrayPixmaps(t *testing.T, img trayImage) []trayPixmap {
 	t.Helper()
-	pixmaps, err := trayPixmaps(badge)
+	pixmaps, err := trayPixmaps(img)
 	if err != nil {
-		t.Fatalf("badge %d: %v", badge, err)
+		t.Fatalf("image %d: %v", img, err)
 	}
 	return pixmaps
 }

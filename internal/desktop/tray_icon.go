@@ -11,18 +11,19 @@ import (
 )
 
 // The status tray icon's images (TRAY-04, ADR 0053 §4): the mark at 16, 24 and
-// 32 px, with the problem badges drawn over the bottom-right quarter. This
-// file has no D-Bus code; the StatusNotifierItem that serves the pixmaps is
-// built on top of it later (ADR 0053 §5).
+// 32 px, and, for the two problem states, drawing D, "logo + sign": a full
+// rounded tile with the simplified logo and the level's sign. This file has
+// no D-Bus code; the StatusNotifierItem that serves the pixmaps is built on
+// top of it later (ADR 0053 §5).
 
-// trayBadge is the tray icon's level: the plain mark, the mark with a warning
-// badge or the mark with a problem badge (ADR 0053 §2).
-type trayBadge int
+// trayImage is the tray icon's image: the plain mark, the warning tile or
+// the problem tile (ADR 0053 §2, §4).
+type trayImage int
 
 const (
-	trayBadgeNone trayBadge = iota
-	trayBadgeWarning
-	trayBadgeProblem
+	trayImageNormal trayImage = iota
+	trayImageWarning
+	trayImageProblem
 )
 
 // trayPixmap is one entry of the D-Bus IconPixmap type a(iiay): Width and
@@ -53,14 +54,14 @@ var trayIconSizes = [...]struct {
 	{32, "trayicons/apptrol-32.png"},
 }
 
-// trayPixmaps returns the mark's pixmaps for the badge's level: 16, 24 and
+// trayPixmaps returns the icon's pixmaps for the image's level: 16, 24 and
 // 32 px, in that order, each one a fresh byte slice that shares no memory
-// with a later result. An unknown badge is an error (TRAY-04, ADR 0053 §4).
-func trayPixmaps(badge trayBadge) ([]trayPixmap, error) {
-	switch badge {
-	case trayBadgeNone, trayBadgeWarning, trayBadgeProblem:
+// with a later result. An unknown image is an error (TRAY-04, ADR 0053 §4).
+func trayPixmaps(img trayImage) ([]trayPixmap, error) {
+	switch img {
+	case trayImageNormal, trayImageWarning, trayImageProblem:
 	default:
-		return nil, fmt.Errorf("desktop: unknown tray badge %d", int(badge))
+		return nil, fmt.Errorf("desktop: unknown tray image %d", int(img))
 	}
 	pixmaps := make([]trayPixmap, 0, len(trayIconSizes))
 	for _, s := range trayIconSizes {
@@ -77,8 +78,12 @@ func trayPixmaps(badge trayBadge) ([]trayPixmap, error) {
 		// (TRAY-04, ADR 0053 §4).
 		m := image.NewNRGBA(image.Rect(0, 0, s.pixels, s.pixels))
 		draw.Draw(m, m.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
-		if badge != trayBadgeNone {
-			drawTrayBadge(m, badge)
+		if img != trayImageNormal {
+			grid, ok := trayTileGrids[s.pixels]
+			if !ok {
+				return nil, fmt.Errorf("desktop: no tile drawing for %d px", s.pixels)
+			}
+			drawTrayTile(m, img, grid)
 		}
 		pixmaps = append(pixmaps, trayPixmap{
 			Width:  int32(s.pixels),
@@ -108,133 +113,194 @@ func trayARGBytes(m *image.NRGBA) []byte {
 	return data
 }
 
-// Badge palette (TRAY-04, ADR 0053 §4). The badges are fully opaque: a
-// half-transparent badge would let the mark's navy blend into its colors.
+// Tile palette (TRAY-04, ADR 0053 §4): the tile's color and the color of
+// everything drawn on it, straight (not premultiplied) NRGBA, as IconPixmap
+// wants. The tile and its drawing are fully opaque; only the anti-aliased
+// corners carry a partial alpha, with the tile's undimmed color.
 var (
-	trayBadgeLight  = color.NRGBA{R: 0xf0, G: 0xf0, B: 0xf0, A: 0xff} // the rim
-	trayBadgeYellow = color.NRGBA{R: 0xff, G: 0xcc, B: 0x00, A: 0xff}
-	trayBadgeRed    = color.NRGBA{R: 0xe0, G: 0x1b, B: 0x24, A: 0xff}
-	trayBadgeDark   = color.NRGBA{R: 0x1b, G: 0x1b, B: 0x1b, A: 0xff} // the "!"
-	trayBadgeWhite  = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff} // the "×"
+	trayTileWarning = color.NRGBA{R: 0xff, G: 0xc4, B: 0x00, A: 0xff}
+	trayTileProblem = color.NRGBA{R: 0xe0, G: 0x1b, B: 0x24, A: 0xff}
+	trayInkWarning  = color.NRGBA{R: 0x1b, G: 0x1b, B: 0x1e, A: 0xff}
+	trayInkProblem  = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 )
 
-// trayNeighbors is the 8-neighborhood in pixel-center offsets, for the rim
-// test below.
-var trayNeighbors = [8][2]float64{
-	{-1, -1}, {0, -1}, {1, -1},
-	{-1, 0}, {1, 0},
-	{-1, 1}, {0, 1}, {1, 1},
+// trayRect is a whole-pixel rectangle of the drawing: the pixels
+// [x, x+w) x [y, y+h). Every straight part of the tile sits on whole
+// pixels, so no straight edge is anti-aliased (TRAY-04, ADR 0053 §4).
+type trayRect struct{ x, y, w, h int }
+
+// covers reports whether the pixel (px, py) is one of r's pixels.
+func (r trayRect) covers(px, py int) bool {
+	return px >= r.x && px < r.x+r.w && py >= r.y && py < r.y+r.h
 }
 
-// drawTrayBadge paints the badge over m's bottom-right quarter. The badge
-// never leaves that quarter, so every other pixel of the mark stays as it is
-// whatever the level is (TRAY-04, ADR 0053 §4). The badge fills the quarter
-// and carries a light rim one pixel inside its silhouette, which keeps it
-// readable over the mark's dark navy even at 16 px, where the quarter is
-// only 8×8 pixels. Warning and Problem differ by shape — a triangle against
-// a disc — not only by color, for color-blind users and for the 16 px size
-// (TRAY-04, ADR 0053 §4).
-func drawTrayBadge(m *image.NRGBA, badge trayBadge) {
-	s := m.Bounds().Dx()
-	n := s / 2 // the badge square: the icon's bottom-right quarter
-	var fill, markColor color.NRGBA
-	var shape, mark func(px, py float64) bool
-	switch badge {
-	case trayBadgeWarning:
-		fill, markColor = trayBadgeYellow, trayBadgeDark
-		shape, mark = trayTriangle(n), trayExclamation(n)
-	case trayBadgeProblem:
-		fill, markColor = trayBadgeRed, trayBadgeWhite
-		shape, mark = trayCircle(n), trayCross(n)
+// trayCross is the problem tile's "×": the two diagonal bands of weight
+// band around the center (cx, cy), clipped to square. Pixel centers at
+// half-pixel offsets make the bands land on whole pixels symmetrically, so
+// every arm has the same weight along its whole length (TRAY-04, ADR
+// 0053 §4).
+type trayCross struct {
+	square trayRect
+	cx, cy float64
+	band   float64
+}
+
+// covers reports whether the pixel (px, py) is one of the "×"'s pixels.
+func (c trayCross) covers(px, py int) bool {
+	if !c.square.covers(px, py) {
+		return false
 	}
-	for y := s - n; y < s; y++ {
-		for x := s - n; x < s; x++ {
-			// Pixel-center coordinates within the badge square, so the
-			// shape formulas below need no per-pixel rounding decisions.
-			px := float64(x-s+n) + 0.5
-			py := float64(y-s+n) + 0.5
+	dx := float64(px) + 0.5 - c.cx
+	dy := float64(py) + 0.5 - c.cy
+	return trayAbs(dx-dy) <= c.band || trayAbs(dx+dy) <= c.band
+}
+
+// trayTileGrid is drawing D at one size (TRAY-04, ADR 0053 §4): the tile's
+// corner radius, the logo's shared parts — the button frame with its hole,
+// which shows the tile, and the first slider under the button — the second
+// slider with its knob and the "!" (Warning), and the "×" (Problem).
+type trayTileGrid struct {
+	radius float64
+	frame  trayRect
+	hole   trayRect
+	slider trayRect
+	arm    trayRect
+	knob   trayRect
+	bang   [2]trayRect // the "!"'s bar and dot
+	cross  trayCross
+}
+
+// trayTileGrids holds drawing D at the three served sizes (TRAY-04, ADR
+// 0053 §4). The 16 px grid is the owner's chosen drawing (2026-12-26); 32 px
+// is its exact double; 24 px is the same drawing at 1.5x, with every part
+// snapped to whole pixels — edges that would fall between pixels move
+// outward, and the first slider keeps the button frame's axis — so all
+// straight edges stay sharp.
+var trayTileGrids = map[int]trayTileGrid{
+	16: {
+		radius: 3.5,
+		frame:  trayRect{2, 2, 3, 3},
+		hole:   trayRect{3, 3, 1, 1},
+		slider: trayRect{3, 6, 1, 8},
+		arm:    trayRect{7, 2, 1, 12},
+		knob:   trayRect{6, 8, 3, 3},
+		bang:   [2]trayRect{{11, 2, 3, 8}, {11, 11, 3, 3}},
+		cross:  trayCross{square: trayRect{7, 5, 7, 7}, cx: 10.5, cy: 8.5, band: 1},
+	},
+	24: {
+		radius: 5.25,
+		frame:  trayRect{3, 3, 5, 5},
+		hole:   trayRect{5, 5, 1, 1},
+		slider: trayRect{5, 9, 1, 12},
+		arm:    trayRect{11, 3, 1, 18},
+		knob:   trayRect{9, 12, 5, 5},
+		bang:   [2]trayRect{{17, 3, 4, 12}, {17, 17, 4, 4}},
+		cross:  trayCross{square: trayRect{11, 8, 10, 10}, cx: 16, cy: 13, band: 2},
+	},
+	32: {
+		radius: 7,
+		frame:  trayRect{4, 4, 6, 6},
+		hole:   trayRect{6, 6, 2, 2},
+		slider: trayRect{6, 12, 2, 16},
+		arm:    trayRect{14, 4, 2, 24},
+		knob:   trayRect{12, 16, 6, 6},
+		bang:   [2]trayRect{{22, 4, 6, 16}, {22, 22, 6, 6}},
+		cross:  trayCross{square: trayRect{14, 10, 14, 14}, cx: 21, cy: 17, band: 3},
+	},
+}
+
+// trayTileSampleEdges is the number of samples per axis with which a
+// pixel's tile coverage is measured; 4x4 samples give the anti-aliased
+// corners 16 alpha steps, and whole pixels score exactly full or empty.
+const trayTileSamples = 4
+
+// drawTrayTile paints drawing D over the whole of m: a full rounded tile
+// with the simplified logo and the level's sign, replacing the mark
+// entirely. Outside the tile's rounded corners nothing is drawn — the
+// pixels stay transparent — and anti-aliasing touches only those corners:
+// every logo part and sign is a whole-pixel shape. Warning and Problem
+// differ by shape — the "!" with the second slider against the "×" — not
+// only by color, for color-blind users and for the 16 px size (TRAY-04,
+// ADR 0053 §4).
+func drawTrayTile(m *image.NRGBA, img trayImage, grid trayTileGrid) {
+	s := m.Bounds().Dx()
+	tile, ink := trayTileWarning, trayInkWarning
+	if img == trayImageProblem {
+		tile, ink = trayTileProblem, trayInkProblem
+	}
+	for y := 0; y < s; y++ {
+		for x := 0; x < s; x++ {
 			switch {
-			case !shape(px, py):
-				// Outside the badge: keep the mark's pixel.
-			case mark(px, py):
-				m.SetNRGBA(x, y, markColor)
-			case trayOnEdge(shape, px, py):
-				m.SetNRGBA(x, y, trayBadgeLight)
+			case trayTileInk(grid, img, x, y):
+				m.SetNRGBA(x, y, ink)
 			default:
-				m.SetNRGBA(x, y, fill)
+				// The tile, anti-aliased on its corners and transparent
+				// outside them; straight (not premultiplied), so a corner
+				// pixel carries its undimmed color with a partial alpha.
+				m.SetNRGBA(x, y, color.NRGBA{
+					R: tile.R, G: tile.G, B: tile.B,
+					A: trayTileCoverage(x, y, s, grid.radius),
+				})
 			}
 		}
 	}
 }
 
-// trayOnEdge reports whether the shape pixel at (px, py) touches a
-// non-shape pixel in the 8-neighborhood: that pixel is the badge's light
-// rim. A neighbor outside the badge square counts as non-shape, so the rim
-// also runs along the quarter's edge.
-func trayOnEdge(shape func(px, py float64) bool, px, py float64) bool {
-	for _, d := range trayNeighbors {
-		if !shape(px+d[0], py+d[1]) {
-			return true
+// trayTileInk reports whether the pixel (x, y) carries the sign's ink: one
+// of the logo's parts or the level's sign, all drawn in the ink color
+// over the tile. The button frame's hole shows the tile (TRAY-04, ADR
+// 0053 §4).
+func trayTileInk(grid trayTileGrid, img trayImage, x, y int) bool {
+	if grid.frame.covers(x, y) && !grid.hole.covers(x, y) {
+		return true
+	}
+	if grid.slider.covers(x, y) {
+		return true
+	}
+	if img == trayImageWarning {
+		return grid.arm.covers(x, y) || grid.knob.covers(x, y) ||
+			grid.bang[0].covers(x, y) || grid.bang[1].covers(x, y)
+	}
+	return grid.cross.covers(x, y)
+}
+
+// trayTileCoverage returns the fraction of the pixel (x, y) covered by the
+// tile: the s x s square with rounded corners of radius r, measured on
+// trayTileSamples x trayTileSamples points per pixel. Only the corners cut
+// a pixel partially; every straight edge runs between pixels, so those
+// pixels score exactly full or empty and stay sharp (TRAY-04, ADR 0053 §4).
+func trayTileCoverage(x, y, s int, r float64) uint8 {
+	inside := 0
+	for j := 0; j < trayTileSamples; j++ {
+		for i := 0; i < trayTileSamples; i++ {
+			px := float64(x) + (float64(i)+0.5)/trayTileSamples
+			py := float64(y) + (float64(j)+0.5)/trayTileSamples
+			if trayInsideTile(px, py, s, r) {
+				inside++
+			}
 		}
 	}
-	return false
+	return uint8(inside * 255 / (trayTileSamples * trayTileSamples))
 }
 
-// trayTriangle returns the warning badge's silhouette: a triangle with its
-// point up, as warning signs are drawn, with 45° sides, as wide at the base
-// as the badge square. Triangle against disc is the shape difference the
-// levels are told apart by (TRAY-04, ADR 0053 §4).
-func trayTriangle(n int) func(px, py float64) bool {
-	c := float64(n) / 2
-	return func(px, py float64) bool {
-		if py < 0.5 || py > float64(n)-0.5 {
-			return false // the badge square itself: the rim needs a bottom too
-		}
-		half := py // the sides rise at 45°, half a pixel pair per row
-		if limit := c - 0.5; half > limit {
-			half = limit
-		}
-		return trayAbs(px-c) <= half
+// trayInsideTile reports whether the point (px, py) lies in the tile: the
+// s x s square with the corners rounded at radius r. A point in the
+// square's straight zone is always inside; one in a corner is inside when
+// it is within r of that corner's arc center.
+func trayInsideTile(px, py float64, s int, r float64) bool {
+	far := float64(s) - r
+	dx, dy := 0.0, 0.0
+	if px < r {
+		dx = r - px
+	} else if px > far {
+		dx = px - far
 	}
-}
-
-// trayCircle returns the problem badge's silhouette: a disc as wide as the
-// badge square (TRAY-04, ADR 0053 §4).
-func trayCircle(n int) func(px, py float64) bool {
-	c := float64(n) / 2
-	return func(px, py float64) bool {
-		dx, dy := px-c, py-c
-		return dx*dx+dy*dy <= c*c
+	if py < r {
+		dy = r - py
+	} else if py > far {
+		dy = py - far
 	}
-}
-
-// trayExclamation returns the warning badge's dark "!": a bar with a dot
-// below it, both two pixels wide on the triangle's axis. The bar starts a
-// quarter into the badge so it stays off the rim; the gap and the dot grow
-// with the badge (TRAY-04, ADR 0053 §4).
-func trayExclamation(n int) func(px, py float64) bool {
-	c := float64(n) / 2
-	barTop := c - 0.5
-	barBottom := c + float64(n)/4 - 1.5
-	dotTop := c + float64(n)/4 + 0.5
-	dotBottom := c + float64(n)/4 + float64(n)/8 - 0.5
-	return func(px, py float64) bool {
-		return trayAbs(px-c) <= 0.5 &&
-			(py >= barTop && py <= barBottom || py >= dotTop && py <= dotBottom)
-	}
-}
-
-// trayCross returns the problem badge's white "×": the two diagonals through
-// the disc's center, one pixel thick, stopping one pixel inside the rim so
-// the white never blends into it (TRAY-04, ADR 0053 §4).
-func trayCross(n int) func(px, py float64) bool {
-	c := float64(n) / 2
-	inner := (c - 1) * (c - 1)
-	return func(px, py float64) bool {
-		dx, dy := px-c, py-c
-		return dx*dx+dy*dy <= inner &&
-			(trayAbs(dx-dy) <= 0.5 || trayAbs(dx+dy) <= 0.5)
-	}
+	return dx*dx+dy*dy <= r*r
 }
 
 // trayAbs is the absolute value of a pixel-center offset; the drawing code

@@ -73,14 +73,14 @@ func (l TrayLevel) itemStatus() string {
 	return "Active"
 }
 
-func (l TrayLevel) badge() trayBadge {
+func (l TrayLevel) image() trayImage {
 	switch l {
 	case TrayWarning:
-		return trayBadgeWarning
+		return trayImageWarning
 	case TrayProblem:
-		return trayBadgeProblem
+		return trayImageProblem
 	default:
-		return trayBadgeNone
+		return trayImageNormal
 	}
 }
 
@@ -112,15 +112,15 @@ func (b *Bus) SetTray(st TrayStatus) {
 	}
 }
 
-// trayImages has the pixmaps of every badge, decoded and drawn once.
-var trayImages = sync.OnceValues(func() (map[trayBadge][]trayPixmap, error) {
-	images := map[trayBadge][]trayPixmap{}
-	for _, badge := range []trayBadge{trayBadgeNone, trayBadgeWarning, trayBadgeProblem} {
-		pixmaps, err := trayPixmaps(badge)
+// trayImages has the pixmaps of every image, decoded and drawn once.
+var trayImages = sync.OnceValues(func() (map[trayImage][]trayPixmap, error) {
+	images := map[trayImage][]trayPixmap{}
+	for _, img := range []trayImage{trayImageNormal, trayImageWarning, trayImageProblem} {
+		pixmaps, err := trayPixmaps(img)
 		if err != nil {
 			return nil, err
 		}
-		images[badge] = pixmaps
+		images[img] = pixmaps
 	}
 	return images, nil
 })
@@ -134,8 +134,8 @@ type trayToolTip struct {
 
 // trayProperties returns every property of the item for st, as one snapshot
 // that is never changed afterwards (TRAY-01, TRAY-03, TRAY-04, ADR 0053 §1).
-func trayProperties(st TrayStatus, images map[trayBadge][]trayPixmap) map[string]dbus.Variant {
-	icon := images[st.Level.badge()]
+func trayProperties(st TrayStatus, images map[trayImage][]trayPixmap) map[string]dbus.Variant {
+	icon := images[st.Level.image()]
 	return map[string]dbus.Variant{
 		"Category":   dbus.MakeVariant("ApplicationStatus"),
 		"Id":         dbus.MakeVariant("apptrol"),
@@ -145,7 +145,7 @@ func trayProperties(st TrayStatus, images map[trayBadge][]trayPixmap) map[string
 		"ItemIsMenu": dbus.MakeVariant(false),
 		"Menu":       dbus.MakeVariant(noMenu),
 		// No icon names: Plasma prefers one over the pixmap, which would hide
-		// the badges (TRAY-04).
+		// the tiles (TRAY-04).
 		"IconName":          dbus.MakeVariant(""),
 		"IconThemePath":     dbus.MakeVariant(""),
 		"IconPixmap":        dbus.MakeVariant(icon),
@@ -153,7 +153,7 @@ func trayProperties(st TrayStatus, images map[trayBadge][]trayPixmap) map[string
 		"OverlayIconPixmap": dbus.MakeVariant([]trayPixmap{}),
 		"AttentionIconName": dbus.MakeVariant(""),
 		// The same image, so a host that ignores one of the two still shows
-		// the level's badge (TRAY-04).
+		// the level's image (TRAY-04).
 		"AttentionIconPixmap":     dbus.MakeVariant(icon),
 		"IconAccessibleDesc":      dbus.MakeVariant(st.Title),
 		"AttentionAccessibleDesc": dbus.MakeVariant(st.Title),
@@ -312,7 +312,7 @@ type tray struct {
 	signals *signalQueue
 	ctx     context.Context // ends with the session
 
-	images    map[trayBadge][]trayPixmap
+	images    map[trayImage][]trayPixmap
 	shown     TrayStatus // what published has and the signals announced
 	published atomic.Pointer[map[string]dbus.Variant]
 
