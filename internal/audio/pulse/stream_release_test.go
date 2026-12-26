@@ -75,11 +75,19 @@ func TestCTRL06_ReleaseStreamGuard(t *testing.T) {
 
 			volumes, mutes = nil, nil
 			apply(mixer.ReleaseStream{StreamID: id, Unmute: tt.unmute})
-			if b.outsideStreamVolume(id, 0.4) || b.outsideStreamMute(id, !tt.unmute) {
+			// Check retention across release independently of the one-second echo windows.
+			for i := range b.volWant[id] {
+				b.volWant[id][i].until = until
+			}
+			if w, ok := b.muteWant[id]; ok {
+				w.until = until
+				b.muteWant[id] = w
+			}
+			if b.outsideStreamVolume(id, 0.4) || outsideMute(b.muteWant, id, !tt.unmute) {
 				t.Error("echo of the guard correction or cleanup reported as outside")
 			}
-			if !b.outsideStreamVolume(id, 0.9) || !b.outsideStreamMute(id, tt.unmute) {
-				t.Error("outside change held by the released guard")
+			if !b.outsideStreamVolume(id, 0.9) || b.outsideStreamMute(id, tt.unmute) {
+				t.Error("released guard must hold only mute changes")
 			}
 			defend(0.9, tt.unmute, false)
 			var wantMutes []bool
@@ -90,6 +98,10 @@ func TestCTRL06_ReleaseStreamGuard(t *testing.T) {
 				t.Fatalf("writes after release = %v, %v; want only %v", volumes, mutes, wantMutes)
 			}
 			if !tt.newOwner {
+				b.guards[id].until = time.Time{}
+				if !b.outsideStreamMute(id, tt.unmute) {
+					t.Error("mute still held after the original window")
+				}
 				return
 			}
 
@@ -253,8 +265,8 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 				if err != nil || defendedVol || len(*volumes) != 0 || len(*mutes) != 0 {
 					t.Fatalf("defend after release+resync: defended=%v err=%v vols=%v mutes=%v", defendedVol, err, *volumes, *mutes)
 				}
-				if !b.outsideStreamVolume(id, 0.9) || !b.outsideStreamMute(id, false) {
-					t.Fatal("outside change held after release+resync")
+				if !b.outsideStreamVolume(id, 0.9) || b.outsideStreamMute(id, false) != (tc.advance >= newGuard) {
+					t.Fatal("release+resync must hold only mute changes until the original deadline")
 				}
 			})
 		}
@@ -460,8 +472,8 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 		if err != nil || defendedVol || len(*volumes) != 0 || len(*mutes) != 0 {
 			t.Fatalf("defend after resync rename: defended=%v err=%v vols=%v mutes=%v", defendedVol, err, *volumes, *mutes)
 		}
-		if !b.outsideStreamVolume(id, 0.9) || !b.outsideStreamMute(id, true) {
-			t.Fatal("outside change held after resync rename")
+		if !b.outsideStreamVolume(id, 0.9) || b.outsideStreamMute(id, true) {
+			t.Fatal("resync rename must hold only mute changes")
 		}
 	})
 
@@ -884,6 +896,30 @@ func TestPRIO03_ReassignDuringTalkOverRearmsGuard(t *testing.T) {
 		return b, m, &volumes, apply
 	}
 
+	t.Run("reload holds server mute between new volume and mute writes", func(t *testing.T) {
+		b, m, _, apply := newHarness(t)
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 64}))
+		apply(m.Handle(mixer.StreamAdded{Stream: firefox}))
+		moved := baseSetup()
+		delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+		moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+		// A restore read here would reach the mixer after slider 4 has
+		// taken ownership and change its saved mute (MUTE-07, PRIO-03).
+		checked := false
+		b.beforeWire = func() {
+			if g := b.guards[id]; g.released && g.volume != nil {
+				checked = true
+				if b.outsideStreamMute(id, true) {
+					t.Error("server restore reported as an outside mute during transfer")
+				}
+			}
+		}
+		apply(m.Handle(mixer.ConfigChanged{Setup: moved}))
+		if g := b.guards[id]; !checked || g.muted == nil || *g.muted {
+			t.Fatal("expected a volume write followed by the new owner's unmute")
+		}
+	})
+
 	t.Run("config reload re-arms guard at ducked level", func(t *testing.T) {
 		b, m, volumes, apply := newHarness(t)
 		apply(m.Handle(mixer.DeviceAdded{Device: mic}))
@@ -1032,6 +1068,7 @@ func TestCTRL06_PropertyChangeKeepsVolumeEcho(t *testing.T) {
 	b.channels = map[uint32]int{id: 2}
 	b.guards = map[uint32]*guard{}
 	b.recordVolumeWant(id, 0.4)
+	b.volWant[id][0].until = time.Now().Add(time.Hour)
 	tr := &tracker{
 		streams: map[uint32]mixer.Stream{id: {ID: id, AppName: "Firefox", Binary: "firefox"}},
 		muted:   map[uint32]bool{id: false},

@@ -102,9 +102,13 @@ is part of this guard. Windows adapters and path changes remain in #92.
 One loop runs inside the audio adapter without the mixer: for 3 seconds after a
 stream, input or output appears, the new-device guard sets the volume and mute Apptrol
 chose again when the server restores others, and reports no event for it (PRIO-03,
-OUT-05, [Audio access](#audio-access)). For a playback stream, the guard defends
-only the current assignment. The mixer sends `ReleaseStream` when a reload or
-a change to the stream's matching properties ends that assignment (CTRL-06).
+OUT-05, [Audio access](#audio-access)). When a reload or a change to a playback
+stream's matching properties ends its assignment, the mixer sends `ReleaseStream`
+(CTRL-06). After a rename the guard can still defend the previous assignment
+until the adapter receives that answer. A new control's writes are defended
+for the rest of the original window. If the stream was already quiet enough
+when talk-over started and the new control writes no volume, a late server
+restore during those first 3 seconds stays in effect (#375).
 
 Bursts of slider events are coalesced before step 2 (CTRL-07): the loop reads every event
 already waiting, and of several positions of one control only the last is handled.
@@ -560,8 +564,11 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   after Apptrol's (so a hold-to-talk input unmuted then is muted again, INPUT-03). The
   expected value is dropped after a second, e.g. when the write failed. Mute writes and
   event handling take turns, so a mute is never compared with a newer expectation than the
-  one it was read under. While the new-stream guard is active and has not been
-  released, it holds mute changes back. On release the adapter still filters
+  one it was read under. The new-stream guard holds mute changes back for the
+  full 3 seconds, even after `ReleaseStream` clears the old volume and mute.
+  Otherwise a server restore read before the new control writes its mute could
+  change that control's saved mute. The mixer ignores mute changes on unassigned
+  streams, and each new control writes its own mute. The adapter still filters
   echoes of its own writes, including the guard's last correction or cleanup.
 
   ```

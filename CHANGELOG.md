@@ -72,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - When a reload or a change to an app's stream ends its assignment, Apptrol
-  stops defending the old volume and mute immediately. A stream moved to a
+  stops defending the old volume and mute when the audio adapter receives
+  the mixer's release. A stream moved to a
   control with an unknown position keeps its current volume
   (CTRL-06, PRIO-03, PRIO-04, #292).
 - A configuration that writes one setting in two spellings, such as `level` and

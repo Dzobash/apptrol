@@ -67,8 +67,9 @@ type guard struct {
 	// answer left the device with the mute the server restored (OUT-05,
 	// CTRL-06, #177 review).
 	owedMute bool
-	// For a stream, released clears the defense and stops holding mute
-	// changes until a new owner writes a mute within the window (CTRL-06).
+	// For a stream, release clears the old defense. Hold mute changes
+	// throughout the window so a server restore cannot reach a new owner
+	// before it writes its own mute (CTRL-06, MUTE-07, PRIO-03).
 	// For an output, released says the mixer released it and no
 	// control has set a mute on it since. Within the window the guard still
 	// holds its mute changes from the mixer, defending nothing: a default
@@ -1426,11 +1427,11 @@ func (b *Backend) logOutputRead(d SinkInfo, state string) {
 
 // outsideStreamMute reports whether a stream's mute changing to muted was made
 // by someone else: not the value Apptrol just set (muteWant), and not while
-// the new-stream guard is putting back what the server restored (PRIO-03).
+// the new-stream window is open, even between owners (PRIO-03).
 func (b *Backend) outsideStreamMute(id uint32, muted bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if g := b.guards[id]; g != nil && !g.released && b.nowTime().Before(g.until) {
+	if g := b.guards[id]; g != nil && b.nowTime().Before(g.until) {
 		return false
 	}
 	return outsideMute(b.muteWant, id, muted)
