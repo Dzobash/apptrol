@@ -306,6 +306,53 @@ func TestINPUT04_LateOwnVolumeEchoesDoNotCorruptTalkOver(t *testing.T) {
 		return vol, found
 	}
 
+	// The service applies volume actions in order. Even a failed or skipped
+	// action counts when deciding which writes came after a read (SVC-04,
+	// INPUT-04, ADR 0015, ADR 0020).
+	t.Run("timeout then release then new press overtakes a read", func(t *testing.T) {
+		b, m, s, apply, _ := setup()
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 64}))
+		press := mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}
+		release := mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}
+		fail := func(ev mixer.Event, want error) {
+			t.Helper()
+			for _, a := range m.Handle(ev) {
+				if v, ok := a.(mixer.SetStreamVolume); ok {
+					if err := b.Apply(v); !errors.Is(err, want) {
+						t.Fatalf("Apply = %v, want %v", err, want)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing volume action for %T", ev)
+		}
+		b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+		fail(press, context.DeadlineExceeded)
+		fail(release, ErrNotConnected)
+		read := func(level float64) mixer.AudioSnapshot {
+			streams := []StreamInfo{{Stream: s, Channels: 2, Volume: level}}
+			snap := Snapshot(streams, nil, nil, "", "")
+			snap.StreamVolumes = streamVolumes(streams)
+			snap.Resync = b.resyncVolumes(streams, nil, true)
+			b.cur.resyncPending.Store(false)
+			return snap
+		}
+		b.streamWrite = func(uint32, int, float64) error { return nil }
+		restore := m.Handle(read(0.25))
+		if got, ok := lastVol(restore); !ok || got != 64.0/127 {
+			t.Fatalf("missed release = %v, set=%v", got, ok)
+		}
+		apply(restore)
+		stale := read(64.0 / 127)
+		apply(m.Handle(press))
+		if got, ok := lastVol(m.Handle(stale)); ok {
+			t.Fatalf("stale snapshot issued volume %v", got)
+		}
+		if got, ok := lastVol(m.Handle(release)); !ok || got != 64.0/127 {
+			t.Fatalf("final release = %v, set=%v", got, ok)
+		}
+	})
+
 	t.Run("order a: fader 10 to 80 during talk-over then late 10 echo", func(t *testing.T) {
 		_, m, _, apply, echo := setup()
 		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 1}, Value: 102}))

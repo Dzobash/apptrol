@@ -335,6 +335,19 @@ func TestOUT15_CacheMissAndWriteFailures(t *testing.T) {
 	}
 }
 
+// A malformed channel vector cannot safely be written, but does not mean
+// that the connection broke (SVC-04, OUT-15, ADR 0039).
+func TestSVC04_InvalidOutputLayoutIsLocal(t *testing.T) {
+	r := newBalanceRig(t)
+	r.b.outBalance = nil
+	r.d.Positions = nil
+	r.b.outputRead = func(string) (SinkInfo, error) { return r.d, nil }
+	err := r.b.Apply(mixer.SetOutputVolume{Device: r.d.Name, Volume: 0.2})
+	if err == nil || !r.b.cur.isPerRequestError(err) || len(r.writes) != 0 {
+		t.Fatalf("invalid layout: err=%v, writes=%v", err, r.writes)
+	}
+}
+
 func TestOUT16_ReleaseAndDefaultTakeoverKeepLiveBalance(t *testing.T) {
 	for _, forget := range []bool{false, true} {
 		r := newBalanceRig(t)

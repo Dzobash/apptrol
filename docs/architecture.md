@@ -510,8 +510,10 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
 
   ```
   start or a connected attempt ends ──► AudioLost
-  connect or a full re-read ───────────► AudioSnapshot { Streams, Devices, Outputs, DefaultOutput, DefaultInput }
+  connect or a full re-read ───────────► AudioSnapshot { Streams, StreamVolumes, Devices, Outputs,
+                                                      DefaultOutput, DefaultInput, Resync }
   later   ──► StreamAdded / StreamRemoved    a playback stream
+              StreamVolumeChanged            an outside stream volume change
               DeviceAdded / DeviceRemoved    an input
               OutputAdded / OutputRemoved    an output (also when its description changes)
               OutputMuteChanged              an outside output mute (own echoes filtered)
@@ -657,10 +659,60 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   timeout or error moves on to the next candidate; caller cancellation or expiry stops
   the loop at once and closes the raw socket before handing an established connection to
   `jfreymuth/pulse/proto` (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
+- After connection setup and the initial snapshot succeed, only real socket or connection
+  errors end the session. Every post-setup socket write is bounded by `requestTimeout`
+  (2 s), and any write error (including a write timeout or short write) or read error
+  tears down the socket so a server that stops reading cannot block `Backend.wire` or
+  service shutdown; cancelling `session`'s context also closes the socket immediately
+  (SVC-04, SVC-05, #339). A single request that exceeds `requestTimeout` while the socket
+  stays healthy fails only that request and keeps the connection up: a timed-out write is
+  never remembered as done (no echo expectation, guard read update, output balance write
+  record or read-back is stored), and both timed-out reads and timed-out `Apply` writes
+  schedule a full resync with backoff (500 ms doubling up to 5 s). During the wait
+  the adapter drains notifications and rejects writes with `ErrNotConnected`.
+  The read itself holds `wire` across four requests, each with its own deadline.
+  An M press can wait behind those reads. The microphone can stay live until the
+  mute reaches the server. The adapter releases `wire` before sending the snapshot.
+- A resync sends a fresh `AudioSnapshot` without `AudioLost` or a reconnect. It resets
+  output balance (OUT-15), reapplies mutes and sets known volumes on fixed inputs
+  and outputs. A control following the default input or output sets volume only
+  on a move (INPUT-09, OUT-03, ADR 0038). A missed move needs another move.
+  For streams still present, the read replaces old echo expectations and keeps
+  unexpired new-stream guards for the rest of their original 3 s window (no new
+  full window); if a guard was still active when the stall began and its window
+  ends before the first successful resync finishes, that first resync still
+  restores the wanted level once without extending the window, and a timed-out
+  guard write is also recorded as missed. Volume reconciliation after a resync
+  follows one priority rule: **control move > guard > outside change > talk-over
+  step**. If a missed write is not a control move and the stream is not guarded,
+  either the previous level or the first sent level can be on the server; in
+  either case the mixer retries only the latest missed talk-over step,
+  preserving the volume to restore after talk-over, while any other level counts
+  as an outside change (if an outside change raised a stream above an active
+  talk-over limit during a stall, the resync ducks it back to the limit and
+  restores that outside level on release). A write made after the read takes
+  precedence over that queued snapshot (PRIO-01, PRIO-02, PRIO-03, INPUT-04,
+  INPUT-06, ADR 0020).
+- A server refusal during event handling or resync also schedules a resync, as
+  does an inconsistent output channel layout during guard defense. The first
+  such failure or timeout logs one WARN (`audio_change_failed` or
+  `audio_request_timed_out` respectively). Repeats log at DEBUG. Backoff and WARN
+  suppression reset after 5 s without another failure following a successful
+  resync. A timed-out `Apply` write is
+  logged by the service as `audio_change_failed` at WARN (and `audio write timed out;
+  scheduling resync` at DEBUG in the adapter). Late replies are matched by sequence tag by `jfreymuth/pulse/proto`
+  and never delivered to a newer request; every reply struct stays local to its request
+  so a late reply cannot race with callers. A timeout during connection setup or the
+  initial snapshot ends that attempt and retries. Reconnect waits grow from 500 ms to 5 s
+  and reset to 500 ms (with `audio_connection_lost` returning from DEBUG to ERROR) only
+  after a session has stayed established for `stableAfter` (5 s) after its initial
+  snapshot (SVC-04, #339).
 - PipeWire (WirePlumber) remembers each app's volume and mute and restores them when the
   app starts again — also when Apptrol is not running. Apptrol therefore sets the mute of
-  every stream it controls explicitly, and ends solo on shutdown (SVC-07) so no app stays
-  silenced by it.
+  every stream it controls explicitly, and ends solo on shutdown (SVC-07).
+  **Known limit:** if Apptrol quits with solo or talk-over active while the audio server
+  is slow, the final unmute or volume restore can fail and leave apps muted or at the
+  talk-over level.
 
 ## Desktop access
 

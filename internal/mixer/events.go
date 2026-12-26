@@ -85,19 +85,52 @@ const (
 )
 
 // AudioSnapshot carries the full list of streams and devices, sent on
-// (re)connect to the audio server. It replaces everything the mixer knew (SVC-04).
+// (re)connect or a full re-read on the same connection (SVC-04).
 type AudioSnapshot struct {
 	Streams []Stream
 	// StreamVolumes carries each stream's current volume (0–1, above 1 when
 	// boosted) by stream ID. Absent means unknown, so talk-over leaves a stream
 	// already at or below its level alone even on startup or resync (INPUT-04, #291).
 	StreamVolumes map[uint32]float64
-	Devices       []Device
-	Outputs       []Device // output devices, PulseAudio "sinks" (OUT-12, ADR 0027)
+	// Resync is present only for a fresh read on the same connection.
+	Resync  *StreamResync
+	Devices []Device
+	Outputs []Device // output devices, PulseAudio "sinks" (OUT-12, ADR 0027)
 	// DefaultOutput is the name of the server's default output, "" if none
 	// (OUT-03, ADR 0038). It may name a device not reported yet.
 	DefaultOutput string
 	DefaultInput  string // server's default capture device (INPUT-09, ADR 0038)
+}
+
+// StreamResync reconciles surviving streams after a full re-read on the same
+// connection. Through is the last stream volume action handled before the read;
+// later actions can overtake a queued snapshot (SVC-04).
+//
+// After a resync, stream volume priority is:
+//
+//	control move > guard > outside change > talk-over step
+type StreamResync struct {
+	Through uint64
+	// Streams holds per-stream facts needed to reconcile surviving streams.
+	// Streams without a missed write or an active guard are absent.
+	Streams map[uint32]ResyncStream
+}
+
+// ResyncStream describes what the audio adapter observed for one surviving
+// stream across a resync (SVC-04, PRIO-01, PRIO-02, PRIO-03, INPUT-04, INPUT-06).
+type ResyncStream struct {
+	// MissedSince is the sequence number of the first missed mixer
+	// SetStreamVolume for this stream, or 0 if no mixer write was missed.
+	MissedSince uint64
+	// Guarded reports that the stream is still inside its new-stream guard
+	// window with a wanted volume (PRIO-03).
+	Guarded bool
+	// Missed reports that a write for this stream (from the mixer or the
+	// new-stream guard) was missed before the read.
+	Missed bool
+	// Retry reports that the read level matches either the pre-stall level or
+	// the first sent write, so no outside change was proved (PRIO-02).
+	Retry bool
 }
 
 // AudioLost reports that the audio adapter started or a connection ended.

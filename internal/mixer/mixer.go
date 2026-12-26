@@ -33,6 +33,7 @@ type Mixer struct {
 	playersKnown bool           // whether the player list is current (ADR 0051)
 
 	streams          map[uint32]*streamInfo
+	volumeSeq        uint64             // orders volume actions against queued resyncs (SVC-04)
 	devices          map[string]Device  // by name
 	deviceFor        map[string]string  // input target id -> chosen device name
 	defaultInput     string             // server's default capture device (INPUT-09, ADR 0038)
@@ -78,6 +79,8 @@ type streamInfo struct {
 	// that is already at or below its volume where it is (INPUT-04, #291).
 	level      float64
 	levelKnown bool
+	volumeSeq  uint64
+	controlSeq uint64 // sequence of the last control move (or its retry) on this stream (SVC-04, PRIO-01)
 	// restore is the volume to return the stream to when talk-over ends (or
 	// its level rises), and restoreSet says whether talk-over owns that
 	// return. It is set only when talk-over ducks the stream or when its
@@ -433,6 +436,7 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 					s.restore, s.restoreSet = 0, false
 					m.setStreamVolume(a, s, vol) // CTRL-02, CTRL-04
 				}
+				s.controlSeq = s.volumeSeq
 			}
 		}
 		if m.talkingOver() {
@@ -1089,6 +1093,10 @@ func (m *Mixer) matchStream(s Stream) string {
 const levelSlack = 1e-4
 
 func (m *Mixer) setStreamVolume(a *actions, s *streamInfo, vol float64) {
+	// The service applies each action in order, even during an outage.
+	// Count exactly the same actions as Backend.Apply (SVC-04, ADR 0015).
+	m.volumeSeq++
+	s.volumeSeq = m.volumeSeq
 	s.level, s.levelKnown = vol, true
 	a.add(SetStreamVolume{StreamID: s.ID, Volume: vol})
 }
@@ -1127,6 +1135,7 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 	oldTarget := info.target
 	newTarget := m.matchStream(s)
 	if newIdentity {
+		info.controlSeq = 0
 		// Another stream has the id now: carry over talk-over's pending
 		// restore only for a resync or in-place rename of the same target
 		// whose volume still matches what Apptrol wrote (INPUT-04, #291).
@@ -1247,7 +1256,65 @@ func (m *Mixer) applyVolumes(a *actions, after talkOverState) {
 	}
 }
 
+// resyncStream reconciles a surviving stream on the same connection using
+// one priority rule: control move > guard > outside change > talk-over step.
+// The mixer has already handled any controls moved during the stall; later
+// writes overtake a queued snapshot (SVC-04, PRIO-01, PRIO-02, PRIO-03,
+// INPUT-04, INPUT-06, ADR 0020).
+func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before talkOverState) {
+	actual, known := e.StreamVolumes[s.ID]
+	goal, wanted := s.level, s.levelKnown
+	controlWon := false
+	if s.volumeSeq <= e.Resync.Through && known {
+		// If a write overtook this snapshot, its older read cannot tell us
+		// anything about the result.
+		rs := e.Resync.Streams[s.ID]
+		controlMove := rs.MissedSince > 0 && s.controlSeq >= rs.MissedSince
+		outside := !rs.Retry && (rs.Missed || !wanted || math.Abs(actual-goal) > levelSlack)
+		switch {
+		case s.target == "":
+			goal, wanted = actual, true
+			s.restore, s.restoreSet = 0, false
+		case controlMove:
+			controlWon = true
+		case rs.Guarded:
+			// Inside the new-stream guard window: keep the wanted level and
+			// any talk-over restore instead of taking over the server restore.
+		case outside:
+			goal, wanted = actual, true
+			s.restore, s.restoreSet = 0, false
+		}
+		s.level, s.levelKnown = actual, true
+	}
+	after := m.talkOver()
+	if s.restoreSet && !before.same(after) {
+		// Choosing microphones during the snapshot can itself release a
+		// held button, ending talk-over or raising its limit (INPUT-09).
+		goal, wanted = s.restore, true
+		if after.on {
+			goal = math.Min(goal, float64(after.percent)/100)
+		} else {
+			s.restore, s.restoreSet = 0, false
+		}
+	}
+	if after.on && !s.restoreSet && wanted && goal > float64(after.percent)/100+levelSlack {
+		if _, ok := m.positions[m.controlOf[s.target]]; ok && s.target != "" {
+			s.restore, s.restoreSet = goal, true
+			goal = float64(after.percent) / 100
+		}
+	}
+	if wanted && (!s.levelKnown || math.Abs(s.level-goal) > levelSlack) {
+		m.setStreamVolume(a, s, goal)
+		if controlWon {
+			s.controlSeq = s.volumeSeq
+		}
+	}
+	s.muteKnown = false
+	m.applyStreamMute(a, s)
+}
+
 func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
+	before := m.talkOver()
 	held := m.deviceFor
 	prevStreams := m.streams
 	m.streams = map[uint32]*streamInfo{}
@@ -1286,7 +1353,13 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 		if old := prevStreams[s.ID]; old != nil && SameStream(old.Stream, s) {
 			prev = old
 		}
-		m.streamAdded(a, s, vol, volKnown, true, prev)
+		if e.Resync != nil && prev != nil {
+			prev.Stream = s
+			m.streams[s.ID] = prev
+			m.resyncStream(a, prev, e, before)
+			continue
+		}
+		m.streamAdded(a, s, vol, volKnown, e.Resync == nil, prev)
 	}
 }
 
