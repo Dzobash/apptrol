@@ -2682,8 +2682,8 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 	// Verify guard defends before original 3 s deadline and expires afterwards (no new full window).
 	checkRemainingWindow := func(t *testing.T, h *harness, wantVol float64, elapsedSoFar time.Duration) {
 		t.Helper()
-		// Advance to 2.5 s from stream appearance (still inside original 3 s window).
-		if d := 2500*time.Millisecond - elapsedSoFar; d > 0 {
+		// Advance to 2.8 s from stream appearance (still inside original 3 s window).
+		if d := 2800*time.Millisecond - elapsedSoFar; d > 0 {
 			h.clock.advance(d)
 		}
 		h.setStream(true, 0.80)
@@ -2701,7 +2701,7 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 
 		// Advance past original 3 s window (3.5 s from stream appearance; would still be
 		// inside a new 3 s window if resync had reset it!).
-		h.clock.advance(time.Second)
+		h.clock.advance(700 * time.Millisecond)
 		h.setStream(true, 0.85)
 		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
 			t.Fatalf("sendSubscribeEvent(past window): %v", err)
@@ -2717,19 +2717,46 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 		}
 	}
 
-	t.Run("timed-out guard read", func(t *testing.T) {
+	// Verify the guard window was NOT extended past 3 s: a later change is
+	// reported immediately as an outside change without rewriting the stream.
+	checkGuardExpired := func(t *testing.T, h *harness) {
+		t.Helper()
+		h.setStream(true, 0.85)
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent(expired): %v", err)
+		}
+		select {
+		case ev := <-h.out:
+			vc, ok := ev.(mixer.StreamVolumeChanged)
+			if !ok || math.Abs(vc.Volume-0.85) > 1e-4 {
+				t.Fatalf("ev after expired guard = %#v, want StreamVolumeChanged(0.85)", ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("guard stayed active after original 3 s window ended (window was extended)")
+		}
+	}
+
+	t.Run("timed-out guard read inside remaining window", func(t *testing.T) {
 		h := startHarness(t, 38, false)
 		defer h.cleanup()
 		appear(t, h, false)
 
-		h.clock.advance(time.Second) // t = 1.0 s
+		// Restore at 0.1 s; 2.0 s request timeout + 0.5 s backoff => resync at 2.6 s (still inside 3 s).
+		h.clock.advance(100 * time.Millisecond)
 		h.setStream(true, 0.80)
 		h.dropNextRead()
 		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
 			t.Fatalf("sendSubscribeEvent: %v", err)
 		}
+		select {
+		case <-h.waitCh:
+			h.clock.advance(requestTimeout) // account for the 2 s request timeout before resync reads
+			h.releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for resync backoff")
+		}
 
-		snap := waitResyncSnap(t, h, true) // clock advances +0.5 s -> t = 1.5 s
+		snap := waitResyncSnap(t, h, false) // t = 2.6 s
 		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
 		if err != nil {
 			t.Fatalf("resync apply: %v", err)
@@ -2738,22 +2765,62 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 			t.Fatalf("resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
 		}
 		<-h.writeCh
-		checkRemainingWindow(t, h, vol30, 1500*time.Millisecond)
+		checkRemainingWindow(t, h, vol30, 2600*time.Millisecond)
 	})
 
-	t.Run("timed-out guard write", func(t *testing.T) {
+	t.Run("timed-out guard read finishing past window", func(t *testing.T) {
 		h := startHarness(t, 38, false)
 		defer h.cleanup()
 		appear(t, h, false)
 
-		h.clock.advance(time.Second) // t = 1.0 s
+		// Restore at 1.0 s; 2.0 s request timeout + 0.5 s backoff => resync at 3.5 s (past 3 s).
+		h.clock.advance(time.Second)
 		h.setStream(true, 0.80)
-		h.dropNextWrt() // defend's write times out
+		h.dropNextRead()
 		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
 			t.Fatalf("sendSubscribeEvent: %v", err)
 		}
+		select {
+		case <-h.waitCh:
+			h.clock.advance(requestTimeout) // t = 3.5 s when resync runs
+			h.releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for resync backoff")
+		}
 
-		snap := waitResyncSnap(t, h, true) // t = 1.5 s
+		snap := waitResyncSnap(t, h, false)
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if !set || math.Abs(got-vol30) > 1e-4 {
+			t.Fatalf("resync volume past window = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
+		}
+		<-h.writeCh
+		checkGuardExpired(t, h)
+	})
+
+	t.Run("timed-out guard write inside remaining window", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, false)
+
+		// Restore at 0.1 s; 2.0 s timeout + 0.5 s backoff => resync at 2.6 s (inside 3 s).
+		h.clock.advance(100 * time.Millisecond)
+		h.setStream(true, 0.80)
+		h.dropNextWrt()
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+		select {
+		case <-h.waitCh:
+			h.clock.advance(requestTimeout)
+			h.releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for resync backoff")
+		}
+
+		snap := waitResyncSnap(t, h, false) // t = 2.6 s
 		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
 		if err != nil {
 			t.Fatalf("resync apply: %v", err)
@@ -2762,7 +2829,7 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 			t.Fatalf("resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
 		}
 		<-h.writeCh
-		checkRemainingWindow(t, h, vol30, 1500*time.Millisecond)
+		checkRemainingWindow(t, h, vol30, 2600*time.Millisecond)
 	})
 
 	t.Run("timed-out guard write whose resync lands after window", func(t *testing.T) {
@@ -2770,14 +2837,21 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 		defer h.cleanup()
 		appear(t, h, false)
 
-		h.clock.advance(2800 * time.Millisecond) // t = 2.8 s (inside window)
+		h.clock.advance(time.Second) // t = 1.0 s (inside window)
 		h.setStream(true, 0.80)
-		h.dropNextWrt() // defend starts inside window and times out
+		h.dropNextWrt() // defend starts inside window and times out (+2 s)
 		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
 			t.Fatalf("sendSubscribeEvent: %v", err)
 		}
+		select {
+		case <-h.waitCh:
+			h.clock.advance(requestTimeout) // t = 3.5 s (past 3 s window)
+			h.releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for resync backoff")
+		}
 
-		snap := waitResyncSnap(t, h, true) // t = 3.3 s (past 3 s window)
+		snap := waitResyncSnap(t, h, false)
 		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
 		if err != nil {
 			t.Fatalf("resync apply: %v", err)
@@ -2786,18 +2860,20 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 			t.Fatalf("resync volume after timed-out guard write = %v (set=%v), want %.4f", got, set, vol30)
 		}
 		<-h.writeCh
+		checkGuardExpired(t, h)
 	})
 
-	t.Run("timed-out first write and server restores third level", func(t *testing.T) {
+	t.Run("timed-out first write and server restores third level past window", func(t *testing.T) {
 		h := startHarness(t, 38, false)
 		defer h.cleanup()
-		appear(t, h, true) // first write (30 %) times out
+		appear(t, h, true) // first write (30 %) starts at t = 0 and times out (+2 s)
 
-		// Server restores a third level (80 %, neither initial 50 % nor 30 %).
-		h.clock.advance(time.Second) // t = 1.0 s
+		// Server restores a third level (80 %, neither initial 50 % nor 30 %);
+		// total stall runs past the 3 s window before the first resync finishes.
+		h.clock.advance(requestTimeout + time.Second) // t = 3.0 s; backoff adds 0.5 s => 3.5 s
 		h.setStream(true, 0.80)
 
-		snap := waitResyncSnap(t, h, true) // t = 1.5 s
+		snap := waitResyncSnap(t, h, true) // t = 3.5 s (past 3 s window)
 		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
 		if err != nil {
 			t.Fatalf("resync apply: %v", err)
@@ -2806,7 +2882,7 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 			t.Fatalf("resync volume = %v (set=%v), want %.4f (30 %%)", got, set, vol30)
 		}
 		<-h.writeCh
-		checkRemainingWindow(t, h, vol30, 1500*time.Millisecond)
+		checkGuardExpired(t, h)
 	})
 
 	t.Run("event overflow inside guard window", func(t *testing.T) {
@@ -2837,19 +2913,27 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 		checkRemainingWindow(t, h, vol30, time.Second)
 	})
 
-	t.Run("during talk-over returns to control position", func(t *testing.T) {
+	t.Run("during talk-over returns to control position past window", func(t *testing.T) {
 		h := startHarness(t, 76, true) // slider at 60 %, talk-over active at 25 %
 		defer h.cleanup()
 		appear(t, h, false) // sets 25 %, restore = 60 %
 
+		// Restore at 1.0 s; 2.0 s timeout + 0.5 s backoff => resync at 3.5 s (past 3 s).
 		h.clock.advance(time.Second)
 		h.setStream(true, 0.80)
 		h.dropNextRead()
 		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
 			t.Fatalf("sendSubscribeEvent: %v", err)
 		}
+		select {
+		case <-h.waitCh:
+			h.clock.advance(requestTimeout) // t = 3.5 s
+			h.releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for resync backoff")
+		}
 
-		snap := waitResyncSnap(t, h, true)
+		snap := waitResyncSnap(t, h, false)
 		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
 		if err != nil {
 			t.Fatalf("resync apply: %v", err)
@@ -2865,6 +2949,38 @@ func TestSVC04_NewStreamGuardSurvivesResync(t *testing.T) {
 		}
 		if !relSet || math.Abs(relVol-vol60) > 1e-4 {
 			t.Fatalf("talk-over release = %.4f (set=%v), want %.4f (60 %%, not restored 80 %%)", relVol, relSet, vol60)
+		}
+		<-h.writeCh
+		checkGuardExpired(t, h)
+	})
+
+	t.Run("stall starting after guard expired keeps outside change", func(t *testing.T) {
+		h := startHarness(t, 38, false)
+		defer h.cleanup()
+		appear(t, h, false)
+
+		// Advance past the 3 s guard window BEFORE the stall begins.
+		h.clock.advance(3500 * time.Millisecond)
+		h.setStream(true, 0.80)
+		h.dropNextRead()
+		if err := h.sendEvent(proto.EventSinkSinkInput|proto.EventChange, streamID); err != nil {
+			t.Fatalf("sendSubscribeEvent: %v", err)
+		}
+		select {
+		case <-h.waitCh:
+			h.clock.advance(requestTimeout)
+			h.releaseWait <- struct{}{}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for resync backoff")
+		}
+
+		snap := waitResyncSnap(t, h, false)
+		got, set, err := applyAll(t, h.b, h.m.Handle(snap))
+		if err != nil {
+			t.Fatalf("resync apply: %v", err)
+		}
+		if set {
+			t.Fatalf("resync after expired guard overwrote outside 80 %% with %.4f", got)
 		}
 	})
 }

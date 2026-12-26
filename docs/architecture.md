@@ -679,15 +679,20 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   on a move (INPUT-09, OUT-03, ADR 0038). A missed move needs another move.
   For streams still present, the read replaces old echo expectations and keeps
   unexpired new-stream guards for the rest of their original 3 s window (no new
-  full window); a timed-out guard write is also recorded as missed. Volume
-  reconciliation after a resync follows one priority rule:
-  **control move > guard > outside change > talk-over step**. If a missed write
-  is not a control move and the stream is not guarded, either the previous level
-  or the first sent level can be on the server; in either case the mixer retries
-  only the latest missed talk-over step, preserving the volume to restore after
-  talk-over, while any other level counts as an outside change. A write made
-  after the read takes precedence over that queued snapshot (PRIO-01, PRIO-02,
-  PRIO-03, INPUT-04, INPUT-06, ADR 0020).
+  full window); if a guard was still active when the stall began and its window
+  ends before the first successful resync finishes, that first resync still
+  restores the wanted level once without extending the window, and a timed-out
+  guard write is also recorded as missed. Volume reconciliation after a resync
+  follows one priority rule: **control move > guard > outside change > talk-over
+  step**. If a missed write is not a control move and the stream is not guarded,
+  either the previous level or the first sent level can be on the server; in
+  either case the mixer retries only the latest missed talk-over step,
+  preserving the volume to restore after talk-over, while any other level counts
+  as an outside change (if an outside change raised a stream above an active
+  talk-over limit during a stall, the resync ducks it back to the limit and
+  restores that outside level on release). A write made after the read takes
+  precedence over that queued snapshot (PRIO-01, PRIO-02, PRIO-03, INPUT-04,
+  INPUT-06, ADR 0020).
 - A server refusal during event handling or resync also schedules a resync, as
   does an inconsistent output channel layout during guard defense. The first
   such failure or timeout logs one WARN (`audio_change_failed` or

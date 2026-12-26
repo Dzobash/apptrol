@@ -125,7 +125,8 @@ func (b *Backend) keepDevice(name string, generation uint64) error {
 	if k == nil || k.resyncPending.Load() {
 		return nil
 	}
-	return b.onApplyErr(k, b.defendDevice(k, d))
+	started := b.nowTime()
+	return b.onApplyErr(k, b.defendDevice(k, d), started)
 }
 
 // logInputAnswer makes stale input decisions visible (INPUT-09, ADR 0038).
