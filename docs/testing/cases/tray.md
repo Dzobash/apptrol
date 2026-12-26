@@ -38,7 +38,7 @@ Scope: release
 - [ ] After the panel restart the normal icon is back
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> | grep 'tray icon'` → `tray icon registered` appears once (debug), and no `tray icon level changed` record appears at all (the first level at startup is not logged)
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep 'tray icon'` → `tray icon registered` appears once (debug), and no `tray icon level changed` record appears at all (the first level at startup is not logged)
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -65,7 +65,7 @@ Scope: release
 - [ ] After plugging the controller in, the normal icon returns and the tooltip reads `Running` again
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-monotonic | grep 'tray icon level changed'` → exactly one record, with `apptrol.tray.level=warning` and `apptrol.tray.reason=controller_missing`; compare its time against the restart time: it must be about 5 seconds later (the grace), not before
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'Apptrol starting|controller connected|tray icon level changed'` → two level records in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none`; compare the wall-clock times: the warning record must be about 5 seconds after `Apptrol starting` (the grace), and the ok record after `controller connected`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -90,7 +90,7 @@ Scope: release
 - [ ] After replugging, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-monotonic | grep 'tray icon level changed'` → two records in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` within a second of the unplug, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after the replug
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'controller disconnected|controller connected|tray icon level changed'` → two level records in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` within a second of `controller disconnected`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `controller connected`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -105,17 +105,23 @@ Scope: release
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in
 - [ ] Note the time (`date +%T`)
-- [ ] Edit `~/.config/apptrol/config.toml`: add `knob3 = "nothing"` under `[layouts.default]` and save. To go back: remove that line again and save
+- [ ] Edit `~/.config/apptrol/config.toml`: add `knob3 = "nothing"` under `[layouts.default]` and save
 - [ ] Hover over the tray icon
 - [ ] Remove the line and save
+- [ ] Hover over the tray icon again
+- [ ] Move the configuration file away: `mv ~/.config/apptrol/config.toml ~/.config/apptrol/config.toml.bak`
+- [ ] Hover over the tray icon
+- [ ] Put it back: `mv ~/.config/apptrol/config.toml.bak ~/.config/apptrol/config.toml`
 - [ ] Hover over the tray icon again
 
 **See & Hear**
 - [ ] After the bad save, the warning icon appears and the tooltip reads `Configuration reload rejected; previous configuration active`; the sliders still work with the previous configuration
 - [ ] After the good save, the normal icon returns and the tooltip reads `Running`
+- [ ] After the file is removed, the warning icon appears again with the same tooltip — a removed file is a rejected reload too
+- [ ] After the file is back, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-monotonic | grep 'tray icon level changed'` → two records in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=reload_rejected`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none`
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'configuration reloaded|configuration file was removed|changed configuration is invalid|tray icon level changed'` → the reload records `the changed configuration is invalid`, `the configuration file was removed; keeping the current settings` and `configuration reloaded` alternate, and the level records are in this order: `warning`/`reload_rejected`, `ok`/`none`, `warning`/`reload_rejected`, `ok`/`none`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -133,7 +139,7 @@ Scope: release
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] Look at the system tray
 - [ ] Hover over the Apptrol icon
-- [ ] Correct the file in place without a restart: apply `docs/testing/apply-fixture.sh two-apps` (it overwrites `config.toml` and the running service reloads it on save)
+- [ ] Correct the file in place without a restart: run `cp docs/testing/fixtures/two-apps.toml ~/.config/apptrol/config.toml` while Apptrol runs (the running service reloads the file on save; `apply-fixture.sh` cannot be used here because it stops and starts the service). `apply-fixture.sh --restore` still works afterwards: the first apply saved your own `config.toml` as `config.toml.before-test`
 - [ ] Wait a few seconds
 - [ ] Hover over the tray icon again
 
@@ -142,7 +148,7 @@ Scope: release
 - [ ] After the in-place correction, with no restart, the normal icon is back and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> | grep 'tray icon level changed'` → exactly one record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after the reload; the problem level at startup is the first level, so it is never logged
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'Apptrol starting|configuration reloaded|tray icon level changed'` → exactly one level record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none`, after `configuration reloaded`; the problem level at startup is the first level, so it is never logged
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -169,7 +175,7 @@ Scope: release
 - [ ] When the audio server is back, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-monotonic | grep -E 'tray icon level changed|lost the connection to the audio server'` → the ERROR `lost the connection to the audio server` is expected while the server is down; the level records are, in this order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` about 2 seconds after the stop, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after the server is back
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → the ERROR `lost the connection to the audio server; reconnecting` is expected while the server is down; the level records are, in this order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` about 2 seconds after that ERROR, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after the server is back
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -188,8 +194,9 @@ Scope: release
 - [ ] Wait 3 seconds, so the problem icon is shown first
 - [ ] Unplug the controller
 - [ ] Hover over the tray icon
-- [ ] Run `journalctl --user -u apptrol --since <the noted time> | grep 'tray icon level changed'` → so far only the problem record is there
+- [ ] Run `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → so far only the problem record is there
 - [ ] To go back: run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
+- [ ] Wait until the warning icon shows (reconnecting to the audio server can take up to 5 seconds)
 - [ ] Plug the controller back in
 
 **See & Hear**
@@ -197,7 +204,7 @@ Scope: release
 - [ ] The tooltip has two lines, in this order: `Audio server not reachable`, then `Controller not connected`
 
 **Auto-check**
-- [ ] After restoring, `journalctl --user -u apptrol --since <the noted time> -o short-monotonic | grep 'tray icon level changed'` → the records in order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` (the unplugged controller joins the same level, so no second record), then `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` when the audio server returns, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` when the controller is back
+- [ ] After restoring, `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → the records in order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` (the unplugged controller joins the same level, so no second record), then `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` when the audio server returns, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` when the controller is back
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -242,7 +249,7 @@ Type: Manual
 Scope: release
 
 **Do**
-- [ ] In the GNOME virtual machine, apply `docs/testing/apply-fixture.sh minimal`
+- [ ] In the GNOME virtual machine, apply `docs/testing/apply-fixture.sh minimal --tone a` (the virtual machine needs mpv installed; the fixture refuses to start the tone without it)
 - [ ] Note the time (`date +%T`)
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] With the AppIndicator extension installed, open the Extensions app and note the extension's name and version
@@ -258,7 +265,7 @@ Scope: release
 - [ ] With the controller attached: slider 1 changes the volume of Test tone A, and M1 lights up
 
 **Auto-check**
-- [ ] Without the extension: `journalctl --user -u apptrol --since <the noted time> | grep -E 'tray icon|ERROR'` → at debug, `no status notifier watcher; tray icon waits` once, and no `ERROR`
+- [ ] Without the extension: `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'tray icon|ERROR'` → at debug, `no status notifier watcher; tray icon waits` once, and no `ERROR`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -273,7 +280,7 @@ Scope: release
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in, so the normal icon shows
 - [ ] Note the time (`date +%T`)
-- [ ] Run `systemctl --user restart kded6.service` (`kded5.service` on Plasma 5) — on Plasma the status notifier watcher runs in kded, not in the panel, so this restarts the owner of `org.kde.StatusNotifierWatcher`
+- [ ] Run `systemctl --user restart plasma-kded6.service` (`plasma-kded.service` on Plasma 5) — on Plasma the status notifier watcher runs in kded, not in the panel, so this restarts the owner of `org.kde.StatusNotifierWatcher`
 - [ ] Wait for kded to come back
 - [ ] Look at the system tray
 
@@ -281,7 +288,7 @@ Scope: release
 - [ ] After the watcher restart the normal icon is back: Apptrol registered with the new watcher owner
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> | grep 'tray icon registered'` → `tray icon registered` appears again (debug) after the kded restart
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep 'tray icon registered'` → `tray icon registered` appears again (debug) after the kded restart
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -306,7 +313,7 @@ Scope: release
 - [ ] After you are back, the normal icon shows; if the controller is not taken back at once, the warning icon appears only after about 5 seconds (the grace), and the normal icon returns when the controller connects
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-monotonic | grep 'tray icon level changed'` → no `warning`/`controller_missing` record while the other user is in front; any record after coming back comes only after the 5-second grace and is followed by `apptrol.tray.level=ok` with `apptrol.tray.reason=none` on the real connect
+- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'another user is in front; releasing the controller|this user is in front again; taking the controller|tray icon level changed'` → no `warning`/`controller_missing` level record between the two "in front" records; any level record after `this user is in front again; taking the controller` comes only about 5 seconds later (the grace) and is followed by `apptrol.tray.level=ok` with `apptrol.tray.reason=none` on the real connect
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
