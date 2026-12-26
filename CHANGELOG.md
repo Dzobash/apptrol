@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- A configuration that writes one setting in two spellings, such as `level` and
+  `Level` in `[log]`, is rejected with a message naming the table and both
+  spellings. Before, both filled the same setting and one of the two values won
+  by chance, so the value in effect, and the errors it caused, changed from load
+  to load. Written one way, a setting may use any case as before (CFG-07).
+- A wrong value in one button of a layout no longer makes the settings of the
+  buttons beside it show up as unknown settings; which of them appeared changed
+  with every load (CFG-08).
 - When the audio server stays connected but stops answering, Apptrol no longer waits
   silently for ever while the sliders do nothing. After four failed tries in a row to
   read the audio state it logs that the connection is lost and reconnects. One slow
