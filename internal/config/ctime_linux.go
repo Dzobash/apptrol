@@ -12,7 +12,7 @@ import (
 // inode and mode bits all miss (CFG-06, NFR-11, ADR 0013, #344).
 func ctime(fi os.FileInfo) time.Time {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return time.Unix(st.Ctim.Sec, int64(st.Ctim.Nsec)) //nolint:unconvert // Nsec's type differs between architectures
+		return time.Unix(st.Ctim.Unix()) // Sec and Nsec are int32 on 32-bit systems
 	}
 	return time.Time{}
 }
