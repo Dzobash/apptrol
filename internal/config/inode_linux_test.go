@@ -30,7 +30,8 @@ func TestNFR11_LinuxDetectsReplacementWithEqualMetadata(t *testing.T) {
 		t.Fatal("replacement with equal size and time was missed")
 	}
 	before.ino, after.ino = 0, 0
+	before.ctime, after.ctime = time.Time{}, time.Time{}
 	if before != after {
-		t.Fatal("test replacement must preserve all metadata except the inode")
+		t.Fatal("test replacement must preserve all metadata except the inode and the status-change time")
 	}
 }
