@@ -18,10 +18,15 @@ type Change struct {
 // ADR 0013). The mode bits catch a chmod, or an ACL change that alters the
 // mode bits: size, modification time and inode all stay the same, so
 // without them the transition would never be detected (CFG-06, ADR 0013, #344).
+// On Linux the status-change time catches what the mode bits miss: a chmod,
+// chown or ACL change that leaves them as they are still sets it, so a file
+// that became unreadable that way is read again and its error is logged
+// (CFG-06, ADR 0013, #344).
 type stamp struct {
 	exists  bool
 	size    int64
 	modTime time.Time
+	ctime   time.Time // zero where the system has no status-change time
 	ino     uint64
 	mode    os.FileMode
 }
@@ -39,13 +44,15 @@ func statFile(path string) stamp {
 		return stamp{}
 	}
 	s := metadataStamp(fi)
+	s.ctime = ctime(fi)
 	s.ino = inode(fi)
 	return s
 }
 
 // metadataStamp is the portable fallback: size, modification time and mode
 // bits identify ordinary saves and permission changes without OS-specific file
-// identity (CFG-06, NFR-11, ADR 0013, #344).
+// identity (CFG-06, NFR-11, ADR 0013, #344). statFile adds the inode and the
+// status-change time on the systems that have them.
 func metadataStamp(fi os.FileInfo) stamp {
 	return stamp{exists: true, size: fi.Size(), modTime: fi.ModTime(), mode: fi.Mode()}
 }
@@ -66,13 +73,19 @@ func metadataStamp(fi os.FileInfo) stamp {
 //
 // After a failed read it reads the file again on every tick, even if the
 // stamp stays the same, because some permission fixes (a directory's search
-// bit, an ACL entry that leaves the mode bits unchanged) change no stamp
-// field. A chmod on the file itself does change the mode bits in the stamp,
-// so the watcher notices it on the next tick and reports the error once
-// (CFG-06, ADR 0013, #344). The first successful read is reported even if the
-// contents are unchanged, so the recovery shows in the log. A file that was
-// already unreadable at startup (given as nil contents) failed its first read
-// the same way, so it is retried too (CFG-06, CFG-07, ADR 0025, #120).
+// bit) change no stamp field. A chmod, chown or ACL change on the file itself
+// does change its stamp, so the watcher notices it on the next tick and
+// reports the error once (CFG-06, ADR 0013, #344). The first successful read
+// is reported even if the contents are unchanged, so the recovery shows in the
+// log. A file that was already unreadable at startup (given as nil contents)
+// failed its first read the same way, so it is retried too (CFG-06, CFG-07,
+// ADR 0025, #120).
+//
+// A stamp change that leaves the contents as they are costs one read and is
+// reported as nothing: saving without a change, a chmod that keeps the file
+// readable, a chown and a hard link all end there. The stamp recorded is the
+// one the read saw, so the next tick finds it unchanged and the file is not
+// read again until something moves the stamp (CFG-06, ADR 0013, #344).
 //
 // current is the contents already in use (nil if there is no file).
 func Watch(ctx context.Context, path string, current []byte, interval, settle time.Duration, out chan<- Change) {
@@ -81,8 +94,8 @@ func Watch(ctx context.Context, path string, current []byte, interval, settle ti
 	lastRemoved := current == nil && !last.exists
 	// A startup read that failed reports nil contents while os.Stat still
 	// sees the file, and the error was logged at start, so Watch retries the
-	// read without reporting it again: fixing the permissions changes no
-	// stamp field (CFG-06, CFG-07, ADR 0025, #120).
+	// read without reporting it again, even when the fix changes no stamp
+	// field (CFG-06, CFG-07, ADR 0025, #120).
 	unreadable := current == nil && last.exists
 	// current was read before this call, so a save made in between sits on
 	// disk under the stamp last just took. The first tick reads the file

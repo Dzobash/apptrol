@@ -111,8 +111,8 @@ The configuration file is checked once a second; after a change the loop reloads
 (CFG-06). File metadata is compared before contents are read:
 
 ```
-Linux:         inode + size + modification time + mode ──► changed? ──► settle, read
-Other systems:        size + modification time + mode ──► changed? ──► settle, read
+Linux:         inode + size + modification time + mode + ctime ──► changed? ──► settle, read
+Other systems:        size + modification time + mode ───────────► changed? ──► settle, read
 ```
 
 Linux retains the inode check, including replacements with equal size and time.
@@ -120,10 +120,15 @@ Other systems use only size, modification time and mode and can miss a replaceme
 preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod, or an ACL change
 that alters the mode bits: size, modification time and inode all stay the
 same, so without them the transition would never be detected or logged (CFG-06,
-ADR 0013, #344). After a file it
-could not read, the watcher reads it again every second until it can: some permission
-fixes (a directory's search bit, an ACL entry that leaves the mode bits unchanged)
-change no stamp field (#120). Its first check after start also settles and
+ADR 0013, #344). Linux also compares the file's status-change time (ctime), which the
+kernel sets on every chmod, chown and hard link and on every ACL change: an ACL change
+that leaves the mode bits as they are still makes the watcher read the file again, and a
+file that became unreadable that way is logged once (#344). A stamp change that leaves
+the contents the same costs that one read and is not reported. After a file it
+could not read, the watcher reads it again every second until it can: a fix that
+changes no stamp field at all, such as a directory's search bit, is caught this way
+(#120). A file that stays unreadable is reported again whenever its metadata changes.
+Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
 metadata changes while the file is read, that read is dropped, and the file is read again
@@ -1056,7 +1061,16 @@ Apptrol's open raw MIDI file: no disconnect is seen, so the re-send after a conn
   repeats. The mixer requests a fresh frame for each one (LED-09).
 - **Its own connection:** separate from the session bus connection, so either can be lost
   without the other. Without a system bus Apptrol logs a warning and reconnects;
-  everything else works.
+  everything else works. The reconnect wait starts at 500 ms and doubles with each failure
+  up to 30 s; it resets to 500 ms only after a session has subscribed, completed its first
+  read of the state and then stayed up for `stableAfter` (5 s), not on every successful
+  connect. The first loss of an outage is logged at warn (`system_bus_lost`); repeated
+  losses are logged at debug, `system bus connection lost again; reconnecting`, with
+  `apptrol.retry.delay_s`, until a stable session makes the next loss a warning again.
+  One exception: after `system_bus_unreachable` has already warned, a connection that drops
+  before it is stable logs only at debug.
+  After every loss the screen and the seat are reported unknown before the wait, so
+  launchers stay blocked and the controller is held as before (LAUNCH-13, SVC-12, #344).
 
 ## The lock screen
 

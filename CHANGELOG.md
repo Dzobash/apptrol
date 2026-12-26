@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   silently for ever while the sliders do nothing. After four failed tries in a row to
   read the audio state it logs that the connection is lost and reconnects. One slow
   answer still keeps the connection (SVC-04).
+- Apptrol now logs an error when the access rights of the configuration file
+  change so that it can no longer read it, instead of staying silent until the
+  next save. The last valid configuration stays active, as before
+  (CFG-06, ADR 0013, #344).
 - A slow reply after the first audio snapshot no longer drops the connection.
   After 2 seconds Apptrol logs the timeout and reads the audio state again.
   It reapplies mutes and fixed-device volumes for currently assigned targets,
@@ -224,6 +228,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that program while the name's new owner played. A name change Apptrol has already
   seen is skipped (`media player name change already seen; skipped` at debug), and a
   player whose name moved during its read is not published (MEDIA-01, MEDIA-07, #277).
+- When the system bus accepts the connection and drops it at once, Apptrol no longer
+  reconnects every 500 ms and warns on every loss: the reconnect wait starts at 500 ms,
+  doubles with each failure up to 30 s, and resets only after a session has subscribed,
+  completed its first read of the screen and seat state, and then stayed up for 5 s.
+  The first loss of an outage is logged at warn as before; repeated losses without a
+  stable session in between are logged at debug (`system bus connection lost again;
+  reconnecting`) with `apptrol.retry.delay_s`. After every loss the screen and the seat
+  are still reported unknown before the wait, so launchers stay blocked and the
+  controller is held as before (LAUNCH-13,
+  [ADR 0024](docs/adr/0024-launchers-only-when-unlocked.md); SVC-12,
+  [ADR 0029](docs/adr/0029-controller-follows-the-user-in-front.md), #344).
 
 ## [0.3.0] - 2026-11-02
 
