@@ -210,9 +210,13 @@ func (p *fakePulsePeer) replyEmpty(seq uint32) error {
 }
 
 func (p *fakePulsePeer) writeReply(seq uint32, body []byte) error {
+	return p.writeResponse(proto.OpReply, seq, body)
+}
+
+func (p *fakePulsePeer) writeResponse(op, seq uint32, body []byte) error {
 	payload := make([]byte, 0, 10+len(body))
 	payload = append(payload, 'L')
-	payload = binary.BigEndian.AppendUint32(payload, proto.OpReply)
+	payload = binary.BigEndian.AppendUint32(payload, op)
 	payload = append(payload, 'L')
 	payload = binary.BigEndian.AppendUint32(payload, seq)
 	payload = append(payload, body...)

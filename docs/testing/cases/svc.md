@@ -201,6 +201,8 @@ Type: Automated
 Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
 `TestSVC04_NonEOFReadErrorMarksConnectionLost`,
 `TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession`,
+`TestSVC04_ServerErrorSchedulesResyncWithoutDroppingSession`,
+`TestSVC04_StreamWritesAcrossResync`,
 `TestSVC04_SustainedRequestTimeoutsBackOffWithBoundedLogs`,
 `TestSVC04_TimedOutWritesAreNotRememberedAsDone`,
 `TestSVC04_TimedOutWriteTriggersResyncAndReappliesMicMute`,
@@ -208,7 +210,9 @@ Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
 `TestSVC04_PartialSlownessBacksOffResyncUntilStable`,
 `TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync`, and
 `TestSVC04_ReconnectBacksOffUntilSessionIsStable` in
-`internal/audio/pulse/timeout_test.go` (`make check`).
+`internal/audio/pulse/timeout_test.go`, plus `TestSVC04_InvalidOutputLayoutIsLocal`
+in `internal/audio/pulse/output_balance_test.go` and `TestSVC04_TalkOverResync`
+in `internal/mixer/input_test.go` (`make check`).
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

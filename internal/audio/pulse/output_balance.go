@@ -1,7 +1,7 @@
 package pulse
 
 import (
-	"fmt"
+	"errors"
 	"math"
 	"slices"
 
@@ -61,6 +61,8 @@ func (b *Backend) resetOutputBalance(sinks []SinkInfo, reason string) {
 	}
 }
 
+var errOutputLayout = errors.New("output channel positions and volumes are missing or inconsistent")
+
 // balanceForWrite reads missing channel information without guessing a
 // layout. Normal writes use the cache under wire (OUT-15, ADR 0039).
 func (b *Backend) balanceForWrite(k *conn, name string) (*outputBalance, error) {
@@ -83,7 +85,7 @@ func (b *Backend) balanceForWrite(k *conn, name string) (*outputBalance, error) 
 	b.observeOutputBalance(d, "missing_cache")
 	s = b.outBalance[name]
 	if s == nil {
-		return nil, fmt.Errorf("output channel positions and volumes are missing or inconsistent")
+		return nil, errOutputLayout
 	}
 	return s, nil
 }

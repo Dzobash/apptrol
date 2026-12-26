@@ -37,7 +37,7 @@ func FuzzMixer(f *testing.F) {
 			case 3:
 				ev = ButtonPressed{ButtonS, arg % 10}
 			case 4:
-				ev = StreamAdded{pool[arg%len(pool)]}
+				ev = StreamAdded{Stream: pool[arg%len(pool)]}
 			case 5:
 				ev = StreamRemoved{pool[arg%len(pool)].ID}
 			case 6:
@@ -148,6 +148,14 @@ func checkInvariants(t *testing.T, w *world) {
 	}
 	if w.streamMute[viber.ID] {
 		t.Fatal("viber was muted")
+	}
+	// Talk-over never leaves a pending restore volume behind after it ends.
+	if !m.talkingOver() {
+		for id, s := range m.streams {
+			if s.restoreSet {
+				t.Fatalf("stream %d kept restoreSet after talk-over ended", id)
+			}
+		}
 	}
 }
 

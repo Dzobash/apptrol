@@ -564,7 +564,7 @@ func (k *conn) isPerRequestError(err error) bool {
 		return false
 	default:
 	}
-	return isServerError(err) || isRequestTimeout(err)
+	return isServerError(err) || isRequestTimeout(err) || errors.Is(err, errOutputLayout)
 }
 
 // IsGone reports whether err means the stream or device no longer exists. It

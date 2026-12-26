@@ -169,3 +169,46 @@ Was: H-13, H-36, H-37, H-38, H-39, H-40
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-INPUT-004 — Talk-over leaves a stream turned down elsewhere at its lower volume
+
+Covers: INPUT-04, INPUT-06, PRIO-02 · Phase 1.5
+Config: full-layout
+Type: Manual + Automated
+Scope: release
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone both`, set
+  `m8 = { mode = "mute" }` and `s8 = { mode = "talk_over" }`, save, and move slider 1
+  (tone A) to about 80 %
+- [ ] In the desktop's volume settings, turn `apptrol-test-a` down to 10 % without
+  touching slider 1; hold S8 for two seconds and release
+- [ ] Turn `apptrol-test-a` to 50 % in the desktop's volume settings; hold S8 for two
+  seconds and release
+- [ ] While holding S8 again, move slider 1 to about 60 %, then release
+
+**See & Hear**
+- [ ] From 10 %: `apptrol-test-a` stays at 10 % while S8 is held and is still at 10 %
+  after S8 is released (not raised to 25 % or 80 %)
+- [ ] From 50 %: `apptrol-test-a` drops to 25 % while S8 is held and returns to 50 %
+  after S8 is released (not 80 %)
+- [ ] When slider 1 moves during talk-over: `apptrol-test-a` stays at 25 % while S8 is
+  held and moves to about 60 % on release
+
+**Auto-check**
+- [ ] `docs/testing/release-helper.sh mark`, run the 10 % and 50 % holds, then
+  `docs/testing/release-helper.sh check --expect-log 'talk-over on' --expect-log 'talk-over off' --stream apptrol-test-a` →
+  both talk-over records are present and `apptrol-test-a` stays at 50 % after the second
+  release
+
+Automated: `TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere`,
+`TestINPUT04_OutsideRaiseDuringTalkOverIsKeptWhenSecondInputStarts`,
+`TestINPUT04_OutsideChangeDuringTalkOverIsNotRevertedOnExit`,
+`TestINPUT04_SnapshotAndStartWithLiveTalkOverKeepQuietStream`,
+`TestINPUT04_NewQuietStreamAndReloadAssignmentDuringTalkOver`,
+`TestINPUT04_TalkOverEndClearsRestore`,
+`TestINPUT04_OwnStreamVolumeEchoesAreFiltered`, and
+`TestINPUT04_LateOwnVolumeEchoesDoNotCorruptTalkOver`.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

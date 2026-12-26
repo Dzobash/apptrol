@@ -388,6 +388,17 @@ func TestSVC04_NonEOFReadErrorMarksConnectionLost(t *testing.T) {
 // and triggers a resync that reads the missed change so Apptrol is not left
 // with stale state (SVC-04, #339).
 func TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession(t *testing.T) {
+	testReadResync(t, false)
+}
+
+// A refusal during event handling also leaves an observation missing, so
+// the same session must re-read it without claiming a timeout (SVC-04).
+func TestSVC04_ServerErrorSchedulesResyncWithoutDroppingSession(t *testing.T) {
+	testReadResync(t, true)
+}
+
+func testReadResync(t *testing.T, refuse bool) {
+	t.Helper()
 	ln, server := listenFakePulse(t, "tcp")
 	var logs syncBuf
 	b := New(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), server)
@@ -417,12 +428,12 @@ func TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession(t *testing.T) {
 				return
 			}
 		}
-		// Notify a server default change, then ignore the first GetServerInfo so it times out.
+		// Notify a server default change, then refuse or ignore the read.
 		if err := peer.sendSubscribeEvent(proto.EventServer|proto.EventChange, 0); err != nil {
 			peerDone <- err
 			return
 		}
-		op, _, _, err := peer.readRequest()
+		op, seq, _, err := peer.readRequest()
 		if err != nil {
 			peerDone <- err
 			return
@@ -430,6 +441,13 @@ func TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession(t *testing.T) {
 		if op != proto.OpGetServerInfo {
 			peerDone <- fmt.Errorf("event op = %d, want OpGetServerInfo", op)
 			return
+		}
+		if refuse {
+			body := binary.BigEndian.AppendUint32([]byte{'L'}, uint32(proto.ErrAccessDenied))
+			if err := peer.writeResponse(proto.OpError, seq, body); err != nil {
+				peerDone <- err
+				return
+			}
 		}
 		// Now answer the scheduled resync with the new default output.
 		for range 4 {
@@ -476,7 +494,7 @@ func TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession(t *testing.T) {
 	select {
 	case ev := <-out:
 		snap2, ok := ev.(mixer.AudioSnapshot)
-		if !ok || snap2.DefaultOutput != "sink-new" {
+		if !ok || snap2.DefaultOutput != "sink-new" || snap2.Resync == nil {
 			t.Fatalf("ev 3 = %#v, want AudioSnapshot with DefaultOutput=sink-new (no AudioLost)", ev)
 		}
 	case <-time.After(2 * time.Second):
@@ -493,8 +511,63 @@ func TestSVC04_TimedOutReadSchedulesResyncWithoutDroppingSession(t *testing.T) {
 	if got := dials.Load(); got != 1 {
 		t.Errorf("dials = %d, want 1 (connection must stay up)", got)
 	}
-	if !strings.Contains(logs.String(), logattr.ErrAudioTimeout) {
-		t.Errorf("expected %s in logs:\n%s", logattr.ErrAudioTimeout, logs.String())
+	want := logattr.ErrAudioTimeout
+	if refuse {
+		want = logattr.ErrAudioApply
+	}
+	if !strings.Contains(logs.String(), want) || (refuse && strings.Contains(logs.String(), logattr.ErrAudioTimeout)) {
+		t.Errorf("expected %s in logs:\n%s", want, logs.String())
+	}
+}
+
+// The first stalled write may have landed. A later one skipped during
+// backoff cannot have landed. Neither is an echo expectation, and the fresh
+// read replaces any expectations from before the stall (SVC-04, INPUT-04,
+// PRIO-02, ADR 0020).
+func TestSVC04_StreamWritesAcrossResync(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		read  float64
+		retry bool
+	}{
+		{"unanswered duck missed", 0.5, true},
+		{"unanswered duck applied", 0.25, true},
+		{"outside adjustment", 0.08, false},
+		{"outside matches skipped write", 0.1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := New(quietLog(), "")
+			b.cur = &conn{}
+			b.channels = map[uint32]int{7: 2}
+			b.recordVolumeWant(7, 0.8)
+			b.noteLevel(7, 0.5)
+			b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+			write := mixer.SetStreamVolume{StreamID: 7, Volume: 0.25}
+			if err := b.Apply(write); !errors.Is(err, context.DeadlineExceeded) || !b.outsideStreamVolume(7, 0.25) {
+				t.Fatalf("unanswered write recorded as successful: %v", err)
+			}
+			write.Volume = 0.1
+			if err := b.Apply(write); !errors.Is(err, ErrNotConnected) {
+				t.Fatalf("second write = %v, want ErrNotConnected", err)
+			}
+			s := StreamInfo{Stream: mixer.Stream{ID: 7}, Volume: tc.read, Channels: 2}
+			r := b.resyncVolumes([]StreamInfo{s}, true)
+			if r.Through != 2 || r.Retry[7] != tc.retry || len(b.missed) != 0 {
+				t.Fatalf("recovery = %+v, missed = %v", r, b.missed)
+			}
+			// A queued notification reads the same level as the snapshot.
+			if evs := streamUpdate(s.Stream, false, tc.read, true, false, s, b.outsideStreamMute, b.outsideStreamVolume); len(evs) != 0 {
+				t.Fatalf("snapshot repeated as outside change: %v", evs)
+			}
+			if !b.outsideStreamVolume(7, 0.8) {
+				t.Fatal("old expected echo hid an outside adjustment after resync")
+			}
+			b.cur.resyncPending.Store(false)
+			b.streamWrite = func(uint32, int, float64) error { return nil }
+			if err := b.Apply(write); err != nil || b.outsideStreamVolume(7, write.Volume) {
+				t.Fatalf("successful write after resync lost its echo: %v", err)
+			}
+		})
 	}
 }
 
