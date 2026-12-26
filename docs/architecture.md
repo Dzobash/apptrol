@@ -1045,7 +1045,14 @@ Apptrol's open raw MIDI file: no disconnect is seen, so the re-send after a conn
   repeats. The mixer requests a fresh frame for each one (LED-09).
 - **Its own connection:** separate from the session bus connection, so either can be lost
   without the other. Without a system bus Apptrol logs a warning and reconnects;
-  everything else works.
+  everything else works. The reconnect wait starts at 500 ms and doubles with each failure
+  up to 30 s; it resets to 500 ms only after a session has subscribed, completed its first
+  read of the state and then stayed up for `stableAfter` (5 s), not on every successful
+  connect. The first loss of an outage is logged at warn (`system_bus_lost`); repeated
+  losses are logged at debug, `system bus connection lost again; reconnecting`, with
+  `apptrol.retry.delay_s`, until a stable session makes the next loss a warning again.
+  After every loss the screen and the seat are reported unknown before the wait, so
+  launchers stay blocked and the controller is held as before (LAUNCH-13, SVC-12, #344).
 
 ## The lock screen
 
