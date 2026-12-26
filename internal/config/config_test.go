@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,6 +57,27 @@ func requireProblem(t *testing.T, problems []string, want string) {
 		}
 	}
 	t.Errorf("no problem containing %q in:\n  %s", want, strings.Join(problems, "\n  "))
+}
+
+// repeatParse parses src runs times and returns the problems, requiring every
+// run to report the same ones. A setting written in two spellings used to give
+// one of them the win by chance, so a single run cannot show that it is gone
+// (CFG-07).
+func repeatParse(t *testing.T, src string, runs int) []string {
+	t.Helper()
+	var first []string
+	for i := 0; i < runs; i++ {
+		ps := problemsOf(t, src)
+		if i == 0 {
+			first = ps
+			continue
+		}
+		if !slices.Equal(ps, first) {
+			t.Fatalf("run %d reports\n  %s\nrun 1 reported\n  %s",
+				i+1, strings.Join(ps, "\n  "), strings.Join(first, "\n  "))
+		}
+	}
+	return first
 }
 
 func TestExampleConfigIsValid(t *testing.T) {
@@ -302,6 +324,213 @@ func TestCFG07_UnknownSettingsAreRejected(t *testing.T) {
 verbosity = "debug"
 `)
 	requireProblem(t, ps, "log.verbosity: unknown setting")
+}
+
+// One setting written in two spellings fills one field of the decoder, which
+// then gives one of them the win by chance: the value in effect, and every
+// message that value causes, would differ between two loads of the same file.
+// Such a file is rejected instead, with the same message on every run
+// (CFG-07).
+func TestCFG07_SettingWrittenInTwoSpellingsIsRejected(t *testing.T) {
+	tests := []struct {
+		name, src string
+		want      []string
+	}{
+		{"log level", minimal + `
+[log]
+level = "debug"
+Level = "bogus"
+`, []string{`log: "Level" and "level" are the same setting; keep one`}},
+		{"three spellings", minimal + `
+[log]
+level = "debug"
+Level = "error"
+LEVEL = "info"
+`, []string{`log: "LEVEL", "Level" and "level" are the same setting; keep one`}},
+		{"top-level table", minimal + `
+[Log]
+level = "debug"
+[log]
+level = "error"
+`, []string{`"Log" and "log" are the same setting; keep one`}},
+		{"table and its setting", minimal + `
+[Log]
+Level = "debug"
+[log]
+level = "error"
+`, []string{
+			`"Log" and "log" are the same setting; keep one`,
+			`log: "Level" and "level" are the same setting; keep one`,
+		}},
+		{"nested table", minimal + `
+[log.File]
+max_files = 3
+[log.file]
+Max_Files = 4
+`, []string{
+			`log.file: "Max_Files" and "max_files" are the same setting; keep one`,
+			`log: "File" and "file" are the same setting; keep one`,
+		}},
+		{"nested setting", minimal + `
+[log.file]
+max_files = 3
+Max_Files = 4
+`, []string{`log.file: "Max_Files" and "max_files" are the same setting; keep one`}},
+		{"journald", minimal + `
+[log.journald]
+format = "text"
+Format = "logfmt"
+`, []string{`log.journald: "Format" and "format" are the same setting; keep one`}},
+		{"target", minimal + `
+[apps.other]
+name = "Other"
+Name = "Another"
+match = ["other"]
+`, []string{`apps.other: "Name" and "name" are the same setting; keep one`}},
+		{"launcher button", minimal + `
+[layouts.default.buttons]
+record = { app = "spotify", if_running = "skip", If_Running = "start" }
+`, []string{`layouts.default.buttons.record: "If_Running" and "if_running" are the same setting; keep one`}},
+		{"media", minimal + `
+[media]
+player = "spotify"
+Player = "spotify"
+`, []string{`media: "Player" and "player" are the same setting; keep one`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// 100 runs: a random winner would show up in at least one of them.
+			if ps := repeatParse(t, tt.src, 100); !slices.Equal(ps, tt.want) {
+				t.Fatalf("problems = %q, want %q", ps, tt.want)
+			}
+		})
+	}
+}
+
+// Several such settings are each reported once, in the same order every time
+// (CFG-07, ADR 0016). None of the values below is valid, so a message about one
+// of them would mean that value was still read.
+func TestCFG07_EachDuplicateReportedOnceInTheSameOrder(t *testing.T) {
+	src := minimal + `
+[Log]
+level = "loud"
+[log.file]
+max_files = 3
+Max_Files = 4
+[media]
+player = "spotify"
+Player = "ghost"
+`
+	want := []string{
+		`"Log" and "log" are the same setting; keep one`,
+		`log.file: "Max_Files" and "max_files" are the same setting; keep one`,
+		`media: "Player" and "player" are the same setting; keep one`,
+	}
+	if ps := repeatParse(t, src, 100); !slices.Equal(ps, want) {
+		t.Fatalf("problems = %q, want %q", ps, want)
+	}
+}
+
+// A setting may be written in any case; only writing it two ways is rejected.
+// No configuration that is valid today may start failing (CFG-07).
+func TestCFG07_OneSpellingInAnyCaseStaysValid(t *testing.T) {
+	src := `
+[Log]
+LEVEL = "debug"
+
+[Log.FILE]
+Max_Files = 3
+
+[APPS.spotify]
+NAME = "Spotify"
+Match = ["spotify"]
+
+[INPUTS.mic]
+Match = ["mic"]
+
+[MEDIA]
+Player = "spotify"
+
+[layouts.default]
+slider1 = "mic"
+slider2 = "spotify"
+
+[layouts.default.buttons]
+m1 = { MODE = "mute" }
+`
+	for i := 0; i < 100; i++ {
+		cfg, _ := mustParse(t, src)
+		switch {
+		case cfg.Log.Level != "debug":
+			t.Fatalf("log.level = %q, want debug", cfg.Log.Level)
+		case cfg.Log.File.MaxFiles != 3:
+			t.Fatalf("log.file.max_files = %d, want 3", cfg.Log.File.MaxFiles)
+		case cfg.Apps["spotify"].Name != "Spotify":
+			t.Fatalf("app name = %q, want Spotify", cfg.Apps["spotify"].Name)
+		case cfg.Media.Player != "spotify":
+			t.Fatalf("media.player = %q, want spotify", cfg.Media.Player)
+		case cfg.Layout().Buttons["m1"].Mode != ModeMute:
+			t.Fatalf("button m1 = %+v, want a mute", cfg.Layout().Buttons["m1"])
+		}
+	}
+}
+
+// Names the user chooses are not settings: a target id, a layout name, a
+// control name and a button name keep their case, and two spellings of one are
+// two different things, exactly as before (CFG-07, CFG-18).
+func TestCFG07_NamesTheUserChoosesStayCaseSensitive(t *testing.T) {
+	cfg, warnings := mustParse(t, `
+[apps.Music]
+match = ["music"]
+
+[apps.music]
+match = ["other music"]
+
+[layouts.default]
+slider1 = "Music"
+slider2 = "music"
+
+[layouts.Default]
+slider1 = "Music"
+`)
+	if len(cfg.Apps) != 2 {
+		t.Fatalf("apps = %v, want the two ids Music and music", cfg.AppIDs())
+	}
+	if len(cfg.Layouts) != 2 {
+		t.Fatalf("layouts = %d, want the two layouts default and Default", len(cfg.Layouts))
+	}
+	requireProblem(t, warnings, `layouts.Default: only the "default" layout is used`)
+
+	// A control or a button in another spelling is still unknown, as before.
+	requireProblem(t, problemsOf(t, minimal+"\nSlider2 = \"spotify\"\n"),
+		"layouts.default.Slider2: unknown control")
+	requireProblem(t, problemsOf(t, minimal+"\n[layouts.default.buttons]\nM1 = { mode = \"mute\" }\n"),
+		"layouts.default.buttons.M1: unknown button")
+}
+
+// A wrong value in one button used to end the decoding of the whole buttons
+// table, so the buttons behind it were reported as unknown settings, in an
+// order that changed from load to load. Only the wrong value is reported now
+// (CFG-08).
+func TestCFG08_WrongButtonValueLeavesItsNeighboursAlone(t *testing.T) {
+	ps := repeatParse(t, `
+[apps.spotify]
+match = ["spotify"]
+
+[inputs.mic]
+match = ["mic"]
+
+[layouts.default]
+slider1 = "mic"
+slider2 = "spotify"
+
+[layouts.default.buttons]
+record = { app = "spotify", mode = 3 }
+m1 = { mode = "mute" }
+`, 100)
+	if len(ps) != 1 || !strings.Contains(ps[0], "layouts.default.buttons.record.mode: expected text in quotes, found a number") {
+		t.Fatalf("problems = %q, want only the wrong button value", ps)
+	}
 }
 
 func TestCFG07_AllProblemsReportedAtOnce(t *testing.T) {

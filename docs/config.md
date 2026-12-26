@@ -17,7 +17,10 @@ Apptrol reads a single [TOML](https://toml.io) file:
     - log.levle: unknown setting
   ```
 
-  Unknown settings are rejected on purpose: they are almost always typos.
+  Unknown settings are rejected on purpose: they are almost always typos. A setting
+  may be spelled in any case, but only one way per table: `level` and `Level` in `[log]`
+  are rejected as the same setting, because Apptrol cannot tell which of the two values
+  you meant.
 
 A complete example is in [`examples/config.toml`](https://github.com/Dzobash/apptrol/blob/main/examples/config.toml).
 

@@ -120,16 +120,29 @@ func parse(path string, data []byte) (*Config, []Warning, error) {
 		return nil, nil, &ValidationError{Path: path, Problems: []Problem{{Text: tomlError(err)}}}
 	}
 
+	// The decoder matches setting names case-insensitively, so two spellings of
+	// one setting fill the same field and a random one of them wins. Reject the
+	// file before any value is read, so the load never depends on that (CFG-07).
+	if dups := duplicateSettings(md); len(dups) > 0 {
+		return nil, nil, &ValidationError{Path: path, Problems: dups}
+	}
+
 	var errs problems
 	var warnings []Warning
-	layouts := decodeLayouts(md, raw.Layouts, &errs)
+	layouts, brokenButtons := decodeLayouts(md, raw.Layouts, &errs)
 
 	// Unknown keys are almost always typos; reject them (CFG-07).
 	for _, k := range md.Undecoded() {
 		// decodeLayouts already reports misplaced target settings, including
 		// their nested values; do not report the same mistake twice (CFG-08).
-		if len(k) >= 3 && k[0] == "layouts" {
+		if len(k) >= 3 && strings.EqualFold(k[0], "layouts") {
 			if _, target := targetSettings[k[2]]; target {
+				continue
+			}
+			// A button with a wrong value keeps the settings the decoder did
+			// not reach, and which of them stay behind is a matter of chance;
+			// they are known settings, so only the button is reported (CFG-08).
+			if len(k) >= 4 && k[2] == "buttons" && brokenButtons[buttonPath{k[1], k[3]}] {
 				continue
 			}
 		}
@@ -493,21 +506,117 @@ var targetSettings = map[string]string{
 	"type":             "an app setting, not a control; put it under [apps.<id>]",
 }
 
+// settingTable reports whether the children of the table at path are setting
+// names, which the decoder matches case-insensitively. Names the user chooses
+// are left out, because the decoder keeps those apart: a target id, a layout
+// name, a control name and a button name each stay case-sensitive (CFG-07).
+func settingTable(path []string) bool {
+	switch len(path) {
+	case 0: // controller, log, apps, inputs, outputs, layouts, media
+		return true
+	case 1: // [controller], [log], [media]
+		switch strings.ToLower(path[0]) {
+		case "controller", "log", "media":
+			return true
+		}
+	case 2: // [apps.<id>], and the nested [log.file] and [log.journald]
+		switch table := strings.ToLower(path[0]); table {
+		case tableApps, tableInputs, tableOutputs:
+			return true
+		case "log":
+			return strings.EqualFold(path[1], "file") || strings.EqualFold(path[1], "journald")
+		}
+	case 4: // [layouts.<name>.buttons.<button>]
+		return strings.EqualFold(path[0], "layouts") && strings.EqualFold(path[2], "buttons")
+	}
+	return false
+}
+
+// duplicateSettings reports each setting that the file writes in more than one
+// spelling, such as level and Level in the same table. The decoder matches both
+// to one field, so one of them wins by chance: without this check the value in
+// effect, and the errors that value causes, would differ between two loads of
+// the same file (CFG-07).
+func duplicateSettings(md toml.MetaData) problems {
+	// spellings holds every way the file writes one setting, by the setting's
+	// path folded to lower case, where a name the user chooses keeps its case.
+	spellings := map[string]map[string]bool{}
+	for _, key := range md.Keys() {
+		folded := make([]string, len(key))
+		for i, name := range key {
+			if !settingTable(key[:i]) {
+				folded[i] = name
+				continue
+			}
+			folded[i] = strings.ToLower(name)
+			at := strings.Join(folded[:i+1], "\x00")
+			if spellings[at] == nil {
+				spellings[at] = map[string]bool{}
+			}
+			spellings[at][name] = true
+		}
+	}
+
+	// Each setting written more than one way is reported once, so a file with
+	// several such mistakes names them all, in the same order every time.
+	var errs problems
+	for at, set := range spellings {
+		if len(set) < 2 {
+			continue
+		}
+		names := make([]string, 0, len(set))
+		for name := range set {
+			names = append(names, name)
+		}
+		sort.Strings(names) // always the same message, whatever the file order
+		parts := strings.Split(at, "\x00")
+		if table := strings.Join(parts[:len(parts)-1], "."); table != "" {
+			errs.add("%s: %s are the same setting; keep one", table, andList(names))
+		} else {
+			errs.add("%s are the same setting; keep one", andList(names))
+		}
+	}
+	sort.Slice(errs, func(i, j int) bool { return errs[i].Text < errs[j].Text })
+	return errs
+}
+
+// buttonPath names one [layouts.<name>.buttons.<button>] as it is written.
+type buttonPath struct {
+	layout, button string
+}
+
 // decodeLayouts decodes each [layouts.<name>]: "control = app" entries as
 // text, and the buttons table (CFG-13). It runs before the check for unknown
-// keys, which only sees what was decoded.
-func decodeLayouts(md toml.MetaData, raw map[string]map[string]toml.Primitive, errs *problems) map[string]rawLayout {
+// keys, which only sees what was decoded. It also returns the buttons it
+// reported a wrong value for, so their settings are not called unknown.
+func decodeLayouts(md toml.MetaData, raw map[string]map[string]toml.Primitive, errs *problems) (map[string]rawLayout, map[buttonPath]bool) {
 	out := map[string]rawLayout{}
+	broken := map[buttonPath]bool{}
 	for name, entries := range raw {
-		l := rawLayout{controls: map[string]string{}}
+		l := rawLayout{controls: map[string]string{}, buttons: map[string]rawButton{}}
 		for key, prim := range entries {
 			if hint, ok := targetSettings[key]; ok {
 				errs.add("layouts.%s.%s: %s is %s", name, key, key, hint)
 				continue
 			}
 			if key == "buttons" {
-				if err := md.PrimitiveDecode(prim, &l.buttons); err != nil {
+				// Each button is decoded on its own: a wrong value in one of
+				// them would end the decoding of the whole table and leave the
+				// buttons and settings after it behind, which would be reported
+				// as unknown ones in a random order (CFG-08).
+				var buttons map[string]toml.Primitive
+				if err := md.PrimitiveDecode(prim, &buttons); err != nil {
 					errs.add("%s", valueError(err))
+					continue
+				}
+				for button, buttonPrim := range buttons {
+					var rb rawButton
+					if err := md.PrimitiveDecode(buttonPrim, &rb); err != nil {
+						errs.add("%s", valueError(err))
+						broken[buttonPath{name, button}] = true
+						continue
+					}
+					l.buttons[button] = rb
 				}
 				continue
 			}
@@ -520,7 +629,7 @@ func decodeLayouts(md toml.MetaData, raw map[string]map[string]toml.Primitive, e
 		}
 		out[name] = l
 	}
-	return out
+	return out, broken
 }
 
 var mismatchPattern = regexp.MustCompile(`line (\d+) \(last key "([^"]+)"\): type mismatch for [^:]+: expected (\w+) but found (\w+)`)
@@ -722,7 +831,11 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-func orList(items []string) string {
+func orList(items []string) string { return joinList(items, "or") }
+
+func andList(items []string) string { return joinList(items, "and") }
+
+func joinList(items []string, conjunction string) string {
 	q := make([]string, len(items))
 	for i, it := range items {
 		q[i] = strconv.Quote(it)
@@ -730,5 +843,5 @@ func orList(items []string) string {
 	if len(q) == 1 {
 		return q[0]
 	}
-	return strings.Join(q[:len(q)-1], ", ") + " or " + q[len(q)-1]
+	return strings.Join(q[:len(q)-1], ", ") + " " + conjunction + " " + q[len(q)-1]
 }
