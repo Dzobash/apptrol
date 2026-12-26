@@ -127,7 +127,8 @@ file that became unreadable that way is logged once (#344). A stamp change that 
 the contents the same costs that one read and is not reported. After a file it
 could not read, the watcher reads it again every second until it can: a fix that
 changes no stamp field at all, such as a directory's search bit, is caught this way
-(#120). Its first check after start also settles and
+(#120). A file that stays unreadable is reported again whenever its metadata changes.
+Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
 metadata changes while the file is read, that read is dropped, and the file is read again
