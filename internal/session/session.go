@@ -71,17 +71,27 @@ type Watcher struct {
 	address string // "" = from the environment (SystemBusAddress)
 	uid     uint32 // the user whose graphical session is followed
 	// Wait before reconnecting: starts at retryMin, doubles up to retryMax.
-	retryMin, retryMax time.Duration
+	// A session must stay established for stableAfter before a disconnect
+	// resets the wait and re-enables warning-level system_bus_lost logging
+	// (LAUNCH-13, ADR 0024; SVC-12, ADR 0029, #344).
+	retryMin, retryMax, stableAfter time.Duration
 	// Wait before re-reading an unreadable screen or seat state (LAUNCH-13, ADR 0024; SVC-12, ADR 0029).
 	unreadableRetry time.Duration
 	resend          []time.Duration // see defaultResend
+
+	// Overridable in unit tests so Run's reconnect backoff can be exercised
+	// without a D-Bus daemon or wall-clock sleeps (LAUNCH-13, SVC-12, #344).
+	connect    func(ctx context.Context, addr string) (*dbus.Conn, error)
+	runSession func(ctx context.Context, conn *dbus.Conn, signals *signalQueue, addr string, scr *screen, st *seat, onEstablished func()) error
+	now        func() time.Time
+	after      func(time.Duration) <-chan time.Time
 }
 
 // New returns a Watcher for the user running Apptrol. address is the system
 // bus address; "" finds it as SystemBusAddress does.
 func New(log *slog.Logger, address string) *Watcher {
 	return &Watcher{log: log.With(logattr.Component(logattr.Session)), address: address,
-		uid: uint32(os.Getuid()), retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second,
+		uid: uint32(os.Getuid()), retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second, stableAfter: 5 * time.Second,
 		unreadableRetry: defaultUnreadableRetry, resend: defaultResend}
 }
 
@@ -106,10 +116,27 @@ func (w *Watcher) busAddress() string {
 // to the front; without a connection both are unknown, so launchers are
 // blocked (LAUNCH-13, ADR 0024) and the controller is held as before (SVC-12,
 // ADR 0029). Without a bus, or when the connection breaks, it logs a warning
-// and reconnects. It returns ctx's error.
+// and reconnects: the wait starts at retryMin, doubles up to retryMax, and
+// resets only after a session has stayed established for stableAfter; repeated
+// losses without a stable session in between are logged at debug
+// (LAUNCH-13, ADR 0024; SVC-12, ADR 0029, #344). After every loss the screen
+// and the seat are set to unknown before the wait, so launchers stay blocked
+// and the controller is held as before. It returns ctx's error.
 func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 	scr := &screen{log: w.log, out: out}
 	st := &seat{log: w.log, out: out}
+	now := w.now
+	if now == nil {
+		now = time.Now
+	}
+	after := w.after
+	if after == nil {
+		after = time.After
+	}
+	runSession := w.runSession
+	if runSession == nil {
+		runSession = w.session
+	}
 	wait := w.retryMin
 	failed := false // the last attempt failed; don't repeat the warning
 	for {
@@ -120,7 +147,13 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 		// PrepareForSleep(false) and clear the delayed LED resend repeats
 		// (LED-09, ADR 0023, #340).
 		signals := newSignalQueue()
-		conn, err := dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
+		var conn *dbus.Conn
+		var err error
+		if w.connect != nil {
+			conn, err = w.connect(ctx, addr)
+		} else {
+			conn, err = dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -137,14 +170,34 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 				return ctx.Err()
 			}
 		} else {
-			wait = w.retryMin
-			err = w.session(ctx, conn, signals, addr, scr, st)
-			_ = conn.Close()
+			// A session is established once it has subscribed and completed its
+			// first read of the state; only one that then stays up for
+			// stableAfter resets the wait and re-enables the warning
+			// (LAUNCH-13, ADR 0024; SVC-12, ADR 0029, #344).
+			established := false
+			var establishedAt time.Time
+			markEstablished := func() {
+				established = true
+				establishedAt = now()
+			}
+			err = runSession(ctx, conn, signals, addr, scr, st, markEstablished)
+			if conn != nil {
+				_ = conn.Close()
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			w.log.Warn("lost the connection to the system bus; reconnecting", logattr.Error(logattr.ErrSystemBusLost, err))
-			failed = true // already reported; retries are logged at debug level
+			if established && now().Sub(establishedAt) >= w.stableAfter {
+				wait = w.retryMin
+				failed = false
+			}
+			if !failed {
+				w.log.Warn("lost the connection to the system bus; reconnecting", logattr.Error(logattr.ErrSystemBusLost, err))
+				failed = true
+			} else {
+				w.log.Debug("system bus connection lost again; reconnecting", logattr.Error(logattr.ErrSystemBusLost, err),
+					logattr.KeyRetryDelay, wait.Seconds())
+			}
 			if !scr.set(ctx, mixer.ScreenUnknown, reasonBusLost, "", nil) || !st.set(ctx, mixer.FrontUnknown, "", nil) {
 				return ctx.Err()
 			}
@@ -152,7 +205,7 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(wait):
+		case <-after(wait):
 		}
 		wait = min(wait*2, w.retryMax)
 	}
@@ -220,8 +273,11 @@ func (q *signalQueue) pop() (*dbus.Signal, bool) {
 
 // session follows logind on one connection until it breaks or ctx ends: the
 // sleep signal, the user's graphical session, and the session in front at
-// the seat.
-func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQueue, addr string, scr *screen, st *seat) error {
+// the seat. onEstablished, if set, is called once the watcher has subscribed
+// and completed its first read of the state; only a session that then stays up
+// for stableAfter resets the reconnect wait (LAUNCH-13, ADR 0024; SVC-12,
+// ADR 0029, #344).
+func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQueue, addr string, scr *screen, st *seat, onEstablished func()) error {
 	if err := conn.AddMatchSignalContext(ctx, dbus.WithMatchSender(login1Name),
 		dbus.WithMatchObjectPath(login1Path), dbus.WithMatchInterface(login1Iface),
 		dbus.WithMatchMember(sleepSignal)); err != nil {
@@ -259,6 +315,10 @@ func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQ
 	}
 	if !reread() {
 		return ctx.Err()
+	}
+	// Established: subscribed and the first read of the state has completed.
+	if onEstablished != nil {
+		onEstablished()
 	}
 
 	var resend <-chan time.Time // the next repeat of SystemResumed
