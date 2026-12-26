@@ -36,7 +36,7 @@ Check each finding against the code yourself.
 - **Wrong:** answer with evidence, such as `file:line` or command output. A blocking finding stays open until the reviewer withdraws it or the owner decides.
 - **Non-blocking:** fix, reject, or defer it, and record the reason.
 
-Put all fixes of a round in one commit, run `make check`, and commit. Every new commit needs another round.
+Make all fixes of a round, run `make check`, then put them in one commit. Every new commit needs another round.
 
 ## Next rounds
 

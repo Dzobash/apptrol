@@ -19,7 +19,7 @@ Use one seat per maker, as [routing: Councils](../../../.agents/routing.md#counc
 
 - **Default:** every seat that the quota tool does not refuse.
 - **"small council":** only the `opus`, `sol`, and `neon` seats.
-- **"high":** `opus`, `sol`, and `neon` use `high` effort.
+- **"high":** `opus`, `sol`, and `neon` use `high` effort. The quota tool accepts this for these three seats, also where the table lists `medium`.
 - **"deep":** the seats discuss the question in more rounds, as section 5 describes.
 
 Continue with at least three makers. With fewer, tell the owner and ask. Say in one line which seats are missing and why.
