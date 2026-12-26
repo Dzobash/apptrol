@@ -5,7 +5,7 @@ description: Push a reviewed branch and open a concise draft pull request. Use w
 
 # File PR
 
-The owner's request to file a PR is the OK to push this one branch and open its draft PR. It does not cover code changes. Only the coordinator does this, on a premium route.
+The owner's request to file a PR is the OK to push this one branch and open its draft PR. It does not cover code changes. Only the coordinator does this, on a route that [routing: Hard rules](../../../.agents/routing.md#6-hard-rules) allows for external actions.
 
 ## Before the push
 

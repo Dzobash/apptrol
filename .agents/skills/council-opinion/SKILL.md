@@ -18,8 +18,8 @@ Write the question in one or two sentences, with the facts and limits a reader n
 Use one seat per maker, as [routing: Councils](../../../.agents/routing.md#councils) lists them. Each seat is a job: `JOB: opinion; risk=<risk>; seat=<route name>`.
 
 - **Default:** every seat that the quota tool does not refuse.
-- **"small council":** only the three premium seats.
-- **"high":** the premium seats use `high` effort.
+- **"small council":** only the `opus`, `sol`, and `neon` seats.
+- **"high":** `opus`, `sol`, and `neon` use `high` effort.
 - **"deep":** the seats discuss the question in more rounds, as section 5 describes.
 
 Continue with at least three makers. With fewer, tell the owner and ask. Say in one line which seats are missing and why.

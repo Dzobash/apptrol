@@ -165,21 +165,21 @@ Every change (code, docs, tests, CI fixes, and merges, also in private repositor
 
 ```text
 commit A → full independent local review on A → CHANGES → fix in commit B → fix review on B → APPROVE → ready to ask/push
-                                                                              └ high-risk or critical: full review on B
+                                                                              └ high-risk or critical: full review on B (small fix may skip fix review)
 ```
 
 - **Scope:**
-  - A **full review** covers the whole change from its original base to the current SHA, and how it interacts with surrounding code and requirements. The first round is always full.
+  - A **full review** covers the whole change from its original base to the current SHA, and how it interacts with surrounding code and requirements. The first round is always full, lists every problem it finds, and does not stop at the first blocker.
   - A **fix review** covers everything since the last reviewed SHA, every open finding, and all code the fix affects. It is allowed only in an unbroken chain of reviews that starts with a full one, and if the fix stays within the reviewed design. When in doubt, do a full review.
-  - **High-risk, critical, and security changes:** the round that gives `APPROVE` must be a full review of that exact SHA. A fix review in between that finds nothing blocking says `FIX VERIFIED`, and a full review by a fresh session must follow.
-- **Independence:** the reviewer comes from a **different model maker** than every author of the change, regardless of hosting. [Routing Section 5](.agents/routing.md#5-exact-sha-reviews) says how to choose. If only the author's maker is available, use a fresh session with zero chat history, and document the reason and route in the review and the PR.
+  - **High-risk, critical, and security changes:** the round that gives `APPROVE` must be a full review of that exact SHA. A small fix (within the reviewed design, touching only what the findings name) may skip the fix review and go straight to a full review by a fresh session; otherwise a fix review in between that finds nothing blocking says `FIX VERIFIED`, and a full review by a fresh session must follow.
+- **Independence:** the reviewer comes from a **different model maker** than every author of the change, regardless of hosting. [Routing Section 5](.agents/routing.md#5-exact-sha-reviews) says how to choose. For low or normal risk, if only the author's maker can review, use a fresh session with zero chat history and document the reason and route in the review and the PR; high-risk, critical, and security changes wait.
 - **Risk decides the depth.** Apply the highest level that fits, also for documentation.
   - **Low:** mechanical edits. **Normal:** ordinary behaviour changes.
   - **High:** architecture, concurrency, lifecycle, permissions, or agent rules. Needs a premium model.
   - **Critical:** a failure could lose data for good, or a security control changes, such as access enforcement, the privacy hook, or container isolation. Needs a premium main review and a targeted independent second opinion.
 - **Second opinion:** give it only the task, the files, and objective context, never the first reviewer's findings. Then merge both lists, mark what only one found, and check that against the files.
 - **Findings:** resolve every blocking finding before approval. Record each non-blocking one as fixed, rejected with evidence, or deferred with a reason. That closes it for this PR.
-- **One commit per round:** freeze the branch during a review, or review a fixed SHA. Every new commit ends the earlier approval and needs its own round before a push.
+- **One commit per round:** put all fixes of a round in one commit, and freeze the branch during a review (or review a fixed SHA). Every new commit ends the earlier approval and needs its own round before a push.
 - **History:** never rewrite pushed history, and keep unpushed review fixes as separate commits. One exception: if a local review finds a **security flaw** before the first push, squash the unpushed commits with the owner's OK, so that it never reaches remote history, and review the new SHA. If it is found *after* a push, stop at once and tell the owner privately (`SECURITY.md`) before you write about it in commits, PRs, or issues.
 - **Required review output:**
   ```text
