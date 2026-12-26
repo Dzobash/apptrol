@@ -16,24 +16,25 @@ type world struct {
 	t *testing.T
 	m *Mixer
 
-	streamVol  map[uint32]float64
-	streamMute map[uint32]bool
-	devVol     map[string]float64
-	devMute    map[string]bool
-	outVol     map[string]float64 // output devices' volume (OUT-01)
-	outMute    map[string]bool    // output devices' mute (OUT-06)
-	released   []string           // output devices released (ReleaseOutput), in order
-	kept       []string           // output devices kept (KeepOutput), in order
-	forgot     []string           // output volumes no longer defended (ForgetOutputVolume), in order
-	leds       map[LED]bool
-	ledBase    map[LED]bool
-	saves      int
-	notices    []Notice
-	commands   []PlayerCommand // media player commands sent
-	launched   []LaunchApp     // apps started
-	holds      []After         // pause delays the service was asked to run
-	controller []Action        // ReleaseController and TakeController, in order
-	last       []Action        // actions of the most recent event
+	streamVol       map[uint32]float64
+	streamMute      map[uint32]bool
+	streamMuteOwned map[uint32]bool
+	devVol          map[string]float64
+	devMute         map[string]bool
+	outVol          map[string]float64 // output devices' volume (OUT-01)
+	outMute         map[string]bool    // output devices' mute (OUT-06)
+	released        []string           // output devices released (ReleaseOutput), in order
+	kept            []string           // output devices kept (KeepOutput), in order
+	forgot          []string           // output volumes no longer defended (ForgetOutputVolume), in order
+	leds            map[LED]bool
+	ledBase         map[LED]bool
+	saves           int
+	notices         []Notice
+	commands        []PlayerCommand // media player commands sent
+	launched        []LaunchApp     // apps started
+	holds           []After         // pause delays the service was asked to run
+	controller      []Action        // ReleaseController and TakeController, in order
+	last            []Action        // actions of the most recent event
 }
 
 // Standard test setup: the example layout.
@@ -76,7 +77,7 @@ func newWorld(t *testing.T, setup Setup, saved State) *world {
 	t.Helper()
 	w := &world{
 		t: t, m: New(setup, saved),
-		streamVol: map[uint32]float64{}, streamMute: map[uint32]bool{},
+		streamVol: map[uint32]float64{}, streamMute: map[uint32]bool{}, streamMuteOwned: map[uint32]bool{},
 		devVol: map[string]float64{}, devMute: map[string]bool{}, outVol: map[string]float64{},
 		leds: map[LED]bool{}, ledBase: map[LED]bool{}, outMute: map[string]bool{},
 	}
@@ -122,9 +123,11 @@ func (w *world) apply(acts []Action) {
 			w.streamVol[a.StreamID] = a.Volume
 		case SetStreamMute:
 			w.streamMute[a.StreamID] = a.Muted
+			w.streamMuteOwned[a.StreamID] = a.Muted
 		case ReleaseStream:
 			if a.Unmute {
 				w.streamMute[a.StreamID] = false
+				w.streamMuteOwned[a.StreamID] = false
 			}
 		case SetDeviceVolume:
 			w.devVol[a.Device] = a.Volume
@@ -177,6 +180,7 @@ func (w *world) forgetGone(ev Event) {
 	case StreamRemoved:
 		delete(w.streamVol, e.ID)
 		delete(w.streamMute, e.ID)
+		delete(w.streamMuteOwned, e.ID)
 	case DeviceRemoved:
 		delete(w.devVol, e.Name)
 		delete(w.devMute, e.Name)
@@ -193,6 +197,7 @@ func (w *world) forgetGone(ev Event) {
 		for id := range w.streamMute {
 			if !present[id] {
 				delete(w.streamMute, id)
+				delete(w.streamMuteOwned, id)
 				delete(w.streamVol, id)
 			}
 		}
@@ -220,6 +225,7 @@ func (w *world) forgetGone(ev Event) {
 		}
 	case StreamMuteChanged: // someone else changed it on the server (MUTE-07)
 		w.streamMute[e.ID] = e.Muted
+		w.streamMuteOwned[e.ID] = false
 	case StreamVolumeChanged: // the stream now has this volume (PRIO-02, INPUT-04)
 		w.streamVol[e.ID] = e.Volume
 	case DeviceMuteChanged:
@@ -228,6 +234,7 @@ func (w *world) forgetGone(ev Event) {
 		if info, known := w.m.streams[e.Stream.ID]; !known || !SameStream(info.Stream, e.Stream) {
 			delete(w.streamVol, e.Stream.ID)
 			delete(w.streamMute, e.Stream.ID)
+			delete(w.streamMuteOwned, e.Stream.ID)
 			if e.VolumeKnown {
 				w.streamVol[e.Stream.ID] = e.Volume
 			}

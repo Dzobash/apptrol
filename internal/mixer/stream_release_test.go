@@ -263,7 +263,7 @@ func TestCTRL06_ReleaseClearsOldControlSeq(t *testing.T) {
 		press(ButtonS, 8).
 		move(Slider, 2, 100)
 	w.do(ConfigChanged{moved})
-	w.noVolumeFor(firefox.ID)
+	w.wantVolume(firefox.ID, 0.25)
 
 	// An outside raise to 0.70 during the stall must not be overridden by
 	// slider 2's earlier controlSeq.
@@ -282,6 +282,74 @@ func TestCTRL06_ReleaseClearsOldControlSeq(t *testing.T) {
 	w.wantVolume(firefox.ID, 0.25)
 	w.release(ButtonS, 8)
 	w.wantVolume(firefox.ID, 0.70)
+}
+
+// Reassigning a stream whose volume is Apptrol's own talk-over duck to a known
+// control re-emits the ducked goal after ReleaseStream so the new owner's
+// guard is armed, without raising a lower level or touching a user-set quiet
+// level (PRIO-03, INPUT-04, CTRL-06, #292).
+func TestPRIO03_ReassignDuringTalkOverRearmsGuard(t *testing.T) {
+	setup := testSetup()
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+	moved := testSetup()
+	moved.Buttons = setup.Buttons
+	delete(moved.Assignments, Control{Slider, 2})
+	moved.Assignments[Control{Slider, 4}] = "browser"
+
+	for _, tt := range []struct {
+		name     string
+		reassign Event
+	}{
+		{"config reload", ConfigChanged{moved}},
+		{"property change", StreamAdded{Stream: Stream{ID: firefox.ID, AppName: "Discord"}, Volume: 0.25, VolumeKnown: true}},
+	} {
+		t.Run(tt.name+" re-arms Apptrol duck", func(t *testing.T) {
+			w := newWorld(t, setup, State{})
+			w.do(DeviceAdded{Device: goxlr}).
+				move(Slider, 2, MaxValue).
+				move(Slider, 3, 64).
+				move(Slider, 4, 64).
+				press(ButtonS, 8).
+				do(StreamAdded{Stream: firefox, Volume: 1, VolumeKnown: true})
+			w.wantVolume(firefox.ID, 0.25)
+
+			w.do(tt.reassign)
+			release := slices.Index(w.last, Action(ReleaseStream{StreamID: firefox.ID}))
+			rearm := slices.Index(w.last, Action(SetStreamVolume{StreamID: firefox.ID, Volume: 0.25}))
+			if release < 0 || rearm <= release {
+				t.Fatalf("want ReleaseStream before re-arm SetStreamVolume(0.25): %v", w.last)
+			}
+		})
+	}
+
+	t.Run("property change carrying outside level does not re-arm", func(t *testing.T) {
+		w := newWorld(t, setup, State{})
+		w.do(DeviceAdded{Device: goxlr}).
+			move(Slider, 2, MaxValue).
+			move(Slider, 3, 64).
+			press(ButtonS, 8).
+			do(StreamAdded{Stream: firefox, Volume: 1, VolumeKnown: true})
+		w.do(StreamAdded{Stream: Stream{ID: firefox.ID, AppName: "Discord"}, Volume: 0.15, VolumeKnown: true})
+		w.noVolumeFor(firefox.ID)
+	})
+
+	t.Run("lower Apptrol level during talk-over re-arms without raising", func(t *testing.T) {
+		w := newWorld(t, setup, State{})
+		w.do(DeviceAdded{Device: goxlr}).
+			move(Slider, 2, 13).
+			move(Slider, 4, 64).
+			press(ButtonS, 8).
+			do(StreamAdded{Stream: firefox, Volume: 1, VolumeKnown: true})
+		low := Volume(13)
+		w.wantVolume(firefox.ID, low)
+
+		w.do(ConfigChanged{moved})
+		release := slices.Index(w.last, Action(ReleaseStream{StreamID: firefox.ID}))
+		rearm := slices.Index(w.last, Action(SetStreamVolume{StreamID: firefox.ID, Volume: low}))
+		if release < 0 || rearm <= release {
+			t.Fatalf("want ReleaseStream before non-raising re-arm SetStreamVolume(%v): %v", low, w.last)
+		}
+	})
 }
 
 // A slider move during a stall must still win when talk-over ends even if the

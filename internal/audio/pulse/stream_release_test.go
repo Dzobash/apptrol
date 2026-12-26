@@ -589,7 +589,7 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 			{"pending resync, timed-out duck stayed at old level", false, false, 1.0, 64.0 / 127},
 			{"queued resync, timed-out duck stayed at old level", false, true, 1.0, 64.0 / 127},
 			{"pending resync, outside change during stall", false, false, 0.70, 0.70},
-			{"queued resync, outside change beats released guard", true, true, 0.70, 0.70},
+			{"pending resync, server restore defended by re-armed guard", true, false, 0.70, 64.0 / 127},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				b, _, _, volumes, _ := newHarness(t)
@@ -619,6 +619,15 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 				var snap mixer.AudioSnapshot
 				if tc.queued {
 					snap = buildSnap()
+					// Resync cleared resyncPending; the reload's re-arm write
+					// lands immediately and overtakes the queued snapshot.
+					*volumes = nil
+					b.streamWrite = func(sid uint32, _ int, v float64) error {
+						if sid == id {
+							*volumes = append(*volumes, v)
+						}
+						return nil
+					}
 				}
 
 				// Reload moves browser to slider 4 (known 50 %) while talk-over stays held.
@@ -629,14 +638,13 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 
 				if !tc.queued {
 					snap = buildSnap()
-				}
-
-				*volumes = nil
-				b.streamWrite = func(sid uint32, _ int, v float64) error {
-					if sid == id {
-						*volumes = append(*volumes, v)
+					*volumes = nil
+					b.streamWrite = func(sid uint32, _ int, v float64) error {
+						if sid == id {
+							*volumes = append(*volumes, v)
+						}
+						return nil
 					}
-					return nil
 				}
 				applyAll(t, b, m.Handle(snap))
 				if len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
@@ -647,6 +655,250 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 				applyAll(t, b, m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
 				if len(*volumes) != 1 || math.Abs((*volumes)[0]-tc.wantRestore) > 1e-6 {
 					t.Fatalf("talk-over release volumes = %v, want [%v]", *volumes, tc.wantRestore)
+				}
+			})
+		}
+
+		t.Run("queued resync, outside change beats released guard on quiet stream", func(t *testing.T) {
+			b, _, _, volumes, _ := newHarness(t)
+			m := mixer.New(talkSetup(), mixer.State{})
+			applyAll(t, b, m.Handle(mixer.DeviceAdded{Device: mic}))
+			applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 64}))
+			applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: mixer.MaxValue}))
+			applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 1.0, VolumeKnown: true}))
+			// User lowers the stream below talk-over, so talk-over does not duck it.
+			applyAll(t, b, m.Handle(mixer.StreamVolumeChanged{ID: id, Volume: 0.15}))
+			applyAll(t, b, m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+
+			// Queued resync read an outside raise (0.70) while slider 2's guard was still armed.
+			snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.70, Muted: false, Channels: 2}},
+				map[uint32]mixer.Stream{id: firefox})
+			snap.Devices = []mixer.Device{mic}
+
+			// Reload moves the quiet stream to slider 4 (no SetStreamVolume, so
+			// s.volumeSeq <= Through while s.releaseSeq > ReleaseThrough).
+			*volumes = nil
+			moved := talkSetup()
+			delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+			moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+			applyAll(t, b, m.Handle(mixer.ConfigChanged{Setup: moved}))
+			if len(*volumes) != 0 {
+				t.Fatalf("quiet stream reload wrote volumes: %v", *volumes)
+			}
+
+			applyAll(t, b, m.Handle(snap))
+			if len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
+				t.Fatalf("resync duck volumes = %v, want [0.25]", *volumes)
+			}
+			*volumes = nil
+			applyAll(t, b, m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+			if len(*volumes) != 1 || math.Abs((*volumes)[0]-0.70) > 1e-6 {
+				t.Fatalf("talk-over release volumes = %v, want [0.70]", *volumes)
+			}
+		})
+	})
+
+	t.Run("reassignment during stall then new control moves beats outside change", func(t *testing.T) {
+		b, m, _, volumes, _ := newHarness(t)
+		b.guards = map[uint32]*guard{}
+		applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 51}))
+		applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}))
+
+		// Old owner's move times out, recording b.missed[id] and starting a stall.
+		b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+		errs := applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 120}))
+		if len(errs) == 0 || !errors.Is(errs[0], context.DeadlineExceeded) {
+			t.Fatalf("old move errs = %v, want DeadlineExceeded", errs)
+		}
+
+		// Reload moves browser to slider 4 (unknown position) during the stall,
+		// marking the old missed entry released.
+		moved := baseSetup()
+		delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+		moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+		applyAll(t, b, m.Handle(mixer.ConfigChanged{Setup: moved}))
+
+		// New owner moves slider 4 during the same stall; missVolume must
+		// un-hide the entry so the new move beats an outside change (PRIO-01).
+		errs = applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 76}))
+		if len(errs) != 1 || !errors.Is(errs[0], ErrNotConnected) {
+			t.Fatalf("new owner stalled move errs = %v, want [ErrNotConnected]", errs)
+		}
+
+		// Resync reads an outside level (0.20) matching neither before nor first.
+		*volumes = nil
+		b.streamWrite = func(sid uint32, _ int, v float64) error {
+			if sid == id {
+				*volumes = append(*volumes, v)
+			}
+			return nil
+		}
+		snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.20, Muted: false, Channels: 2}},
+			map[uint32]mixer.Stream{id: firefox})
+		applyAll(t, b, m.Handle(snap))
+
+		want := 76.0 / 127
+		if len(*volumes) != 1 || math.Abs((*volumes)[0]-want) > 1e-6 {
+			t.Fatalf("new owner move lost to outside change: volumes = %v, want [%v]", *volumes, want)
+		}
+	})
+}
+
+// Reassigning a newly ducked stream to a control with a known position while
+// talk-over is held must re-arm the new-stream volume guard at Apptrol's
+// ducked level for both a config reload and a stream property change, while
+// never treating a user-set quiet volume as Apptrol's own duck (PRIO-03,
+// INPUT-04, CTRL-06, #292).
+func TestPRIO03_ReassignDuringTalkOverRearmsGuard(t *testing.T) {
+	const id uint32 = 7
+	firefox := mixer.Stream{ID: id, AppName: "Firefox", Binary: "firefox"}
+	mic := mixer.Device{Name: "mic-dev", Description: "Mic"}
+	s8 := mixer.LED{Button: mixer.ButtonS, Column: 8}
+
+	baseSetup := func() mixer.Setup {
+		return mixer.Setup{
+			Targets: map[string]mixer.Target{
+				"browser": {Kind: mixer.App, Match: []string{"firefox"}},
+				"discord": {Kind: mixer.App, Match: []string{"discord"}},
+				"mic":     {Kind: mixer.Input, Match: []string{"mic-dev"}, TalkOverVolume: mixer.DefaultTalkOverVolume},
+			},
+			Assignments: map[mixer.Control]string{
+				{Kind: mixer.Slider, Column: 2}: "browser",
+				{Kind: mixer.Slider, Column: 3}: "discord",
+				{Kind: mixer.Slider, Column: 8}: "mic",
+			},
+			Buttons: map[mixer.LED]mixer.Button{s8: {Mode: mixer.ModeTalkOver}},
+		}
+	}
+
+	newHarness := func(t *testing.T) (*Backend, *mixer.Mixer, *[]float64, func([]mixer.Action)) {
+		t.Helper()
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		b := New(quietLog(), "")
+		b.now = func() time.Time { return now }
+		b.cur = &conn{resyncReq: make(chan struct{}, 1)}
+		b.channels = map[uint32]int{id: 2}
+		b.guards = map[uint32]*guard{id: newGuardAt(now)}
+		b.muteWant = map[uint32]muteWant{}
+		var volumes []float64
+		b.streamWrite = func(sid uint32, _ int, v float64) error {
+			if sid == id {
+				volumes = append(volumes, v)
+			}
+			return nil
+		}
+		b.streamMuteWrite = func(uint32, bool) error { return nil }
+		m := mixer.New(baseSetup(), mixer.State{})
+		apply := func(acts []mixer.Action) {
+			t.Helper()
+			for _, a := range acts {
+				switch a.(type) {
+				case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.ReleaseStream:
+					if err := b.Apply(a); err != nil {
+						t.Fatalf("Apply(%+v) = %v", a, err)
+					}
+				}
+			}
+		}
+		return b, m, &volumes, apply
+	}
+
+	t.Run("config reload re-arms guard at ducked level", func(t *testing.T) {
+		b, m, volumes, apply := newHarness(t)
+		apply(m.Handle(mixer.DeviceAdded{Device: mic}))
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: mixer.MaxValue}))
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 64}))
+		apply(m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+		apply(m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 1.0, VolumeKnown: true}))
+
+		*volumes = nil
+		moved := baseSetup()
+		delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+		moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+		apply(m.Handle(mixer.ConfigChanged{Setup: moved}))
+		if len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
+			t.Fatalf("reload re-arm writes = %v, want [0.25]", *volumes)
+		}
+
+		// Late server restore to 100 % must be defended back to 25 %.
+		*volumes = nil
+		b.wire.Lock()
+		defended, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 1.0, Muted: false, Channels: 2})
+		b.wire.Unlock()
+		if err != nil || !defended || len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
+			t.Fatalf("late restore after reload: defended=%v err=%v vols=%v, want [0.25]", defended, err, *volumes)
+		}
+
+		// Releasing talk-over restores slider 4's 50 %, not 100 %.
+		*volumes = nil
+		apply(m.Handle(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8}))
+		want := 64.0 / 127
+		if len(*volumes) != 1 || math.Abs((*volumes)[0]-want) > 1e-6 {
+			t.Fatalf("release volumes = %v, want [%v]", *volumes, want)
+		}
+	})
+
+	t.Run("property change re-arms guard at ducked level", func(t *testing.T) {
+		b, m, volumes, apply := newHarness(t)
+		apply(m.Handle(mixer.DeviceAdded{Device: mic}))
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: mixer.MaxValue}))
+		apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 3}, Value: 64}))
+		apply(m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+		apply(m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 1.0, VolumeKnown: true}))
+
+		*volumes = nil
+		renamed := mixer.Stream{ID: id, AppName: "Discord", Binary: "discord"}
+		apply(m.Handle(mixer.StreamAdded{Stream: renamed, Volume: 0.25, VolumeKnown: true}))
+		if len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
+			t.Fatalf("property-change re-arm writes = %v, want [0.25]", *volumes)
+		}
+
+		// Late server restore to 100 % must be defended back to 25 %.
+		*volumes = nil
+		b.wire.Lock()
+		defended, err := b.defend(b.cur, StreamInfo{Stream: renamed, Volume: 1.0, Muted: false, Channels: 2})
+		b.wire.Unlock()
+		if err != nil || !defended || len(*volumes) != 1 || math.Abs((*volumes)[0]-0.25) > 1e-6 {
+			t.Fatalf("late restore after property change: defended=%v err=%v vols=%v, want [0.25]", defended, err, *volumes)
+		}
+	})
+
+	t.Run("user-set quiet volume is never treated as Apptrol duck", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			reassign func(*mixer.Mixer) []mixer.Action
+		}{
+			{"config reload", func(m *mixer.Mixer) []mixer.Action {
+				moved := baseSetup()
+				delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+				moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+				return m.Handle(mixer.ConfigChanged{Setup: moved})
+			}},
+			{"property change after outside lower", func(m *mixer.Mixer) []mixer.Action {
+				renamed := mixer.Stream{ID: id, AppName: "Discord", Binary: "discord"}
+				return m.Handle(mixer.StreamAdded{Stream: renamed, Volume: 0.15, VolumeKnown: true})
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b, m, volumes, apply := newHarness(t)
+				apply(m.Handle(mixer.DeviceAdded{Device: mic}))
+				apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: mixer.MaxValue}))
+				apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 3}, Value: 64}))
+				apply(m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 64}))
+				apply(m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 1.0, VolumeKnown: true}))
+				apply(m.Handle(mixer.StreamVolumeChanged{ID: id, Volume: 0.15}))
+				apply(m.Handle(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8}))
+
+				*volumes = nil
+				apply(tc.reassign(m))
+				if len(*volumes) != 0 {
+					t.Fatalf("user-set quiet volume triggered writes: %v", *volumes)
+				}
+				b.wire.Lock()
+				defended, err := b.defend(b.cur, StreamInfo{Stream: firefox, Volume: 1.0, Muted: false, Channels: 2})
+				b.wire.Unlock()
+				if err != nil || defended || len(*volumes) != 0 {
+					t.Fatalf("user-set quiet volume armed guard: defended=%v err=%v vols=%v", defended, err, *volumes)
 				}
 			})
 		}
