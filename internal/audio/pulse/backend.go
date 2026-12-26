@@ -138,12 +138,17 @@ type volumeWant struct {
 
 // Only the first missed write could have reached the server. Later writes
 // fail fast until the next complete read (SVC-04, INPUT-04, #339).
+// When ReleaseStream runs during a stall, released hides the old assignment's
+// missed claim while keeping before/first/sent so a new owner's missed write
+// during the same stall still recognizes if the old timed-out write landed
+// (CTRL-06, PRIO-01, SVC-04, #292).
 type missedVolume struct {
-	seq       uint64 // sequence of first missed mixer SetStreamVolume; 0 if only a guard write missed
+	seq       uint64 // sequence of first missed mixer SetStreamVolume; 0 if only a guard write missed or released
 	before    float64
 	hasBefore bool
 	first     float64
 	sent      bool
+	released  bool
 }
 
 func pruneVolumeWant(q []volumeWant, now time.Time) []volumeWant {
@@ -1474,7 +1479,7 @@ func (b *Backend) resyncVolumes(streams []StreamInfo, prevStreams map[uint32]mix
 				rs.Guarded = true
 			}
 		}
-		if w, ok := missed[s.ID]; ok {
+		if w, ok := missed[s.ID]; ok && !w.released {
 			rs.Missed = true
 			rs.MissedSince = w.seq
 			rs.Retry = !w.hasBefore || s.Channels == 0 ||
@@ -1508,8 +1513,9 @@ func (b *Backend) missVolume(a mixer.SetStreamVolume, sent bool) {
 	if w, ok := b.missed[a.StreamID]; ok {
 		if w.seq == 0 {
 			w.seq = b.volumeSeq
-			b.missed[a.StreamID] = w
 		}
+		w.released = false
+		b.missed[a.StreamID] = w
 		return
 	}
 	before, hasBefore := b.levels[a.StreamID]
@@ -1526,13 +1532,18 @@ func (b *Backend) missGuardVolume(id uint32, before float64, hasBefore bool, wan
 	if b.missed == nil {
 		b.missed = make(map[uint32]missedVolume)
 	}
-	if _, ok := b.missed[id]; !ok {
-		b.missed[id] = missedVolume{
-			before:    before,
-			hasBefore: hasBefore,
-			first:     want,
-			sent:      sent,
+	if w, ok := b.missed[id]; ok {
+		if w.released {
+			w.released = false
+			b.missed[id] = w
 		}
+		return
+	}
+	b.missed[id] = missedVolume{
+		before:    before,
+		hasBefore: hasBefore,
+		first:     want,
+		sent:      sent,
 	}
 }
 
@@ -1653,7 +1664,11 @@ func (b *Backend) Apply(a mixer.Action) error {
 		}
 	case mixer.ReleaseStream:
 		b.releaseSeq++
-		delete(b.missed, a.StreamID)
+		if w, ok := b.missed[a.StreamID]; ok {
+			w.seq = 0
+			w.released = true
+			b.missed[a.StreamID] = w
+		}
 		if g := b.guards[a.StreamID]; g != nil {
 			// Keep the original deadline for any new owner's writes.
 			g.volume, g.muted, g.released = nil, nil, true

@@ -1332,8 +1332,12 @@ func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before 
 			s.controlSeq = s.volumeSeq
 		}
 	}
+	outsideMuted := s.muteKnown && s.muteSent && !s.muteOwned
 	s.muteKnown = false
 	m.applyStreamMute(a, s)
+	if outsideMuted && s.muteSent {
+		s.muteOwned = false
+	}
 }
 
 func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
@@ -1380,13 +1384,25 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 				m.resyncStream(a, old, e, before)
 				continue
 			}
-			// Same session, same stream ID, changed properties during the stall:
-			// keep the old entry so streamAdded releases its guard and any
-			// Apptrol-owned mute, and re-applies mute if the target stayed
-			// (CTRL-06, PRIO-04, SVC-04, #292).
-			old.muteKnown = false
-			m.streams[s.ID] = old
+			if old.target != "" && m.matchStream(s) != old.target {
+				// Same session, same stream ID, changed properties during the stall
+				// ended or moved its assignment: keep the old entry so streamAdded
+				// releases its guard and any Apptrol-owned mute (CTRL-06, PRIO-04,
+				// SVC-04, #292).
+				old.muteKnown = false
+				m.streams[s.ID] = old
+				m.streamAdded(a, s, vol, volKnown, false, nil)
+				continue
+			}
+			// Same target (or still unassigned) after a rename during the stall:
+			// treat as a fresh identity so a missed talk-over duck never hides a
+			// slider move made during the stall, while keeping outside-mute
+			// ownership (PRIO-01, INPUT-04, CTRL-06, SVC-04).
+			outsideMuted := old.muteKnown && old.muteSent && !old.muteOwned
 			m.streamAdded(a, s, vol, volKnown, false, nil)
+			if outsideMuted && m.streams[s.ID].muteSent {
+				m.streams[s.ID].muteOwned = false
+			}
 			continue
 		}
 		var prev *streamInfo

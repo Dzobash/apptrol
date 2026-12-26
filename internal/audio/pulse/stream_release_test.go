@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jfreymuth/pulse/proto"
+
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
@@ -376,12 +378,18 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 		if _, ok := b.muteWant[id]; ok {
 			t.Fatal("timed-out ReleaseStream left muteWant entry")
 		}
-		if _, ok := b.missed[id]; ok {
-			t.Fatal("ReleaseStream did not clear missed entry")
+		if w, ok := b.missed[id]; !ok || w.seq != 0 || !w.released {
+			t.Fatalf("ReleaseStream missed state = %+v (ok=%v), want seq=0 released=true", w, ok)
 		}
 		if g := b.guards[id]; g.volume != nil || g.muted != nil || !g.released {
 			t.Fatalf("ReleaseStream did not disarm guard: %+v", g)
 		}
+		snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: 0.4, Muted: true, Channels: 2}},
+			map[uint32]mixer.Stream{id: firefox})
+		if _, ok := snap.Resync.Streams[id]; ok {
+			t.Fatalf("released missed entry leaked into resync: %+v", snap.Resync.Streams[id])
+		}
+		b.cur.resyncPending.Store(true)
 
 		// While resyncPending is true, ReleaseStream{Unmute:true} fails fast and
 		// ReleaseStream{Unmute:false} succeeds without touching the wire.
@@ -497,4 +505,139 @@ func TestCTRL06_ReleaseStreamDuringStallAndResync(t *testing.T) {
 			t.Fatalf("defend after resync: defended=%v err=%v vols=%v, want [%v]", defendedVol, err, *volumes, want)
 		}
 	})
+
+	t.Run("reassignment to known position during stall after timed-out write landed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			guarded     bool
+			serverLevel float64
+			wantWrite   bool
+		}{
+			{"past guard, old timed-out write landed", false, 120.0 / 127, true},
+			{"past guard, outside change during stall", false, 0.60, false},
+			{"inside guard, server restored during stall", true, 0.90, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b, m, _, volumes, _ := newHarness(t)
+				if !tc.guarded {
+					b.guards = map[uint32]*guard{}
+				}
+				// Give slider 4 a known low position before the reload.
+				applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 4}, Value: 25}))
+				applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 51}))
+				applyAll(t, b, m.Handle(mixer.StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}))
+
+				// Slider 2 moves loud and times out (may land on the server).
+				b.streamWrite = func(uint32, int, float64) error { return context.DeadlineExceeded }
+				errs := applyAll(t, b, m.Handle(mixer.ControlMoved{Control: mixer.Control{Kind: mixer.Slider, Column: 2}, Value: 120}))
+				if len(errs) == 0 || !errors.Is(errs[0], context.DeadlineExceeded) {
+					t.Fatalf("old move errs = %v, want DeadlineExceeded", errs)
+				}
+
+				// Reload moves browser to slider 4 (known position 25/127) during the stall.
+				moved := baseSetup()
+				delete(moved.Assignments, mixer.Control{Kind: mixer.Slider, Column: 2})
+				moved.Assignments[mixer.Control{Kind: mixer.Slider, Column: 4}] = "browser"
+				applyAll(t, b, m.Handle(mixer.ConfigChanged{Setup: moved}))
+
+				*volumes = nil
+				b.streamWrite = func(sid uint32, _ int, v float64) error {
+					if sid == id {
+						*volumes = append(*volumes, v)
+					}
+					return nil
+				}
+				snap := resyncSnap(b, []StreamInfo{{Stream: firefox, Volume: tc.serverLevel, Muted: false, Channels: 2}},
+					map[uint32]mixer.Stream{id: firefox})
+				if snap.Resync.ReleaseThrough != 1 {
+					t.Fatalf("ReleaseThrough = %d, want 1", snap.Resync.ReleaseThrough)
+				}
+				applyAll(t, b, m.Handle(snap))
+
+				want := 25.0 / 127
+				if tc.wantWrite {
+					if len(*volumes) != 1 || math.Abs((*volumes)[0]-want) > 1e-6 {
+						t.Fatalf("resync volumes = %v, want [%v]", *volumes, want)
+					}
+				} else if len(*volumes) != 0 {
+					t.Fatalf("outside change overwritten on resync: %v", *volumes)
+				}
+			})
+		}
+	})
+}
+
+// A property change on a known stream keeps outstanding volume echo
+// expectations so a late echo of an earlier write is not reported as an
+// outside change (CTRL-06, PRIO-02, #292).
+func TestCTRL06_PropertyChangeKeepsVolumeEcho(t *testing.T) {
+	const id uint32 = 7
+	ln, server := listenFakePulse(t, "tcp")
+	clientDone := make(chan struct{})
+	defer close(clientDone)
+	peerDone := make(chan error, 1)
+	go func() {
+		peer, err := acceptFakePulse(ln)
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		defer func() { _ = peer.close() }()
+		if err := peer.completeHandshake(); err != nil {
+			peerDone <- err
+			return
+		}
+		op, seq, _, err := peer.readRequest()
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		if op != proto.OpGetSinkInputInfo {
+			peerDone <- errors.New("unexpected pulse op")
+			return
+		}
+		err = peer.replySpotifySinkInput(seq, id, 0.4)
+		peerDone <- err
+		<-clientDone
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	k, err := dial(ctx, server)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer k.shutdown()
+
+	b := New(quietLog(), server)
+	b.channels = map[uint32]int{id: 2}
+	b.guards = map[uint32]*guard{}
+	b.recordVolumeWant(id, 0.4)
+	tr := &tracker{
+		streams: map[uint32]mixer.Stream{id: {ID: id, AppName: "Firefox", Binary: "firefox"}},
+		muted:   map[uint32]bool{id: false},
+		vol:     map[uint32]float64{id: 0.4},
+	}
+
+	b.wire.Lock()
+	evs, err := b.handle(k, tr, proto.SubscribeEvent{
+		Event: proto.EventSinkSinkInput | proto.EventChange,
+		Index: id,
+	})
+	b.wire.Unlock()
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if err := <-peerDone; err != nil {
+		t.Fatalf("peer: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("events = %v, want 1 StreamAdded", evs)
+	}
+	if _, ok := evs[0].(mixer.StreamAdded); !ok {
+		t.Fatalf("event = %T, want StreamAdded", evs[0])
+	}
+	if b.outsideStreamVolume(id, 0.4) {
+		t.Fatal("property change dropped outstanding volume echo")
+	}
 }

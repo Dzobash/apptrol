@@ -692,15 +692,18 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   ends before the first successful resync finishes, that first resync still
   restores the wanted level once without extending the window, and a timed-out
   guard write is also recorded as missed. `ReleaseStream` disarms any surviving
-  guard, clears any missed-write record for that stream, and advances
+  guard, clears the old assignment's missed-write claim while keeping the
+  possible server levels for a new owner during the same stall, and advances
   `ReleaseThrough`, so a released guard or earlier missed write never returns
-  through a pending or queued resync (CTRL-06, PRIO-04, #292). If a stream's
-  matching properties changed during the stall, the resync keeps the remaining
-  window disarmed and releases the old assignment's guard and Apptrol-owned mute.
-  A `ReleaseStream{Unmute: true}` that times out schedules a resync without
-  recording an echo expectation, and fails fast while a resync is pending; as for
-  inputs and outputs, a missed unmute of a stream already unassigned by a reload
-  is not retried. Volume reconciliation after a resync
+  through a pending or queued resync (CTRL-06, PRIO-01, PRIO-04, #292). If a
+  stream's matching properties changed during the stall, the resync keeps the
+  remaining window disarmed and releases the old assignment's guard and
+  Apptrol-owned mute. A `ReleaseStream{Unmute: true}` that times out schedules
+  a resync without recording an echo expectation, and fails fast while a resync
+  is pending; as for inputs and outputs, a missed unmute of a stream that is no
+  longer assigned when the resync runs (after a reload, or a solo/mute release
+  missed before a property change) is not retried. Volume reconciliation after
+  a resync
   follows one priority rule: **control move > guard > outside change > talk-over
   step**. If a missed write is not a control move and the stream is not guarded,
   either the previous level or the first sent level can be on the server; in

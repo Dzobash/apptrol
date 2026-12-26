@@ -227,3 +227,89 @@ func TestPRIO04_QueuedResyncAfterReleaseDoesNotRestoreOldOwner(t *testing.T) {
 	})
 	w.noVolumeFor(firefox.ID)
 }
+
+// Releasing an assignment clears the previous control's controlSeq so a later
+// resync with a missed write cannot mistake the earlier owner's move for a
+// move by the new owner (CTRL-06, PRIO-04, SVC-04, #292).
+func TestCTRL06_ReleaseClearsOldControlSeq(t *testing.T) {
+	setup := testSetup()
+	moved := testSetup()
+	delete(moved.Assignments, Control{Slider, 2})
+	moved.Assignments[Control{Slider, 4}] = "browser"
+
+	w := newWorld(t, setup, State{})
+	w.move(Slider, 2, MaxValue).
+		do(StreamAdded{Stream: firefox, Volume: 0.4, VolumeKnown: true}).
+		move(Slider, 2, 100)
+	w.do(ConfigChanged{moved})
+	w.noVolumeFor(firefox.ID)
+
+	w.do(AudioSnapshot{
+		Streams:       []Stream{firefox},
+		StreamVolumes: map[uint32]float64{firefox.ID: 0.35},
+		Resync: &StreamResync{
+			Through:        ^uint64(0),
+			ReleaseThrough: ^uint64(0),
+			Streams: map[uint32]ResyncStream{
+				firefox.ID: {Missed: true, MissedSince: 1, Retry: false},
+			},
+		},
+	})
+	w.noVolumeFor(firefox.ID)
+}
+
+// A slider move during a stall must still win when talk-over ends even if the
+// stream renamed in place while staying on the same target (PRIO-01, INPUT-04,
+// SVC-04).
+func TestPRIO01_ResyncRenameDuringTalkOverKeepsSliderMove(t *testing.T) {
+	setup := testSetup()
+	setup.Buttons = map[LED]Button{s8: {Mode: ModeTalkOver}}
+	w := newWorld(t, setup, State{})
+	w.do(DeviceAdded{Device: goxlr}).
+		move(Slider, 2, 51).
+		do(StreamAdded{Stream: firefox, Volume: Volume(51), VolumeKnown: true}).
+		press(ButtonS, 8).
+		move(Slider, 2, MaxValue)
+
+	renamed := firefox
+	renamed.AppName = "Browser tab"
+	w.do(AudioSnapshot{
+		Streams:       []Stream{renamed},
+		StreamVolumes: map[uint32]float64{renamed.ID: Volume(51)},
+		Devices:       []Device{goxlr},
+		Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
+	})
+	w.wantVolume(firefox.ID, 0.25)
+	w.release(ButtonS, 8)
+	w.wantVolume(firefox.ID, 1)
+}
+
+// A same-session resync reapplies mutes without turning an outside mute into
+// an Apptrol-owned mute, so a later unassignment leaves the user's mute alone
+// (CTRL-06, MUTE-07, SVC-04, #292).
+func TestCTRL06_ResyncPreservesOutsideMuteOwnership(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		stream Stream
+	}{
+		{"same identity", firefox},
+		{"renamed same target", Stream{ID: firefox.ID, AppName: "Browser tab", Binary: firefox.Binary}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t, testSetup(), State{})
+			w.do(StreamAdded{Stream: firefox}, StreamMuteChanged{ID: firefox.ID, Muted: true})
+			w.do(AudioSnapshot{
+				Streams:       []Stream{tt.stream},
+				StreamVolumes: map[uint32]float64{firefox.ID: 0.5},
+				Resync:        &StreamResync{Through: ^uint64(0), ReleaseThrough: ^uint64(0)},
+			})
+			reloaded := testSetup()
+			delete(reloaded.Assignments, Control{Slider, 2})
+			w.do(ConfigChanged{reloaded})
+			if !slices.Contains(w.last, Action(ReleaseStream{StreamID: firefox.ID})) {
+				t.Fatalf("outside mute turned into owned mute across resync: %v", w.last)
+			}
+			w.wantMuted(true, firefox.ID)
+		})
+	}
+}
