@@ -210,8 +210,12 @@ Test: `TestSVC04_RequestTimeoutKeepsConnectionUpAndIgnoresLateReply`,
 `TestSVC04_PartialSlownessBacksOffResyncUntilStable`,
 `TestSVC04_LateEchoOfTimedOutMuteWriteIsDrainedBeforeResync`,
 `TestSVC04_ControlMoveDuringStallBeatsOutsideChange`,
-`TestSVC04_NewStreamGuardSurvivesResync`, and
-`TestSVC04_ReconnectBacksOffUntilSessionIsStable` in
+`TestSVC04_NewStreamGuardSurvivesResync`,
+`TestSVC04_ReconnectBacksOffUntilSessionIsStable`,
+`TestSVC04_SilentServerEndsSessionAndReconnects`,
+`TestSVC04_AnsweringServerKeepsSessionDespiteTimeouts`,
+`TestSVC04_SilenceDoesNotCountAsStableSession`, and
+`TestSVC04_ShutdownDuringLastSilentResync` in
 `internal/audio/pulse/timeout_test.go`, plus `TestSVC04_InvalidOutputLayoutIsLocal`
 in `internal/audio/pulse/output_balance_test.go` and `TestSVC04_TalkOverResync`
 in `internal/mixer/input_test.go` (`make check`).

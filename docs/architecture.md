@@ -660,8 +660,8 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   the loop at once and closes the raw socket before handing an established connection to
   `jfreymuth/pulse/proto` (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
 - After connection setup and the initial snapshot succeed, only real socket or connection
-  errors end the session. Every post-setup socket write is bounded by `requestTimeout`
-  (2 s), and any write error (including a write timeout or short write) or read error
+  errors end the session, with one exception for a silent server (next point).
+  Every post-setup socket write is bounded by `requestTimeout` (2 s), and any write error (including a write timeout or short write) or read error
   tears down the socket so a server that stops reading cannot block `Backend.wire` or
   service shutdown; cancelling `session`'s context also closes the socket immediately
   (SVC-04, SVC-05, #339). A single request that exceeds `requestTimeout` while the socket
@@ -673,6 +673,17 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   The read itself holds `wire` across four requests, each with its own deadline.
   An M press can wait behind those reads. The microphone can stay live until the
   mute reaches the server. The adapter releases `wire` before sending the snapshot.
+- **Silent server:** a server can keep the socket open and never answer again. When four
+  resyncs in a row (`silentResyncs`) end in a timeout, the session ends like any other
+  connection loss: the adapter closes the connection, sends `AudioLost` and reconnects.
+  A good resync or a refusal is an answer and starts the count again. Timed-out writes
+  and event reads only schedule a resync; they do not count. There is no regular check,
+  so an idle Apptrol notices the silence only with its next request. From that request
+  on, a server that answers nothing counts as lost after about 18 s (five timeouts of
+  2 s and waits of 0.5, 1, 2 and 4 s), or up to about 30 s when earlier timeouts had
+  already raised the waits to 5 s. The silence does not count towards `stableAfter`, so
+  a server that answers only right after each connect gets growing reconnect waits and
+  one ERROR (SVC-04).
 - A resync sends a fresh `AudioSnapshot` without `AudioLost` or a reconnect. It resets
   output balance (OUT-15), reapplies mutes and sets known volumes on fixed inputs
   and outputs. A control following the default input or output sets volume only
