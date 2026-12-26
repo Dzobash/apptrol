@@ -799,6 +799,7 @@ func TestCFG06_Reload(t *testing.T) {
 	// Move Spotify to slider 3.
 	e.write(strings.Replace(testConfig, "slider1 = \"spotify\"", "slider3 = \"spotify\"", 1))
 	e.waitLog("configuration reloaded")
+	e.waitApplied(mixer.ReleaseStream{StreamID: spotify.ID})
 	e.send(slider(3, 0))
 	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: 0})
 	if e.logs.count() != 2 {

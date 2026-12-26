@@ -119,7 +119,7 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 | CTRL-03 | Volume MUST stay between 0 % and the app's `max_volume` (default 100 %). `max_volume` MAY be set per app from 1 to 150 %; the control then spans 0 to that value, so it also works as a cap below 100 %. | MUST |
 | CTRL-04 | For an **app** target, the volume MUST be applied to every playback stream that matches the app, including several streams of the same program (e.g. several browser tabs). | MUST |
 | CTRL-05 | For an **input** target, the volume MUST be applied to the matching capture device. | MUST |
-| CTRL-06 | Apps, inputs and outputs that are not assigned to any control MUST NOT be touched (outputs: OUT-01). | MUST |
+| CTRL-06 | Apps, inputs and outputs that are not assigned to any control MUST NOT be touched (outputs: OUT-01). If a reload or matching-property change ends a playback stream's assignment, Apptrol MUST release any mute it set on the newly unassigned stream and stop defending the old assignment's volume and mute (#292). | MUST |
 | CTRL-07 | A burst of control events (moving a slider quickly) SHOULD be coalesced so that the latest value is applied without flooding the audio server. The final position MUST always be applied. | SHOULD |
 | CTRL-08 | A volume change SHOULD reach the audio server within 50 ms of the control being moved. | SHOULD |
 
@@ -129,8 +129,8 @@ in [ADR 0029](adr/0029-controller-follows-the-user-in-front.md).
 |---|---|---|
 | PRIO-01 | The controller always has priority: whenever a control is moved, its target MUST be set to the control's position, regardless of any volume change made elsewhere (e.g. in the desktop's mixer). | MUST |
 | PRIO-02 | Volume changes made outside Apptrol MUST NOT be reverted actively; they are overridden the next time the control is moved. *(Rationale: some apps lower other apps' volume on purpose, e.g. voice-chat ducking.)* | MUST |
-| PRIO-03 | When a new playback stream appears that matches an assigned app, its volume MUST be set to the control's known position immediately. | MUST |
-| PRIO-04 | When a new stream appears and the control's position is *unknown*, the stream's volume MUST be left unchanged. | MUST |
+| PRIO-03 | When a new playback stream appears that matches an assigned app, its volume MUST be set to the control's known position immediately. During the first 3 seconds, the guard MUST defend the current assignment's latest volume and mute against late server restores (#292). | MUST |
+| PRIO-04 | When a stream is newly assigned and the control's position is *unknown*, the stream's volume MUST be left unchanged. An earlier assignment's volume MUST NOT be restored (#292). | MUST |
 | PRIO-05 | A new stream of an app that is user-muted or silenced by solo MUST be muted when it appears. | MUST |
 
 ### 4.3 Mute (M)

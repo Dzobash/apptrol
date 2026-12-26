@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- When a reload or a change to an app's stream ends its assignment, Apptrol
+  stops defending the old volume and mute immediately. A stream moved to a
+  control with an unknown position keeps its current volume
+  (CTRL-06, PRIO-03, PRIO-04, #292).
 - Talk-over no longer makes an app louder when it starts, changes level, or ends.
   Each stream it turns down returns to its earlier volume unless its control moved
   or its volume changed outside Apptrol meanwhile, and quiet streams stay untouched.

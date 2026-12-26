@@ -308,6 +308,13 @@ type SetStreamMute struct {
 	Muted    bool
 }
 
+// ReleaseStream stops defending a playback stream's previous assignment.
+// Unmute releases a mute Apptrol set if the stream has no new owner (CTRL-06).
+type ReleaseStream struct {
+	StreamID uint32
+	Unmute   bool
+}
+
 // SetDeviceVolume sets a capture device's volume; Volume is 0–1.
 type SetDeviceVolume struct {
 	Device string
@@ -421,6 +428,7 @@ type Notice struct {
 
 func (SetStreamVolume) isAction()    {}
 func (SetStreamMute) isAction()      {}
+func (ReleaseStream) isAction()      {}
 func (SetDeviceVolume) isAction()    {}
 func (SetDeviceMute) isAction()      {}
 func (ReleaseDevice) isAction()      {}

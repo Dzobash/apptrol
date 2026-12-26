@@ -102,7 +102,9 @@ is part of this guard. Windows adapters and path changes remain in #92.
 One loop runs inside the audio adapter without the mixer: for 3 seconds after a
 stream, input or output appears, the new-device guard sets the volume and mute Apptrol
 chose again when the server restores others, and reports no event for it (PRIO-03,
-OUT-05, [Audio access](#audio-access)). The mixer only hears outside changes.
+OUT-05, [Audio access](#audio-access)). For a playback stream, the guard defends
+only the current assignment. The mixer sends `ReleaseStream` when a reload or
+a change to the stream's matching properties ends that assignment (CTRL-06).
 
 Bursts of slider events are coalesced before step 2 (CTRL-07): the loop reads every event
 already waiting, and of several positions of one control only the last is handled.
@@ -551,8 +553,9 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   after Apptrol's (so a hold-to-talk input unmuted then is muted again, INPUT-03). The
   expected value is dropped after a second, e.g. when the write failed. Mute writes and
   event handling take turns, so a mute is never compared with a newer expectation than the
-  one it was read under. While the new-stream guard is active, every change counts as
-  Apptrol's.
+  one it was read under. While the new-stream guard is active and has not been
+  released, it holds mute changes back. On release the adapter still filters
+  echoes of its own writes, including the guard's last correction or cleanup.
 
   ```
   Apptrol mutes ──► want = muted (1 s)
@@ -577,7 +580,13 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
 - WirePlumber restores an app's remembered volume shortly after the app starts, and an
   output's when it appears. When that lands after Apptrol has set the control's position,
   Apptrol sets it again: for 3 seconds after a stream, input or output appears, changes
-  to what Apptrol set are undone (PRIO-03, OUT-05). For an output, the guard defends
+  to what Apptrol set are undone (PRIO-03, OUT-05).
+  For playback streams, `ReleaseStream` clears the old volume and mute under the
+  same lock as guard corrections and, if the stream becomes unassigned, can undo
+  Apptrol's own mute under that lock. An unassigned stream's outside changes
+  stay. If the stream changed controls, only the new owner's writes can be
+  defended for the remainder of the original window (CTRL-06, PRIO-04).
+  For an output, the guard defends
   the maximum-channel level and the mute the owning control set, accepting the
   server's balance (OUT-16, ADR 0039; mute: #177). Within its window, a mute
   change other than the echo of Apptrol's write is never reported to the mixer: the
@@ -1260,6 +1269,8 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   is a slider move during a new-stream or new-input guard's write (#158). Tests
   also force a second notification before a pending release, and stale ownership
   answers across renames and removal/reappearance, without sleeps (CTRL-06, QA-11).
+  Stream release tests exercise a guard correction echoed after release, mute
+  cleanup, and a new owner's writes within the original window (#292).
   The guard's mute defense is unit-tested through the `outputMuteWrite` hook and
   `sinkEvent`, fed the reads a notification would give: a late server restore after
   the echo, an outside change after the window, an M press, release and a stale

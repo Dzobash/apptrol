@@ -74,3 +74,16 @@ case is the one that can get loud. Put slider 1 at the bottom before saving the 
 **Result:** Pass / Fail / Blocked
 **Notes:** Misplacing `max_volume` under a layout is covered by
 [TC-CFG-001](cfg.md#tc-cfg-001--app-settings-under-a-layout-name-the-right-table).
+
+### TC-CTRL-003 — A stream's guard follows its current assignment
+
+Covers: CTRL-06, PRIO-03, PRIO-04, MUTE-07, CFG-06 · Phase 1
+Type: Automated
+
+The mixer tests in `internal/mixer/stream_release_test.go` exercise a reload and
+a property change during solo and held talk-over, a move to an unknown control
+position, and an unchanged assignment. The service reload test verifies that
+the release reaches the audio adapter. `TestCTRL06_ReleaseStreamGuard` feeds the
+adapter changes within the original guard window and checks that old writes
+are no longer defended, late echoes are filtered, and the latest move of a
+new owner is defended.

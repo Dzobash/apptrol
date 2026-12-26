@@ -53,7 +53,9 @@ type guard struct {
 	// answer left the device with the mute the server restored (OUT-05,
 	// CTRL-06, #177 review).
 	owedMute bool
-	// released says the mixer released the output (ReleaseOutput) and no
+	// For a stream, released clears the defense and stops holding mute
+	// changes until a new owner writes a mute within the window (CTRL-06).
+	// For an output, released says the mixer released it and no
 	// control has set a mute on it since. Within the window the guard still
 	// holds its mute changes from the mixer, defending nothing: a default
 	// change can give the device a control before the mixer reads such a
@@ -211,6 +213,7 @@ type Backend struct {
 	// stream's, an input's or an output device's volume in tests; nil writes
 	// to the server.
 	streamWrite     func(id uint32, channels int, v float64) error
+	streamMuteWrite func(id uint32, muted bool) error
 	sourceWrite     func(name string, channels int, v float64) error
 	sourceMuteWrite func(name string, muted bool) error // input guard tests (INPUT-09, ADR 0038)
 	outputWrite     func(name string, volumes proto.ChannelVolumes) error
@@ -516,9 +519,8 @@ func (b *Backend) handle(k *conn, t *tracker, e proto.SubscribeEvent) ([]mixer.E
 					return streamUpdate(old, wasMuted, wasVolume, volumeSeen, defendedVol,
 						s, b.outsideStreamMute, b.outsideStreamVolume), nil
 				}
-				b.mu.Lock()
-				delete(b.volWant, s.ID)
-				b.mu.Unlock()
+				// A property change keeps the stream's outstanding write
+				// echoes. Removal and snapshots clear them separately.
 				return []mixer.Event{mixer.StreamAdded{Stream: s.Stream, Volume: s.Volume, VolumeKnown: s.Channels > 0}}, nil
 			case !IsGone(err):
 				return nil, err
@@ -796,7 +798,7 @@ func (b *Backend) defend(k *conn, s StreamInfo) (defendedVol bool, err error) {
 		b.log.Debug("audio server changed the mute of a new stream; setting it again",
 			logattr.KeyStreamID, s.ID, logattr.KeyStreamName, s.AppName,
 			logattr.KeyMuted, s.Muted, logattr.KeyWantMut, *muted)
-		if err := k.setStreamMute(s.ID, *muted); err != nil && !IsGone(err) {
+		if err := b.setStreamMute(k, s.ID, *muted); err != nil && !IsGone(err) {
 			return defendedVol, err
 		}
 	}
@@ -1170,7 +1172,7 @@ func (b *Backend) logOutputRead(d SinkInfo, state string) {
 func (b *Backend) outsideStreamMute(id uint32, muted bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if g := b.guards[id]; g != nil && time.Now().Before(g.until) {
+	if g := b.guards[id]; g != nil && !g.released && time.Now().Before(g.until) {
 		return false
 	}
 	return outsideMute(b.muteWant, id, muted)
@@ -1273,13 +1275,12 @@ func (b *Backend) outsideOutputMute(name string, muted bool, hold muteHold) bool
 }
 
 // Apply carries out a volume or mute action: of a stream, an input, or an
-// output device (SetOutputVolume, OUT-01), and ReleaseOutput and KeepOutput,
-// which only change what the new-output guard defends and need no connection
+// output device (SetOutputVolume, OUT-01), or changes what a guard defends
 // (CTRL-06, OUT-05). Other actions are ignored.
 // Errors for streams that just ended can be checked with IsGone.
 func (b *Backend) Apply(a mixer.Action) error {
 	switch a.(type) {
-	case mixer.SetStreamMute, mixer.SetDeviceMute, mixer.SetStreamVolume, mixer.SetDeviceVolume,
+	case mixer.SetStreamMute, mixer.ReleaseStream, mixer.SetDeviceMute, mixer.SetStreamVolume, mixer.SetDeviceVolume,
 		mixer.SetOutputVolume, mixer.SetOutputMute, mixer.ReleaseOutput, mixer.KeepOutput, mixer.ForgetOutputVolume,
 		mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume:
 		// A volume waits for a guard write in progress, and the guard then
@@ -1314,10 +1315,12 @@ func (b *Backend) Apply(a mixer.Action) error {
 	case mixer.SetStreamMute:
 		if g := b.guards[a.StreamID]; g != nil {
 			m := a.Muted
-			g.muted = &m
+			g.muted, g.released = &m, false
 		}
-		if b.muteWant != nil {
-			b.muteWant[a.StreamID] = muteWant{muted: a.Muted, until: time.Now().Add(ownMute)}
+	case mixer.ReleaseStream:
+		if g := b.guards[a.StreamID]; g != nil {
+			// Keep the original deadline for any new owner's writes.
+			g.volume, g.muted, g.released = nil, nil, true
 		}
 	case mixer.SetDeviceVolume:
 		chans = b.devChans[a.Device]
@@ -1397,6 +1400,16 @@ func (b *Backend) Apply(a mixer.Action) error {
 		b.log.Debug("output volume no longer defended; the new owner sets none until it is moved",
 			logattr.KeyDeviceName, a.Device)
 	}
+	if a, ok := a.(mixer.ReleaseStream); ok {
+		if !a.Unmute {
+			return nil
+		}
+		if k == nil {
+			return ErrNotConnected
+		}
+		// Release the mute under wire without defending the cleanup write.
+		return b.setStreamMute(k, a.StreamID, false)
+	}
 	if k == nil {
 		switch a.(type) {
 		case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.SetDeviceVolume, mixer.SetDeviceMute, mixer.SetOutputVolume, mixer.SetOutputMute:
@@ -1416,7 +1429,7 @@ func (b *Backend) Apply(a mixer.Action) error {
 		}
 		return b.setStreamVolume(k, a.StreamID, chans, a.Volume)
 	case mixer.SetStreamMute:
-		return k.setStreamMute(a.StreamID, a.Muted)
+		return b.setStreamMute(k, a.StreamID, a.Muted)
 	case mixer.SetDeviceVolume:
 		if chans == 0 {
 			d, _, err := k.sourceByName(a.Device)
@@ -1493,6 +1506,25 @@ func (b *Backend) setStreamVolume(k *conn, id uint32, channels int, v float64) e
 		b.recordVolumeWant(id, v)
 	}
 	return err
+}
+
+// setStreamMute records the echo of an accepted write, including a guard
+// correction or release, even if the guard ends before the echo (MUTE-07).
+// The caller holds wire.
+func (b *Backend) setStreamMute(k *conn, id uint32, muted bool) error {
+	write := b.streamMuteWrite
+	if write == nil {
+		write = k.setStreamMute
+	}
+	if err := write(id, muted); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	if b.muteWant != nil {
+		b.muteWant[id] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
+	}
+	b.mu.Unlock()
+	return nil
 }
 
 // setSourceVolume writes an input's volume while holding wire (CTRL-05, #158).

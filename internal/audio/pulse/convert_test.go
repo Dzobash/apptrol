@@ -1106,8 +1106,11 @@ func TestMUTE07_OutsideMuteWithinOwnWindowIsReported(t *testing.T) {
 			b.guards, b.devGuard = map[uint32]*guard{}, map[string]*guard{}
 			b.muteWant, b.devMuteWant = map[uint32]muteWant{}, map[string]muteWant{}
 			if tt.set != nil {
-				_ = b.Apply(mixer.SetStreamMute{StreamID: 7, Muted: *tt.set})
 				b.cur = &conn{}
+				b.streamMuteWrite = func(uint32, bool) error { return nil }
+				if err := b.Apply(mixer.SetStreamMute{StreamID: 7, Muted: *tt.set}); err != nil {
+					t.Fatal(err)
+				}
 				b.sourceMuteWrite = func(string, bool) error { return nil }
 				if err := b.Apply(mixer.SetDeviceMute{Device: "mic", Muted: *tt.set}); err != nil {
 					t.Fatal(err)

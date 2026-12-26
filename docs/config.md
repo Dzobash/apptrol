@@ -420,6 +420,10 @@ warranty of any kind ([LICENSE](https://github.com/Dzobash/apptrol/blob/main/LIC
   application name (`application.name`) or program name (`application.process.binary`).
   All matching streams are controlled together, so a browser with three playing tabs is
   one app. A match list can also cover several programs, e.g. `["vivaldi", "firefox"]`.
+  Apptrol keeps the volume and mute it set against late audio server restores for
+  the first 3 seconds after a stream appears. If a reload or a change to the
+  stream's name or program ends its assignment, that protection ends immediately.
+  A stream moved to a control whose position is unknown keeps its current volume.
 - **Media players** (for R and the media keys) belong to an app the same way, or to an
   output by its `player` list ([An output's media player](#an-outputs-media-player-player)): a fragment
   found in the player's bus name (without `org.mpris.MediaPlayer2.` and `.instance…`), the

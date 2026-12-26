@@ -73,6 +73,7 @@ type streamInfo struct {
 	target    string // assigned target id, "" if none
 	muteSent  bool
 	muteKnown bool
+	muteOwned bool // Apptrol wrote the mute, rather than following an outside mute
 	// level is the stream's volume as last set or read, 0–1 (above 1 when
 	// boosted); levelKnown says whether it is known. Talk-over keeps a stream
 	// that is already at or below its volume where it is (INPUT-04, #291).
@@ -632,6 +633,7 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 		return // already so
 	}
 	s.muteSent, s.muteKnown = e.Muted, true
+	s.muteOwned = false
 	m.followMute(a, s.target, e.Muted, streamAttrs(s.Stream)...)
 }
 
@@ -762,17 +764,15 @@ func (m *Mixer) applyMutes(a *actions) {
 }
 
 func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
-	want := false
-	if s.target != "" {
-		want = m.effectiveMute(s.target)
+	if s.target == "" {
+		return // unassigned streams are left alone (CTRL-06)
 	}
-	if s.target == "" && (!s.muteKnown || !s.muteSent) {
-		return // never touch unassigned streams (CTRL-06) unless releasing our own mute
-	}
+	want := m.effectiveMute(s.target)
 	if s.muteKnown && s.muteSent == want {
 		return
 	}
 	s.muteSent, s.muteKnown = want, true
+	s.muteOwned = want
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
 }
 
@@ -1141,6 +1141,9 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 	}
 	info.Stream = s
 	info.target = newTarget
+	if oldTarget != "" && oldTarget != newTarget {
+		m.releaseStream(a, info)
+	}
 	if !newIdentity && oldTarget == info.target {
 		return // property change without effect
 	}
@@ -1149,6 +1152,17 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 		a.notice(slog.LevelInfo, "stream matched", m.about(c, append(streamAttrs(s), logattr.KeyStreamCorked, s.Corked)...)...)
 	}
 	m.applyStream(a, info, keepLevel || (known && oldTarget != "" && oldTarget == newTarget))
+}
+
+// releaseStream runs after changing the assignment and before any writes by
+// the new owner. A pending talk-over restore can only carry over to a
+// known position, which bounds it when applied (CTRL-06, PRIO-04, INPUT-04).
+func (m *Mixer) releaseStream(a *actions, s *streamInfo) {
+	a.add(ReleaseStream{StreamID: s.ID, Unmute: s.target == "" && s.muteOwned})
+	s.muteKnown, s.muteOwned = false, false
+	if _, known := m.positions[m.controlOf[s.target]]; s.target == "" || !known {
+		s.restore, s.restoreSet = 0, false
+	}
 }
 
 // applyStream gives a stream its control's position (PRIO-03, or leaves the
@@ -1370,11 +1384,12 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	for _, info := range m.sortedStreams() {
 		before, beforeControl := info.target, oldControlOf[info.target]
 		info.target = m.matchStream(info.Stream)
-		if info.target == "" {
-			info.restore, info.restoreSet = 0, false
+		assignmentChanged := info.target != before || (info.target != "" && m.controlOf[info.target] != beforeControl)
+		if before != "" && assignmentChanged {
+			m.releaseStream(a, info)
 		}
 		// Re-apply when the stream's app, the app's control or its max_volume changed.
-		if info.target != before || (info.target != "" && m.controlOf[info.target] != beforeControl) || maxChanged(info.target) {
+		if assignmentChanged || maxChanged(info.target) {
 			if info.target != "" {
 				a.notice(slog.LevelInfo, "stream matched", m.aboutTarget(info.target, streamAttrs(info.Stream)...)...)
 			}
