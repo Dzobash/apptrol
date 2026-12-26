@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- When the audio server stays connected but stops answering, Apptrol no longer waits
+  silently for ever while the sliders do nothing. After four failed tries in a row to
+  read the audio state it logs that the connection is lost and reconnects. One slow
+  answer still keeps the connection (SVC-04).
 - Apptrol now logs an error when the access rights of the configuration file
   change so that it can no longer read it, instead of staying silent until the
   next save. The last valid configuration stays active, as before

@@ -23,6 +23,20 @@ var ErrNotConnected = errors.New("not connected to the audio server")
 // errLost ends a session when the connection breaks.
 var errLost = errors.New("connection lost")
 
+// silentResyncs is how many resyncs in a row may time out before a connected
+// server that no longer answers counts as no audio server (SVC-04). One slow
+// request, or timeouts between good resyncs, keep the connection (#339).
+const silentResyncs = 4
+
+// silentError ends a session whose server keeps the socket open but no longer
+// answers. since is when the first unanswered request began: the silence after
+// it is not a stable session (SVC-04).
+type silentError struct{ since time.Time }
+
+func (*silentError) Error() string {
+	return fmt.Sprintf("the audio server does not answer: %d attempts in a row to read its state timed out", silentResyncs)
+}
+
 // newGuard is how long after a stream, capture device or output device
 // appears Apptrol defends the volume and mute it set. PipeWire (WirePlumber) restores remembered
 // settings shortly after something appears; when that lands after Apptrol's
@@ -345,7 +359,11 @@ func (b *Backend) runWith(ctx context.Context, out chan<- mixer.Event,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if established && now().Sub(establishedAt) >= b.stableAfter {
+			end := now()
+			if silent := (*silentError)(nil); errors.As(err, &silent) {
+				end = silent.since
+			}
+			if established && end.Sub(establishedAt) >= b.stableAfter {
 				wait = b.retryMin
 				failed = false
 			}
@@ -513,6 +531,7 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 		timeoutLogged bool
 		recovered     bool
 		recoveredAt   time.Time
+		unanswered    int // resyncs in a row that timed out
 	)
 	scheduleResync := func(at time.Time) time.Duration {
 		if recovered && at.Sub(recoveredAt) >= b.stableAfter {
@@ -551,6 +570,30 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 		}
 		return nil
 	}
+	// resyncAgain reads everything again and reports whether that worked. A
+	// failed read schedules the next one, until silentResyncs in a row timed
+	// out: then its error ends the session. A refusal is an answer, so it
+	// starts the count again, as a good read does (SVC-04).
+	resyncAgain := func() (bool, error) {
+		at := now()
+		err := resync(false)
+		if err == nil {
+			unanswered = 0
+			return true, nil
+		}
+		if isRequestTimeout(err) && k.isPerRequestError(err) {
+			unanswered++
+		} else {
+			unanswered = 0
+		}
+		if unanswered >= silentResyncs && ctx.Err() == nil {
+			b.wire.Lock()
+			since := b.stallAt
+			b.wire.Unlock()
+			return false, &silentError{since: since}
+		}
+		return false, handleReqErr(err, at)
+	}
 
 	for {
 		select {
@@ -566,11 +609,11 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			b.log.Debug("audio write timed out; scheduling resync", logattr.KeyRetryDelay, delay.Seconds())
 		case <-resyncCh:
 			resyncCh = nil
-			at := now()
-			if err := resync(false); err != nil {
-				if err := handleReqErr(err, at); err != nil {
-					return err
-				}
+			ok, err := resyncAgain()
+			if err != nil {
+				return err
+			}
+			if !ok {
 				continue
 			}
 			needResync = false
@@ -582,12 +625,8 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 			}
 			if k.overflow.Load() {
 				b.log.Warn("too many audio changes at once; reading everything again")
-				at := now()
-				if err := resync(false); err != nil {
-					if err := handleReqErr(err, at); err != nil {
-						return err
-					}
-					continue
+				if _, err := resyncAgain(); err != nil {
+					return err
 				}
 				continue
 			}
