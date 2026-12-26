@@ -266,6 +266,7 @@ Scope: release
 
 **Auto-check**
 - [ ] Without the extension: `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'tray icon|ERROR'` → at debug, `no status notifier watcher; tray icon waits` once, and no `ERROR`
+- [ ] In the virtual machine, run `docs/testing/apply-fixture.sh --restore` → your own configuration is back and the test tone stops
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
