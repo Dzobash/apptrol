@@ -17,6 +17,13 @@ import (
 // The rules of ADR 0052's simple version, one by one, on a connection whose far end is
 // the test. "Rule n" is its number there.
 
+// The tray's lines for the shared notification, as the service reports them.
+const (
+	noConfigText = "No valid configuration"
+	missingText  = "Controller not connected"
+	rejectedText = "Configuration reload rejected; previous configuration active"
+)
+
 // TestOSD13_NotifyArguments: what goes over the bus for each box, and to whom.
 func TestOSD13_NotifyArguments(t *testing.T) {
 	osdTest(t, func(_ *testing.T, h *osdHarness) {
@@ -1011,11 +1018,12 @@ func TestOSD28_Quit(t *testing.T) {
 		h.o.AudioOutage(true)
 		h.o.LEDFault(true)
 		h.o.MicOpenRejected()
+		h.problems(noConfig(9))
 		time.Sleep(time.Hour)
 		h.expect(want...)
 	}
 	for name, test := range map[string]func(t *testing.T, h *osdHarness){
-		"all three shown": func(t *testing.T, h *osdHarness) {
+		"all four shown": func(t *testing.T, h *osdHarness) {
 			h.o.AudioOutage(true)
 			h.o.LEDFault(true)
 			calls := h.expect(audioCall(serviceA), ledCall(serviceA))
@@ -1023,9 +1031,18 @@ func TestOSD28_Quit(t *testing.T) {
 			h.reply(calls[1], uint32(6))
 			h.o.Show(appLevel(1))
 			h.reply(h.expect(levelCall(serviceA, 0, "App: 1 %", 1))[0], uint32(7))
-			synctest.Wait()
+			h.problems(missing, rejected(1))
+			h.answer(0, missingText, 8)
 			quit(t, h, 0)
-			silence(h, closeCall(serviceA, 7), closeCall(serviceA, 5), closeCall(serviceA, 6))
+			silence(h, closeCall(serviceA, 7), closeCall(serviceA, 5), closeCall(serviceA, 6), closeCall(serviceA, 8))
+		},
+		"a problem answered in time": func(t *testing.T, h *osdHarness) {
+			h.problems(missing)
+			call := h.expect(textCall(serviceA, 0, missingText))[0]
+			h.problems(noConfig(1), missing)
+			go func() { time.Sleep(50 * time.Millisecond); h.reply(call, uint32(5)) }()
+			quit(t, h, 50*time.Millisecond)
+			silence(h, closeCall(serviceA, 5))
 		},
 		"answered in time": func(t *testing.T, h *osdHarness) {
 			h.o.AudioOutage(true)

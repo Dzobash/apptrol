@@ -19,18 +19,20 @@ type Display interface {
 	WithdrawMute(target string)
 	WithdrawQueued()
 	AudioOutage(due bool)
+	Problems(current []desktop.OSDProblem)
 	Quit()
 }
 
 // noDisplay shows nothing.
 type noDisplay struct{}
 
-func (noDisplay) SetEnabled(bool)          {}
-func (noDisplay) Show(desktop.OSDFeedback) {}
-func (noDisplay) WithdrawMute(string)      {}
-func (noDisplay) WithdrawQueued()          {}
-func (noDisplay) AudioOutage(bool)         {}
-func (noDisplay) Quit()                    {}
+func (noDisplay) SetEnabled(bool)               {}
+func (noDisplay) Show(desktop.OSDFeedback)      {}
+func (noDisplay) WithdrawMute(string)           {}
+func (noDisplay) WithdrawQueued()               {}
+func (noDisplay) AudioOutage(bool)              {}
+func (noDisplay) Problems([]desktop.OSDProblem) {}
+func (noDisplay) Quit()                         {}
 
 // feedbackMessage turns an outcome of the mixer into what the screen shows (OSD-12 to
 // OSD-14, OSD-17).

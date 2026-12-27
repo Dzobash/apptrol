@@ -157,3 +157,88 @@ repeat:
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-OSD-004 — A rejected reload, an invalid configuration and an unplugged controller share one notification that closes when the problem ends
+
+Covers: OSD-05, OSD-20, OSD-26, OSD-27, OSD-28 · Phase 1.7
+Config: two-apps, broken
+Type: Manual + Automated
+Scope: release
+
+Test: `TestOSD20_OneNotificationForTheOtherProblems`, `TestOSD25_AClosedProblemStaysAway`,
+`TestOSD26_AProblemWaitsAfterAnError`, `TestOSD27_EachRejectedReloadIsShown` and
+`TestOSD17_OSD05_ProblemsAreShownLockedAndSwitchedOff` in
+`internal/desktop/osd_problem_test.go`, `TestOSD28_Quit` in `internal/desktop/osd_test.go`,
+and `TestOSD20_SharedProblemsAreTheTraysRows`,
+`TestOSD20_OSD27_StartWithoutAValidConfiguration` and
+`TestOSD27_EachRejectedReloadReachesTheDisplay` in `internal/service/tray_display_test.go`.
+
+One notification of normal urgency that the desktop lets disappear by itself, shared by
+the three problems whose texts the tray's tooltip also uses, most important first:
+`No valid configuration`, `Controller not connected`,
+`Configuration reload rejected; previous configuration active`. It shows the most important
+current problem that has not been closed by hand and has not expired; when that problem
+ends, it closes or shows the next such problem in its place. `[osd] enabled = false` does
+not switch it off, and neither does a locked screen, because it names no app, device or
+file. The audio-server and LED write-fault warnings are separate notifications
+(TC-OSD-003 covers the audio one).
+
+Work promptly: the desktop may let the notification disappear by itself at any time, and an
+expired notification counts like one closed by hand. Judge "it closes" only while the
+notification is still visible; if it has already gone, repeat the step's pair (an invalid
+save then a valid save, or an unplug then a replug) to see the close. An unplugged
+controller counts as missing at once; the 5 seconds of grace exist only after Apptrol
+starts and after it takes the controller back. After every unplug, wait until the
+notification appears before you go on.
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in, so no problem notification is up
+- [ ] Run `docs/testing/release-helper.sh mark` (first mark)
+- [ ] Edit `"${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`: add `knob3 = "nothing"` under `[layouts.default]` and save; wait until the notification reading `Configuration reload rejected; previous configuration active` appears
+- [ ] Change the line to `knob3 = "nothing-else"` and save; wait until the notification appears again
+- [ ] Remove the line again and save; wait until the notification has closed
+- [ ] Unplug the controller; wait until the notification `Controller not connected` appears
+- [ ] Plug the controller back in; wait until the notification has closed
+- [ ] Unplug the controller again; wait until `Controller not connected` appears
+- [ ] Close the notification by hand (its close button, or dismiss it in the desktop's notification list); wait 30 seconds, longer than a notification stays up: no notification comes back
+- [ ] While the controller is still unplugged, add `knob3 = "nothing"` under `[layouts.default]` and save; wait until the notification with the rejected-reload text appears again
+- [ ] Remove the line and save; wait until the notification has closed, then plug the controller back in
+- [ ] Run the first auto-check now, before the next mark overwrites the cursor:
+  `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'the changed configuration is invalid|configuration reloaded|controller disconnected|controller connected|tray icon level changed'`
+- [ ] Run `systemctl --user stop apptrol`
+- [ ] Apply `docs/testing/apply-fixture.sh broken` (invalid on purpose)
+- [ ] Run `docs/testing/release-helper.sh mark` (second mark) — between the two services, so the check below reads only the restarted one
+- [ ] Run `systemctl --user start apptrol`; wait until the notification `No valid configuration` appears
+- [ ] Correct the file in place without a restart, while Apptrol runs (the running service reloads the file on save; `apply-fixture.sh` cannot be used here because it stops and starts the service):
+  `cp docs/testing/fixtures/two-apps.toml "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`; wait until the notification has closed
+- [ ] Run the second auto-check now, before the next mark overwrites the cursor, with this pattern instead:
+  `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'Apptrol starting|invalid configuration; waiting|configuration reloaded|tray icon level changed'`
+- [ ] Run `docs/testing/release-helper.sh mark` (third mark)
+- [ ] Add `[osd]` with `enabled = false` to the configuration and save; wait a few seconds for the reload
+- [ ] Unplug the controller; wait until `Controller not connected` appears (`enabled = false` does not switch the problem notification off)
+- [ ] Plug the controller back in; wait until the notification has closed
+- [ ] Unplug the controller again; wait until `Controller not connected` appears
+- [ ] Run `systemctl --user stop apptrol`; the notification closes
+- [ ] Run the third auto-check now, at the end, before the restart writes more records: the first `journalctl … grep` command again
+- [ ] Plug the controller back in
+- [ ] Run `systemctl --user start apptrol`, so Apptrol runs again for the next case
+- [ ] Bring the configuration back to the fixture, in place as in TC-LED-002: `cp docs/testing/fixtures/two-apps.toml "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"` (this drops the `[osd]` section again); wait a few seconds for the reload
+
+**See & Hear**
+- [ ] First invalid save: one notification appears, reading `Configuration reload rejected; previous configuration active`; it names no app, device or file
+- [ ] Second invalid save: the same notification appears again
+- [ ] Valid save: the notification closes by itself
+- [ ] Each unplug: `Controller not connected` within about a second; after replugging it closes
+- [ ] After you closed the notification by hand it does not come back while the controller stays unplugged (30 seconds)
+- [ ] Rejected reload while unplugged: the notification appears again with the rejected-reload text; the valid save closes it, and replugging shows nothing new
+- [ ] Start with the broken configuration: `No valid configuration`; the in-place correction closes it
+- [ ] With `enabled = false`: unplugging still shows `Controller not connected`, and replugging closes it
+- [ ] Stopping Apptrol while the notification is up: it closes
+
+**Auto-check** — each check is a step in **Do** above, run where it says:
+- [ ] First check, before the second mark: the configuration records appear in this order: `the changed configuration is invalid; keeping the current settings`, again the same, `configuration reloaded`, again `the changed configuration is invalid; keeping the current settings`, `configuration reloaded`; `controller disconnected` and `controller connected` alternate, twice each, in that order; the level records are in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=reload_rejected`, `ok`/`none`, `warning`/`controller_missing`, `ok`/`none`, `warning`/`controller_missing`, `ok`/`none`
+- [ ] Second check, before the third mark: `Apptrol starting`, then the records `invalid configuration; waiting for a valid one (run `apptrol check`)` (one per problem of the broken fixture), then `configuration reloaded` after the in-place correction, then exactly one level record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `configuration reloaded` (the problem level at startup is the first level, so it is never logged); the `Apptrol stopping` record of the stop before the broken start lies before the cursor and is not read
+- [ ] Third check, at the end: one `configuration reloaded` (the `enabled = false` save), then `controller disconnected`, `controller connected`, `controller disconnected`, with the level records `warning`/`controller_missing`, `ok`/`none`, `warning`/`controller_missing` in that order; the `Apptrol stopping` record of that stop is inside the range but is not matched by the pattern, and the restart's records come after this check
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

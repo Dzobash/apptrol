@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -195,6 +196,9 @@ type service struct {
 	grace          <-chan time.Time
 	reloadRejected bool
 	releases       uint64
+	// All rejected reloads, and the problems that the display was told last (OSD-20).
+	rejectedReloads uint64
+	problems        []desktop.OSDProblem
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -685,8 +689,9 @@ func (s *service) updateStatus() {
 // invalid — for the tray icon: a warning only while a valid configuration
 // still runs, until a reload succeeds (TRAY-02, ADR 0053 section 2). While
 // Apptrol waits for a valid configuration, the failure adds nothing: the
-// icon already shows that Problem (CFG-07).
+// icon already shows that Problem (CFG-07). The display is told of each one (OSD-27).
 func (s *service) rejectReload() {
+	s.rejectedReloads++
 	if !s.m.Waiting() {
 		s.reloadRejected = true
 	}
@@ -701,6 +706,7 @@ func (s *service) trayFacts() trayFacts {
 		noConfig:          s.m.Waiting(),
 		controllerMissing: !s.connected && !s.released && s.grace == nil,
 		reloadRejected:    s.reloadRejected,
+		rejectedReloads:   s.rejectedReloads,
 	}
 }
 
@@ -710,11 +716,22 @@ func (s *service) trayFacts() trayFacts {
 // A changed level is logged at info with the level and the first current
 // condition — never the first level, and never a second condition that joins
 // the same level (TRAY-07). During shutdown nothing is sent.
+//
+// The display gets its problems here too, from the same facts, also if the tray's status
+// stays the same. Before the log, which can hang (OSD-20, OSD-28).
 func (s *service) updateTray() {
-	if s.o.Desktop == nil || s.stopping {
+	if s.stopping {
 		return
 	}
-	st := trayStatus(s.trayFacts())
+	facts := s.trayFacts()
+	if problems := sharedProblems(facts); !slices.Equal(problems, s.problems) {
+		s.problems = problems
+		s.o.Display.Problems(problems)
+	}
+	if s.o.Desktop == nil {
+		return
+	}
+	st := trayStatus(facts)
 	if s.traySent && st == s.tray {
 		return
 	}

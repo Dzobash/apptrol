@@ -27,6 +27,9 @@ type trayFacts struct {
 	// invalid — while the previous valid configuration still runs, until a
 	// reload succeeds (CFG-07, ADR 0051 section 4).
 	reloadRejected bool
+	// rejectedReloads counts every rejected reload, also one that changes no fact
+	// above, as each is shown on screen again (OSD-20, OSD-27).
+	rejectedReloads uint64
 }
 
 // trayReasonNone is the reason of a status with no current condition, the
@@ -42,6 +45,9 @@ type trayCondition struct {
 	level  desktop.TrayLevel
 	line   string
 	reason string
+	// shared: it is also shown in the notification that some problems share. again: each
+	// rejected reload shows it there once more (OSD-20, OSD-27).
+	shared, again bool
 }
 
 // trayConditions is the whole tray rule. ADR 0054 will add a fact and its row,
@@ -58,12 +64,15 @@ var trayConditions = []trayCondition{
 		level:  desktop.TrayProblem,
 		line:   "No valid configuration",
 		reason: "no_config",
+		shared: true,
+		again:  true,
 	},
 	{
 		active: func(f trayFacts) bool { return f.controllerMissing },
 		level:  desktop.TrayWarning,
 		line:   "Controller not connected",
 		reason: "controller_missing",
+		shared: true,
 	},
 	{
 		// The service raises this only while a valid configuration runs;
@@ -73,7 +82,26 @@ var trayConditions = []trayCondition{
 		level:  desktop.TrayWarning,
 		line:   "Configuration reload rejected; previous configuration active",
 		reason: "reload_rejected",
+		shared: true,
+		again:  true,
 	},
+}
+
+// sharedProblems are the current problems of the shared notification, with the tray's
+// lines and in its order (OSD-20, ADR 0052).
+func sharedProblems(f trayFacts) []desktop.OSDProblem {
+	var problems []desktop.OSDProblem
+	for _, c := range trayConditions {
+		if !c.shared || !c.active(f) {
+			continue
+		}
+		p := desktop.OSDProblem{Text: c.line}
+		if c.again {
+			p.Reload = f.rejectedReloads
+		}
+		problems = append(problems, p)
+	}
+	return problems
 }
 
 // trayStatus turns the service's status facts into the tray's level and text

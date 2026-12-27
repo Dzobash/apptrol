@@ -53,7 +53,7 @@ func TestLOG06_ServiceRejectsLogPathCollisions(t *testing.T) {
 			t.Cleanup(func() { _ = logs.Close() })
 			s := &service{
 				o: Options{ConfigPath: configPath, StatePath: statePath, Log: logs.Logger(), Logs: logs,
-					InstalledApps: func() launcher.Apps { return nil }, Audio: &fakeAudio{}},
+					InstalledApps: func() launcher.Apps { return nil }, Audio: &fakeAudio{}, Display: noDisplay{}},
 				logs: map[string]*slog.Logger{},
 				ctl:  &fakeController{leds: map[mixer.LED]bool{}},
 			}

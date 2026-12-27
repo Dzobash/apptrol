@@ -16,7 +16,7 @@ import (
 //	                                  ▲           │
 //	                                  └── start ◄─┘ right before it is sent
 //
-// There are three boxes, each with at most one notification on screen and at most one
+// There are four boxes, each with at most one notification on screen and at most one
 // Notify without an answer (OSD-19, OSD-27).
 //
 // An id belongs to one notification for good, as the Desktop Notifications specification
@@ -31,6 +31,10 @@ type osdState struct {
 	boxes    [osdBoxes]osdBoxState
 	lastCall callID
 
+	// problems are the current problems of problemBox, the most important first.
+	problems       []osdOccurrence
+	lastOccurrence uint64
+
 	noneTold bool        // `no notification daemon` is logged for this outage of the service
 	records  []osdRecord // to log, at most maxRecords
 	dropped  int         // records that did not fit
@@ -42,6 +46,7 @@ const (
 	feedbackBox osdBox = iota // all targets together
 	audioBox                  // LED-12's warning
 	ledBox                    // LED-13's warning
+	problemBox                // the most important of osdState.problems (OSD-27)
 	osdBoxes
 )
 
@@ -56,6 +61,17 @@ type osdContent struct {
 	target  string
 	muted   bool // the text calls the microphone target muted (OSD-15)
 	about   OSDAbout
+	// occurrence is osdOccurrence.number, for problemBox only: the same text about a
+	// newer occurrence is other content.
+	occurrence uint64
+}
+
+// osdOccurrence is one time that a problem of problemBox came up. What happens to its
+// notification counts for this one only, never for a later one with the same text.
+type osdOccurrence struct {
+	OSDProblem
+	number uint64 // never used twice
+	gone   bool   // closed by the user, or expired
 }
 
 type osdBoxState struct {
@@ -80,10 +96,12 @@ type osdBoxState struct {
 	strays []uint32
 	lost   *osdOpen // the last open Notify that was given up when the service changed
 
-	// Only for the warnings.
-	due      bool      // the problem lasts
-	repeated bool      // the one repeat of OSD-31 is used up
-	retryAt  time.Time // not before, after an error or the loss of the service (OSD-26)
+	// Only for the audio and the LED warning.
+	due      bool // the problem lasts
+	repeated bool // the one repeat of OSD-31 is used up
+
+	// For all boxes but the feedback.
+	retryAt time.Time // not before, after an error or the loss of the service (OSD-26)
 }
 
 // osdOpen is a Notify without an answer.
@@ -95,8 +113,8 @@ type osdOpen struct {
 	late    bool // logged as unanswered
 	drop    bool // close it when the answer names it (OSD-15, OSD-17, OSD-25)
 
-	// closed, only for a warning: what was reported closed meanwhile, as the answer may
-	// name one of these ids (OSD-23).
+	// closed, only for the warnings and problemBox: what was reported closed meanwhile,
+	// as the answer may name one of these ids (OSD-23).
 	closed []osdClosedID
 }
 
@@ -145,15 +163,20 @@ func (s *osdState) next(now time.Time) (osdCommand, bool) {
 			cmd.id = b.id
 		case len(b.strays) > 0:
 			cmd.id = b.strays[0]
+		case osdBox(i) == problemBox && s.problemOver(now):
+			cmd.id = b.id
 		default:
 			continue
 		}
 		return cmd, true
 	}
-	for _, i := range []osdBox{audioBox, ledBox, feedbackBox} {
+	for _, i := range []osdBox{audioBox, ledBox, problemBox, feedbackBox} {
 		b := &s.boxes[i]
-		if b.want == nil || b.open != nil || now.Before(b.retryAt) || i != feedbackBox && b.visible {
+		if b.want == nil || b.open != nil || now.Before(b.retryAt) {
 			continue
+		}
+		if i != feedbackBox && b.visible && b.shown == *b.want {
+			continue // on screen already; the same feedback is shown again
 		}
 		cmd := osdCommand{box: i, owner: s.owner, content: *b.want}
 		if b.visible {
@@ -246,7 +269,7 @@ func (s *osdState) answered(call callID, id uint32, now time.Time) {
 		b.gone()
 		b.id, b.leave = 0, false
 		if !open.drop {
-			s.dismissed(b, open.closed[i].reason)
+			s.dismissed(b, open.content, open.closed[i].reason)
 		}
 		return
 	}
@@ -307,8 +330,8 @@ func (s *osdState) closed(from string, id uint32, reason closeReason) {
 			return // a stray is closed all the same
 		}
 		if b != &s.boxes[feedbackBox] {
-			if b.visible && !b.leave {
-				s.dismissed(b, reason)
+			if b.visible && !b.leave && (b != &s.boxes[problemBox] || reason != closedByCall) {
+				s.dismissed(b, b.shown, reason)
 			}
 			b.leave = false
 		}
@@ -317,7 +340,7 @@ func (s *osdState) closed(from string, id uint32, reason closeReason) {
 		b.visible = false
 		return
 	}
-	for _, i := range []osdBox{audioBox, ledBox} {
+	for _, i := range []osdBox{audioBox, ledBox, problemBox} {
 		if o := s.boxes[i].open; o != nil {
 			if len(o.closed) == maxClosedIDs {
 				o.closed = slices.Delete(o.closed, 0, 1)
@@ -327,9 +350,18 @@ func (s *osdState) closed(from string, id uint32, reason closeReason) {
 	}
 }
 
-// dismissed: a warning was closed, by the user or because it expired. It stays away then
-// (OSD-23, OSD-25).
-func (s *osdState) dismissed(b *osdBoxState, reason closeReason) {
+// dismissed: content was closed, by the user or because it expired. A warning stays away
+// then (OSD-23, OSD-25), in problemBox only this occurrence of it.
+func (s *osdState) dismissed(b *osdBoxState, content osdContent, reason closeReason) {
+	if b == &s.boxes[problemBox] {
+		for i := range s.problems {
+			if s.problems[i].number == content.occurrence {
+				s.problems[i].gone = true
+			}
+		}
+		s.wantProblem()
+		return
+	}
 	if b.want == nil {
 		return
 	}
@@ -385,13 +417,14 @@ func (s *osdState) setOwner(owner string, now time.Time) {
 func (s *osdState) forget(now time.Time) {
 	for i := range s.boxes {
 		b := &s.boxes[i]
+		held := b.want != nil || b.open != nil || b.visible || now.Before(b.retryAt)
 		if b.open != nil {
 			b.lost = b.open
 		}
 		b.gone()
 		b.id, b.leave, b.open, b.strays = 0, false, nil, nil
 		// A service that crashes on a warning and is started by it would go on without end.
-		if b.want != nil && osdBox(i) != feedbackBox {
+		if held && osdBox(i) != feedbackBox {
 			b.retryAt = now.Add(osdWarningRetry)
 		}
 	}
@@ -449,7 +482,7 @@ func (s *osdState) setEnabled(on bool) {
 	s.boxes[feedbackBox].want = nil
 }
 
-// problem takes in that a warning's problem is due, or over.
+// problem takes in that the audio or the LED warning's problem is due, or over.
 func (s *osdState) problem(box osdBox, due bool) {
 	b := &s.boxes[box]
 	if due == b.due || due && s.quitting {
@@ -471,8 +504,55 @@ func (s *osdState) micRejected() {
 	}
 }
 
-// quit takes all three boxes off the screen (OSD-28).
+// setProblems takes in the current problems of problemBox. One that was there before is
+// still the same occurrence; any other is a new one, also a rejected reload with the text
+// of the last. No wait ends with it (OSD-26).
+func (s *osdState) setProblems(current []OSDProblem) {
+	if s.quitting {
+		return
+	}
+	var problems []osdOccurrence
+	for _, p := range current {
+		i := slices.IndexFunc(s.problems, func(o osdOccurrence) bool { return o.OSDProblem == p })
+		if i >= 0 {
+			problems = append(problems, s.problems[i])
+			continue
+		}
+		s.lastOccurrence++
+		problems = append(problems, osdOccurrence{OSDProblem: p, number: s.lastOccurrence})
+	}
+	s.problems = problems
+	s.wantProblem()
+}
+
+// wantProblem picks the most important occurrence that is not gone.
+func (s *osdState) wantProblem() {
+	b := &s.boxes[problemBox]
+	b.want = nil
+	for _, o := range s.problems {
+		if !o.gone {
+			b.want = &osdContent{event: osdProblem, text: o.Text, occurrence: o.number}
+			return
+		}
+	}
+}
+
+// problemOver reports that what problemBox last showed must be closed: its text is no
+// longer a current problem (and either nothing is wanted or the replacement waits after
+// an error), or nothing is wanted while it is still visible. Checking b.shown rather than
+// b.visible alone handles a late close report of older content after a replacement (OSD-27).
+func (s *osdState) problemOver(now time.Time) bool {
+	b := &s.boxes[problemBox]
+	if b.shown.text == "" {
+		return false
+	}
+	current := slices.ContainsFunc(s.problems, func(o osdOccurrence) bool { return o.Text == b.shown.text })
+	return b.want == nil && (b.visible || !current) || now.Before(b.retryAt) && !current
+}
+
+// quit takes all four boxes off the screen (OSD-28).
 func (s *osdState) quit() {
+	s.setProblems(nil)
 	s.quitting = true
 	s.problem(audioBox, false)
 	s.problem(ledBox, false)

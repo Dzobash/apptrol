@@ -38,7 +38,7 @@ type OSD struct {
 	beforeCall func()
 }
 
-// osdQuitWait is how long Quit waits for the three boxes to be closed, as the Status
+// osdQuitWait is how long Quit waits for the four boxes to be closed, as the Status
 // line does for its last text (OSD-28, SVC-13).
 const osdQuitWait = 200 * time.Millisecond
 
@@ -65,7 +65,7 @@ const (
 	OSDMenu      OSDEvent = "menu"
 )
 
-// osdProblem is the kind of the two warnings.
+// osdProblem is the kind of the warnings and of an OSDProblem.
 const osdProblem OSDEvent = "problem"
 
 // OSDFeedback is one outcome to show (OSD-11).
@@ -145,7 +145,22 @@ func (o *OSD) MicOpenRejected() {
 	o.update(func(s *osdState, _ time.Time) { s.micRejected() })
 }
 
-// Quit takes all three boxes off the screen. It returns when that is sent, at the latest
+// OSDProblem is a current problem for the notification that a rejected reload, an invalid
+// configuration and a missing controller share (OSD-20).
+type OSDProblem struct {
+	Text string // fixed, without any name
+	// Reload tells one rejected reload from the next, which has the same text and is
+	// shown again. It stays the same as long as there is no new one.
+	Reload uint64
+}
+
+// Problems reports all current problems of the shared notification, the most important
+// first. It shows the first one that was not closed since it came up.
+func (o *OSD) Problems(current []OSDProblem) {
+	o.update(func(s *osdState, _ time.Time) { s.setProblems(current) })
+}
+
+// Quit takes all four boxes off the screen. It returns when that is sent, at the latest
 // after osdQuitWait. After that no Notify is sent any more, only closes (OSD-28). Call
 // it before the context of Bus.Run ends, as that closes the connection.
 func (o *OSD) Quit() {

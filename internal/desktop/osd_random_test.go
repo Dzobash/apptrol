@@ -34,14 +34,15 @@ type osdWorld struct {
 	rnd  *rand.Rand
 
 	// The notification service, and what is on screen.
-	names    int
-	lastID   uint32
-	screen   map[uint32]*osdCopy
-	requests []*osdRequest // not looked at yet
-	held     []*osdRequest // carried out, but not answered
-	former   []osdFormer   // from a previous service, to send late answers or closes
-	reports  []osdReport   // of closes, still to be sent
-	notifies int           // since settle began to count
+	names       int
+	lastID      uint32
+	screen      map[uint32]*osdCopy
+	lastProblem *osdCopy      // last problemBox copy whose answer arrived
+	requests    []*osdRequest // not looked at yet
+	held        []*osdRequest // carried out, but not answered
+	former      []osdFormer   // from a previous service, to send late answers or closes
+	reports     []osdReport   // of closes, still to be sent
+	notifies    int           // since settle began to count
 	// The service went at goneAt, and these warnings were wanted then: due, or 0.
 	goneAt time.Time
 	gone   [osdBoxes]int
@@ -56,15 +57,39 @@ type osdWorld struct {
 	newest, newestMic string // the feedback accepted last; "" = none
 	sure              bool   // nothing can have kept it off the screen
 	muted             map[string]bool
+
+	// The shared notification: its problems, the most important first.
+	problems    [3]osdProblemFact
+	occurrences int
+	reloads     uint64
+	waitsUntil  time.Time // no Notify of it before (OSD-26)
 }
 
+// osdProblemFact is one problem of the shared notification.
+type osdProblemFact struct {
+	now  int  // the present occurrence; 0 = there is no problem
+	gone bool // it was closed, or expired
+	// unsure: it was closed when Apptrol could not tell which text was on screen.
+	unsure bool
+}
+
+// The places in osdWorld.problems, and in osdProblemTexts.
+const (
+	noConfigFact = iota
+	missingFact
+	rejectedFact
+)
+
+var osdProblemTexts = [3]string{noConfigText, missingText, rejectedText}
+
 type osdCopy struct {
-	box       osdBox // osdBoxes = another program's
-	text, mic string // mic: which one the text calls muted
-	problem   int    // due, when it was sent
-	lost      bool   // Apptrol had given up its call: it must go
-	hidden    bool   // the screen was locked, or changed so, since it was sent
-	beside    bool   // its replacement came under another id: it must go
+	box        osdBox // osdBoxes = another program's
+	text, mic  string // mic: which one the text calls muted
+	problem    int    // due when it was sent; the occurrence in the shared notification
+	lost       bool   // Apptrol had given up its call: it must go
+	hidden     bool   // the screen was locked, or changed so, since it was sent
+	beside     bool   // its replacement came under another id: it must go
+	staleClose bool   // a late closedByCall for its id arrived after it replaced an older copy
 }
 
 type osdFormer struct {
@@ -74,11 +99,13 @@ type osdFormer struct {
 }
 
 type osdRequest struct {
-	msg  *dbus.Message
-	call osdSeen
-	copy *osdCopy // nil for a close
-	id   uint32   // once carried out
-	gone bool     // reported closed before the answer
+	msg     *dbus.Message
+	call    osdSeen
+	copy    *osdCopy // nil for a close
+	id      uint32   // once carried out
+	gone    bool     // reported closed before the answer
+	updated bool     // replaced what was on screen
+	before  *osdCopy // what it replaced
 }
 
 type osdReport struct {
@@ -111,6 +138,7 @@ func (w *osdWorld) reconnect() {
 	w.connect(w.test, owner)
 	if owner != "" {
 		w.gone = [osdBoxes]int{}
+		w.waitsUntil = time.Time{}
 	}
 }
 
@@ -126,6 +154,98 @@ func (w *osdWorld) serviceGoes(busLost bool) {
 			w.gone[box] = w.due[box]
 		}
 	}
+	if w.wantedProblem() >= 0 && !w.unsure() {
+		w.waitsUntil = time.Now().Add(osdWarningRetry)
+	}
+}
+
+// wantedProblem is the most important problem that was not closed, or -1.
+func (w *osdWorld) wantedProblem() int {
+	return slices.IndexFunc(w.problems[:], func(p osdProblemFact) bool { return p.now != 0 && !p.gone })
+}
+
+// mayShow reports that occurrence can be the wanted one, with all that is not sure.
+func (w *osdWorld) mayShow(occurrence int) bool {
+	for _, p := range w.problems {
+		if p.now != 0 && p.now == occurrence {
+			return !p.gone || p.unsure
+		}
+		if p.now != 0 && !p.gone && !p.unsure {
+			return false
+		}
+	}
+	return false
+}
+
+func (w *osdWorld) unsure() bool {
+	return slices.ContainsFunc(w.problems[:], func(p osdProblemFact) bool { return p.now != 0 && p.unsure })
+}
+
+// eachProblem calls do for the problem that n is about, if it still lasts.
+func (w *osdWorld) eachProblem(n *osdCopy, do func(*osdProblemFact)) {
+	for i := range w.problems {
+		if p := &w.problems[i]; n != nil && n.box == problemBox && !n.lost && p.now != 0 && p.now == n.problem {
+			do(p)
+		}
+	}
+}
+
+// problemCopies are the shared notification's copies on screen that Apptrol did not give up.
+func (w *osdWorld) problemCopies() (copies []*osdCopy) {
+	for _, n := range w.screen {
+		if n.box == problemBox && !n.lost {
+			copies = append(copies, n)
+		}
+	}
+	return copies
+}
+
+// changeProblems lets a problem of the shared notification begin or end, or a reload be
+// rejected or succeed, as the service reports it.
+func (w *osdWorld) changeProblems() {
+	begin := func(i int) {
+		w.occurrences++
+		w.problems[i] = osdProblemFact{now: w.occurrences}
+	}
+	switch p := &w.problems; w.rnd.IntN(6) {
+	case 0:
+		if p[noConfigFact].now == 0 {
+			begin(noConfigFact)
+			p[rejectedFact] = osdProblemFact{}
+		}
+	case 1, 2:
+		if p[missingFact].now == 0 {
+			begin(missingFact)
+		} else {
+			p[missingFact] = osdProblemFact{}
+		}
+	case 3, 4: // a rejected reload is new each time
+		w.reloads++
+		if p[noConfigFact].now != 0 {
+			begin(noConfigFact)
+		} else {
+			begin(rejectedFact)
+		}
+	case 5: // a good reload
+		p[noConfigFact], p[rejectedFact] = osdProblemFact{}, osdProblemFact{}
+	}
+	if w.quit {
+		w.problems = [3]osdProblemFact{}
+	}
+	var current []OSDProblem
+	for i, p := range w.problems {
+		if p.now != 0 {
+			c := OSDProblem{Text: osdProblemTexts[i]}
+			if i != missingFact {
+				c.Reload = w.reloads
+			}
+			current = append(current, c)
+		}
+	}
+	if w.quit { // too late
+		current = []OSDProblem{{Text: noConfigText}}
+	}
+	w.o.Problems(current)
 }
 
 func (w *osdWorld) name() string {
@@ -134,7 +254,7 @@ func (w *osdWorld) name() string {
 }
 
 func (w *osdWorld) emptyScreen() {
-	w.screen, w.held, w.reports, w.lastID = map[uint32]*osdCopy{}, nil, nil, 0
+	w.screen, w.lastProblem, w.held, w.reports, w.lastID = map[uint32]*osdCopy{}, nil, nil, nil, 0
 	w.sure = false
 }
 
@@ -164,6 +284,7 @@ func (w *osdWorld) changeService(owner string) {
 	w.setOwner(owner)
 	if owner != "" {
 		w.gone = [osdBoxes]int{}
+		w.waitsUntil = time.Time{}
 	}
 	synctest.Wait()
 }
@@ -189,6 +310,9 @@ func (w *osdWorld) collect() {
 			w.notifies++
 			box := boxOf(r.call.Summary)
 			r.copy = &osdCopy{box: box, text: r.call.Summary, problem: w.due[box]}
+			if box == problemBox {
+				r.copy.problem = w.problems[slices.Index(osdProblemTexts[:], r.call.Summary)].now
+			}
 			if strings.HasSuffix(r.call.Summary, "muted") {
 				r.copy.mic = w.newestMic
 			}
@@ -203,6 +327,8 @@ func boxOf(summary string) osdBox {
 		return audioBox
 	case ledWarningText:
 		return ledBox
+	case noConfigText, missingText, rejectedText:
+		return problemBox
 	}
 	return feedbackBox
 }
@@ -224,6 +350,11 @@ func (w *osdWorld) check(c osdSeen) {
 		if n := w.screen[c.Close]; n != nil && !n.lost && n.box != feedbackBox && n.problem == w.due[n.box] && w.want[n.box] {
 			fail("the warning belongs on screen (OSD-25)")
 		}
+		if i := w.wantedProblem(); i >= 0 && !w.unsure() {
+			if n := w.screen[c.Close]; n != nil && n.problem == w.problems[i].now && !n.beside && !n.staleClose {
+				w.eachProblem(n, func(*osdProblemFact) { fail("the problem belongs on screen (OSD-27)") })
+			}
+		}
 		return
 	}
 	box := boxOf(c.Summary)
@@ -235,6 +366,8 @@ func (w *osdWorld) check(c osdSeen) {
 	switch {
 	case w.quit:
 		fail("Quit was called (OSD-28)")
+	case box == problemBox:
+		w.checkProblem(c, fail)
 	case box != feedbackBox:
 		if !w.want[box] || c.Replaces != 0 {
 			fail("no such problem, or it was closed (OSD-23, OSD-25, OSD-31)")
@@ -248,6 +381,24 @@ func (w *osdWorld) check(c osdSeen) {
 		fail("a name on a locked screen (OSD-17)")
 	case c.Summary != w.newest:
 		fail(fmt.Sprintf("the newest is %q (OSD-15, OSD-17, OSD-27)", w.newest))
+	}
+}
+
+// checkProblem checks a Notify of the shared notification.
+func (w *osdWorld) checkProblem(c osdSeen, fail func(string)) {
+	w.t.Helper()
+	if now := time.Now(); now.Before(w.waitsUntil) {
+		fail(fmt.Sprintf("it has to wait %v more (OSD-26)", w.waitsUntil.Sub(now)))
+	}
+	p := w.problems[slices.Index(osdProblemTexts[:], c.Summary)]
+	if p.now == 0 || !w.mayShow(p.now) {
+		fail("this problem is over, was closed, or is not the most important (OSD-27)")
+	}
+	for id, n := range w.screen {
+		leaving := slices.ContainsFunc(w.requests, func(r *osdRequest) bool { return r.call.Close == id })
+		if n.box == problemBox && !n.lost && !n.staleClose && n.problem == p.now && !leaving && !w.unsure() {
+			fail("it is on screen already (OSD-19)")
+		}
 	}
 }
 
@@ -274,6 +425,9 @@ func (w *osdWorld) carryOut(answer, fail bool) {
 		if r.copy.text == w.newest && !r.copy.lost {
 			w.sure = false
 		}
+		if r.copy.box == problemBox && !r.copy.lost {
+			w.waitsUntil = time.Now().Add(osdWarningRetry)
+		}
 		if w.owner != "" && w.rnd.IntN(3) == 0 {
 			w.reply(r.msg, uint32(0)) // invalid id counts as an error (OSD-18)
 			synctest.Wait()
@@ -291,12 +445,15 @@ func (w *osdWorld) carryOut(answer, fail bool) {
 		w.changeService(w.name()) // the bus starts one
 	}
 	r.id = r.call.Replaces
-	updated := r.id != 0 && w.screen[r.id] != nil && w.rnd.IntN(8) > 0 // else the old one stays beside it
-	if !updated && (r.id == 0 || w.screen[r.id] != nil || w.rnd.IntN(2) == 0) {
+	r.updated = r.id != 0 && w.screen[r.id] != nil && w.rnd.IntN(8) > 0 // else the old one stays beside it
+	if !r.updated && (r.id == 0 || w.screen[r.id] != nil || w.rnd.IntN(2) == 0) {
 		r.id = w.newID()
 	}
 	if old := w.screen[r.call.Replaces]; old != nil && r.id != r.call.Replaces {
 		old.beside = true
+	}
+	if r.updated {
+		r.before = w.screen[r.id]
 	}
 	w.screen[r.id] = r.copy
 	w.held = append(w.held, r)
@@ -316,6 +473,9 @@ func (w *osdWorld) answer(i int) {
 	}
 	r := w.held[i]
 	w.held = slices.Delete(w.held, i, i+1)
+	if r.copy.box == problemBox && !r.copy.lost {
+		w.lastProblem = r.copy
+	}
 	w.reply(r.msg, r.id)
 	synctest.Wait()
 	if r.gone {
@@ -334,13 +494,28 @@ func (w *osdWorld) report(i int) {
 	w.closed(w.owner, n.id, n.reason)
 	synctest.Wait()
 	if n.reason == closedByCall {
+		if cur := w.screen[n.id]; cur != nil && cur.box == problemBox {
+			cur.staleClose = true
+		}
 		return
 	}
+	unsure := func(p *osdProblemFact) { p.unsure = true }
 	for _, r := range w.held {
 		if r.copy == n.copy {
+			if n.copy.box == problemBox && r.id == r.call.Replaces {
+				w.eachProblem(n.copy, unsure)
+				w.eachProblem(r.before, unsure)
+				w.eachProblem(w.lastProblem, unsure)
+				return
+			}
 			r.gone = true // Apptrol cannot tell before the answer
 			return
 		}
+	}
+	if n.copy.box == problemBox && (n.copy.beside || w.lastProblem != n.copy) {
+		w.eachProblem(n.copy, unsure)
+		w.eachProblem(w.lastProblem, unsure)
+		return
 	}
 	w.closeKnown(n.copy)
 }
@@ -387,9 +562,12 @@ func (w *osdWorld) closeKnown(n *osdCopy) {
 	if n.lost {
 		return
 	}
-	if n.box == feedbackBox {
+	switch {
+	case n.box == feedbackBox:
 		w.sure = w.sure && n.text != w.newest
-	} else if n.box < osdBoxes && n.problem == w.due[n.box] {
+	case n.box == problemBox:
+		w.eachProblem(n, func(p *osdProblemFact) { p.gone = true })
+	case n.box < osdBoxes && n.problem == w.due[n.box]:
 		w.want[n.box] = false
 	}
 }
@@ -420,6 +598,7 @@ func (w *osdWorld) problem(box osdBox) {
 
 func (w *osdWorld) startQuit() {
 	w.quit, w.newest, w.sure, w.want = true, "", false, [osdBoxes]bool{}
+	w.problems = [3]osdProblemFact{}
 }
 
 // holdLog makes the log hang, or lets it go on.
@@ -454,7 +633,7 @@ func (w *osdWorld) setScreen(state mixer.ScreenState) {
 // act lets one thing happen.
 func (w *osdWorld) act() {
 	mic := []string{"MicA", "MicB", "MicC"}[w.rnd.IntN(3)]
-	switch w.rnd.IntN(29) {
+	switch w.rnd.IntN(32) {
 	case 0, 1, 2, 3, 4, 5:
 		w.step()
 	case 6, 7:
@@ -514,7 +693,9 @@ func (w *osdWorld) act() {
 	case 27: // the last outcome is not true any more
 		w.newest, w.newestMic, w.sure = "", "", false
 		w.o.WithdrawQueued()
-	case 28:
+	case 28, 29, 30:
+		w.changeProblems()
+	case 31:
 		switch w.rnd.IntN(6) {
 		case 0:
 			w.reconnect()
@@ -578,6 +759,15 @@ func (w *osdWorld) settle() {
 	}
 	if count[feedbackBox] > 1 || w.sure && count[feedbackBox] == 0 {
 		w.t.Errorf("%d feedback notifications, sure of %q: %v (OSD-27)", count[feedbackBox], w.newest, w.sure)
+	}
+	copies, wanted := w.problemCopies(), w.wantedProblem()
+	if len(copies) > 1 || !w.unsure() && (len(copies) == 1) != (wanted >= 0) {
+		w.t.Errorf("the shared notification is on screen %d times, problems: %+v (OSD-27)", len(copies), w.problems)
+	}
+	for _, n := range copies {
+		if !w.mayShow(n.problem) {
+			w.t.Errorf("%q does not belong on screen, problems: %+v (OSD-27)", n.text, w.problems)
+		}
 	}
 	for _, box := range []osdBox{audioBox, ledBox} {
 		if count[box] > 1 || (count[box] == 1) != w.want[box] {
