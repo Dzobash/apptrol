@@ -803,6 +803,19 @@ func TestLED14_MicOpensConfigChangedRenamed(t *testing.T) {
 			t.Errorf("MicOpens = %v, want [M7]", got)
 		}
 	})
+	t.Run("disconnected muted target replaced by unrelated unavailable input does not open", func(t *testing.T) {
+		w := started(t)
+		w.press(ButtonM, 8)
+		w.do(DeviceRemoved{Name: goxlr.Name})
+		w.do(DeviceRemoved{Name: webcam.Name})
+		setup := testSetup()
+		setup.Targets["voice"] = Target{ID: "voice", Name: "Voice", Kind: Input, Match: []string{"webcam"}, TalkOverVolume: DefaultTalkOverVolume}
+		delete(setup.Targets, "mic")
+		setup.Assignments[Control{Slider, 8}] = "voice"
+		if got := w.m.MicOpens(ConfigChanged{setup}); len(got) != 0 {
+			t.Errorf("MicOpens = %v, want nothing for an unrelated unavailable input", got)
+		}
+	})
 	t.Run("disconnected default muted target renamed and moved opens", func(t *testing.T) {
 		setup := testSetup()
 		mic := setup.Targets["mic"]
@@ -1187,6 +1200,45 @@ func TestLED14_RejectedButtonReleasedCough(t *testing.T) {
 	if got := w.m.MicOpens(ButtonPressed{ButtonM, 8}); !slices.Equal(got, []LED{m8}) {
 		t.Errorf("MicOpens after the latch = %v, want [M8]", got)
 	}
+	t.Run("explicit cough and hold_to_talk releases M instead of latching mute", func(t *testing.T) {
+		w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk, TalkOver: true}, s8: {Mode: ModeCough}}, State{})
+		w.move(Slider, 1, 127)
+		w.press(ButtonS, 8)
+		w.press(ButtonM, 8) // M held while coughing
+		if got := w.m.MicOpens(ButtonReleased{ButtonS, 8}); !slices.Equal(got, []LED{m8}) {
+			t.Fatalf("test setup: MicOpens = %v, want [M8]", got)
+		}
+		saves := w.saves
+		w.doRejected(ButtonReleased{ButtonS, 8}, []LED{m8})
+		if w.m.held[s8] || w.m.held[m8] {
+			t.Errorf("held states after rejected release = S:%v M:%v, want both false", w.m.held[s8], w.m.held[m8])
+		}
+		if w.m.muted[Control{Slider, 8}] || w.m.Snapshot().Muted[Control{Slider, 8}] {
+			t.Error("hold_to_talk column latched an unreachable user mute")
+		}
+		if w.saves != saves {
+			t.Error("unexpected StateChanged when releasing hold_to_talk M")
+		}
+		noOpenWrites(t, w.last, m8)
+		noStateChanged(t, w.last)
+		if !w.micMuted() || w.led(ButtonM, 8) {
+			t.Errorf("mic muted=%v M8=%v, want true/false", w.micMuted(), w.led(ButtonM, 8))
+		}
+		if w.m.talkOver().on {
+			t.Error("talk-over stayed on after releasing hold_to_talk M")
+		}
+		w.wantVolume(spotify.ID, 1)
+		if got := w.noticeAttr("talk-over off", logattr.KeyButton); got != "S8" {
+			t.Errorf("talk-over off button = %v, want S8 (LOG-14)", got)
+		}
+		if got := w.m.MicOpens(ButtonPressed{ButtonM, 8}); !slices.Equal(got, []LED{m8}) {
+			t.Errorf("MicOpens on fresh M press = %v, want [M8]", got)
+		}
+		w.press(ButtonM, 8)
+		if w.micMuted() {
+			t.Error("fresh M press did not reopen the microphone")
+		}
+	})
 }
 
 // TestLED14_RejectedConfigChanged covers rejected reload opens (LED-14,

@@ -82,6 +82,8 @@ func (m *Mixer) MicOpens(ev Event) []LED {
 //   - ButtonReleased (cough S release, model A1): ends held[S] and latches
 //     m.muted[c] = true as a saved user mute (STATE-01, STATE-03), ending M
 //     talk-over (INPUT-04) without briefly unmuting the device or lighting M.
+//     In a direct-Setup cough+hold_to_talk combination (rejected by config
+//     validation), it releases held[M] instead of latching an unreachable mute.
 //   - ConfigChanged: applies the reload while latching m.muted[c] = true for
 //     each rejected column before stream/device/talk-over updates run, so
 //     rejected columns stay muted, never start talk-over, and are saved.
@@ -115,12 +117,22 @@ func (m *Mixer) HandleRejectedMicOpens(ev Event, rejected []LED) []Action {
 		c := Control{Slider, e.Column}
 		before := m.talkOver()
 		delete(m.held, sb)
-		m.muted[c] = true
 		a.notice(slog.LevelInfo, "cough off", m.about(c, logattr.KeyButton, sb.String())...)
-		a.notice(slog.LevelInfo, "muted", m.about(c, logattr.KeyButton, sb.String())...)
-		m.applyChangeButton(&a, before, c, sb.String())
-		m.heldFeedback(&a, sb)
-		a.add(StateChanged{})
+		if m.holdToTalk(e.Column) {
+			// Direct Setup can combine cough with hold_to_talk (rejected by
+			// config validation). Release M instead of latching m.muted so a
+			// fresh M press can still open the microphone (LED-14, ADR 0054).
+			delete(m.held, LED{Button: ButtonM, Column: e.Column})
+			a.notice(slog.LevelInfo, "hold-to-talk muted", m.about(c, logattr.KeyButton, sb.String())...)
+			m.applyChangeButton(&a, before, c, sb.String())
+			m.heldFeedback(&a, sb)
+		} else {
+			m.muted[c] = true
+			a.notice(slog.LevelInfo, "muted", m.about(c, logattr.KeyButton, sb.String())...)
+			m.applyChangeButton(&a, before, c, sb.String())
+			m.heldFeedback(&a, sb)
+			a.add(StateChanged{})
+		}
 	case ConfigChanged:
 		m.configChanged(&a, e.Setup, rejectCols)
 	}
@@ -169,7 +181,7 @@ func (m *Mixer) micOpensOnReload(s Setup) []LED {
 		if sim.blockedInputs[newID] != "" || sim.effectiveMute(newID) {
 			continue
 		}
-		if m.wasMutedMic(col, newID, sim.deviceFor[newID], sim, oldDevMuted) {
+		if m.wasMutedMic(newID, sim.deviceFor[newID], sim, oldDevMuted) {
 			opens = append(opens, LED{Button: ButtonM, Column: col})
 		}
 	}
@@ -181,29 +193,29 @@ func (m *Mixer) coughHeld(col int) bool {
 	return m.held[sb] && m.mode(sb) == ModeCough
 }
 
-func (m *Mixer) wasMutedMic(col int, newID, newDev string, sim *Mixer, oldDevMuted map[string]bool) bool {
+func (m *Mixer) wasMutedMic(newID, newDev string, sim *Mixer, oldDevMuted map[string]bool) bool {
 	if newDev != "" {
 		if wasMuted, hadOwner := oldDevMuted[newDev]; hadOwner {
 			return wasMuted
 		}
-		// Previously unowned device: the mixer does not know its server mute
-		// state, and chooseDevices will queue SetDeviceMute(false).
+		// Fail-closed policy (LED-14, ADR 0054): mixer.Device carries no
+		// initial server mute state, so a previously unowned capture device
+		// could be muted while chooseDevices queues SetDeviceMute(false).
+		// Gate it so a newly assigned microphone never goes live with a dark
+		// M LED; on a healthy controller the direct M-on write succeeds.
 		return true
 	}
 	if _, existed := m.controlOf[newID]; existed {
 		return m.setup.Targets[newID].Kind == Input && m.effectiveMute(newID)
 	}
-	return m.wasUnavailableMutedMic(col, sim.setup.Targets[newID], sim.fragments[newID])
+	return m.wasUnavailableMutedMic(sim.setup.Targets[newID], sim.fragments[newID])
 }
 
 // wasUnavailableMutedMic matches a newly named target with no attached device
-// back to a previously muted, unavailable input target — either on the same
-// slider column, or moved to another column with the same match or default rule.
-func (m *Mixer) wasUnavailableMutedMic(col int, newTarget Target, newFrags []string) bool {
-	c := Control{Slider, col}
-	if oldID, ok := m.setup.Assignments[c]; ok && m.setup.Targets[oldID].Kind == Input && m.deviceFor[oldID] == "" && m.effectiveMute(oldID) {
-		return true
-	}
+// back to a previously muted, unavailable input target selecting the same input
+// (same FollowsDefault or identical normalized fragments), on the same or
+// another slider column.
+func (m *Mixer) wasUnavailableMutedMic(newTarget Target, newFrags []string) bool {
 	for oldID, oldTarget := range m.setup.Targets {
 		if oldTarget.Kind != Input || m.deviceFor[oldID] != "" {
 			continue
