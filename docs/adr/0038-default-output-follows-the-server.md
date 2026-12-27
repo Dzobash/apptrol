@@ -181,15 +181,10 @@ INFO default output is the same device as another output; the earlier control ow
   | info | `input released; no control holds the device` | device name |
   | info | `held state ended` | control context, button, `apptrol.held.reason=input_changed` |
   | debug | `input mute change not taken over: the new-input guard holds the mute` | device name, mute |
-  | debug | `input mute change not taken over: the new-input guard window is open` | device name, mute |
   | debug | `button ignored: input belongs to an earlier control` | control context, button, device name |
   | debug | `position saved without changing volume: input belongs to an earlier control` | control context, device name |
   | debug | `input ownership answer ignored; a newer identity was reported` | device name, action, answer generation, current generation |
   | debug | `input volume no longer defended; the new owner sets none until it is moved` | device name |
-
-  An open window with no held mute uses the window record, which does not claim
-  an outside change. A matching, unexpired own-write expectation uses
-  `input mute echo ignored: matches Apptrol's write` instead.
 
   The existing debug records `audio server changed the volume of a new input;
   setting it again` and `audio server changed the mute of a new input; setting it
@@ -272,3 +267,16 @@ INFO default output is the same device as another output; the earlier control ow
   A default and a fixed target, which overlap only while the default is that very
   device, stay allowed without a warning: point 2's runtime handling of that overlap
   is unchanged (CFG-12, CFG-20, OUT-04, INPUT-09).
+
+- 2026-12-27: The new-input guard now logs one more mute change that it does
+  not take over (#344). The new record applies only when ownership was answered,
+  the guard is not released, and no control has set a mute:
+
+  | Level | Message | Attributes |
+  |---|---|---|
+  | debug | `input mute change not taken over: the new-input guard window is open` | device name, mute |
+
+  The window record does not call the change an outside one. While ownership is
+  still pending, or the guard is released without a mute, the existing
+  `input mute change not taken over: the new-input guard holds the mute` record
+  is used as before (INPUT-09, LOG-15).

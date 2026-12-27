@@ -1601,22 +1601,15 @@ func (b *Backend) recordVolumeWant(id uint32, v float64) {
 }
 
 // outsideDeviceMute is outsideStreamMute for capture devices. An open guard
-// window suppresses a change even when the guard holds no mute; log that
-// decision after releasing mu, without consuming an expected echo (INPUT-09,
-// LOG-15, ADR 0038).
+// window suppresses a change; sourceEvent reaches this log only when ownership
+// was answered, the guard is not released, and no control has set a mute.
+// Log the decision after releasing mu (INPUT-09, LOG-15, ADR 0038).
 func (b *Backend) outsideDeviceMute(name string, muted bool) bool {
 	b.mu.Lock()
 	if g := b.devGuard[name]; g != nil && time.Now().Before(g.until) {
-		w, ok := b.devMuteWant[name]
-		echo := ok && w.muted == muted && !time.Now().After(w.until)
 		b.mu.Unlock()
-		if echo {
-			b.log.Debug("input mute echo ignored: matches Apptrol's write",
-				logattr.KeyDeviceName, name, logattr.KeyMuted, muted)
-		} else {
-			b.log.Debug("input mute change not taken over: the new-input guard window is open",
-				logattr.KeyDeviceName, name, logattr.KeyMuted, muted)
-		}
+		b.log.Debug("input mute change not taken over: the new-input guard window is open",
+			logattr.KeyDeviceName, name, logattr.KeyMuted, muted)
 		return false
 	}
 	outside := outsideMute(b.devMuteWant, name, muted)

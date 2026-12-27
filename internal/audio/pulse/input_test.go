@@ -160,39 +160,51 @@ func TestMUTE07_HeldInputMuteConsumesEchoAndLogsOnlyChanges(t *testing.T) {
 	}
 }
 
-// An open guard window suppresses a mute change even when it holds no mute.
-// The change must still get one truthful debug record, without becoming an
-// event or changing the guard's expectations (INPUT-09, LOG-15, ADR 0038).
+// An open guard window suppresses a mute change without a control mute.
+// Answered, unreleased guards use the window record; pending and released
+// guards retain the held-mute record. Expectations stay unchanged on the
+// window path (INPUT-09, LOG-15, ADR 0038).
 func TestINPUT09_OpenGuardWithoutMuteLogsDroppedChange(t *testing.T) {
 	const (
 		windowLog = "input mute change not taken over: the new-input guard window is open"
 		heldLog   = "input mute change not taken over: the new-input guard holds the mute"
-		echoLog   = "input mute echo ignored: matches Apptrol's write"
 	)
 	for _, tt := range []struct {
-		name     string
-		withEcho bool
-		wantLog  string
-		otherLog string
+		name        string
+		answered    bool
+		released    bool
+		expectation *muteWant
+		wantLog     string
 	}{
-		{name: "no expected write", wantLog: windowLog, otherLog: echoLog},
-		{name: "own write echo", withEcho: true, wantLog: echoLog, otherLog: windowLog},
+		{name: "answered without mute", answered: true, wantLog: windowLog},
+		{name: "ownership pending", wantLog: heldLog},
+		{name: "released without mute", answered: true, released: true, wantLog: heldLog},
+		{name: "expired expectation", answered: true, expectation: &muteWant{muted: true, until: time.Now().Add(-time.Second)}, wantLog: windowLog},
+		{name: "opposite expectation", answered: true, expectation: &muteWant{muted: false, until: time.Now().Add(ownMute)}, wantLog: windowLog},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newInputRig()
 			var logs bytes.Buffer
 			r.b.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			generation := r.report(t)[0].(mixer.DeviceAdded).Device.Generation
-			if err := r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: generation}); err != nil {
-				t.Fatal(err)
+			switch {
+			case tt.released:
+				if err := r.b.Apply(mixer.ReleaseDevice{Device: r.d.Name, Generation: generation}); err != nil {
+					t.Fatal(err)
+				}
+			case tt.answered:
+				if err := r.b.Apply(mixer.KeepDevice{Device: r.d.Name, Generation: generation}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			g := r.b.devGuard[r.d.Name]
-			if g.muted != nil || g.released || !g.answered {
+			if g.muted != nil || g.answered != tt.answered || g.released != tt.released {
 				t.Fatalf("test guard does not hold the intended state: %+v", g)
 			}
-			if tt.withEcho {
-				r.b.devMuteWant[r.d.Name] = muteWant{muted: true, until: time.Now().Add(ownMute)}
+			if tt.expectation != nil {
+				r.b.devMuteWant[r.d.Name] = *tt.expectation
 			}
+			logs.Reset()
 			beforeWant, hadWant := r.b.devMuteWant[r.d.Name]
 			beforeOwed := g.owedMute
 			beforeVolumes, beforeMutes := slices.Clone(r.volumes), slices.Clone(r.mutes)
@@ -211,8 +223,8 @@ func TestINPUT09_OpenGuardWithoutMuteLogsDroppedChange(t *testing.T) {
 			if g.owedMute != beforeOwed {
 				t.Fatalf("dropped mute change altered owedMute: before %v, after %v", beforeOwed, g.owedMute)
 			}
-			if strings.Count(logs.String(), tt.wantLog) != 1 || strings.Contains(logs.String(), tt.otherLog) || strings.Contains(logs.String(), heldLog) {
-				t.Fatalf("want exactly one %q and no other mute-drop record; logs:\n%s", tt.wantLog, &logs)
+			if strings.Count(logs.String(), "input mute") != 1 || strings.Count(logs.String(), tt.wantLog) != 1 {
+				t.Fatalf("want exactly one %q; logs:\n%s", tt.wantLog, &logs)
 			}
 			if !strings.Contains(logs.String(), "apptrol.device.name=test-mic") || !strings.Contains(logs.String(), "apptrol.muted=true") {
 				t.Fatalf("mute-drop record lacks device name or mute:\n%s", &logs)
