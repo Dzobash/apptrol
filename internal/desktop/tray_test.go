@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -655,7 +656,10 @@ func TestTRAY06_AFailedAnnouncementIsRepeatedWithEverything(t *testing.T) {
 	}
 	member := "NewIcon"
 	failWrite.Store(&member)
-	tr.show(trayMissing) // the first signal, NewIcon, cannot be written
+	tr.show(trayMissing) // the first signal, NewIcon, cannot be written; the others can
+	for _, s := range []string{"NewAttentionIcon ", "NewTitle ", "NewToolTip "} {
+		expectCall(t, f, s)
+	}
 	if tr.retry == nil {
 		t.Fatal("no retry timer armed after a failed announcement")
 	}
@@ -693,7 +697,9 @@ func TestTRAY06_WhileOutOfDateEveryChangeAnnouncesEverything(t *testing.T) {
 			member := "NewIcon"
 			failWrite.Store(&member)
 			tr.show(trayOutage)
-			expectCall(t, f, "NewStatus ") // the round fails at NewIcon
+			for _, s := range []string{"NewStatus ", "NewAttentionIcon ", "NewTitle ", "NewToolTip "} {
+				expectCall(t, f, s) // all but NewIcon
+			}
 			failWrite.Store(nil)
 
 			// The change announces everything of the current status, not
@@ -712,24 +718,138 @@ func TestTRAY06_WhileOutOfDateEveryChangeAnnouncesEverything(t *testing.T) {
 	}
 }
 
-// A failed announcement repairs while the write keeps failing: nothing goes
-// through, the retry timer stays armed, and nothing else is sent (TRAY-06).
-func TestTRAY06_AFailedAnnouncementKeepsTheTimerRunning(t *testing.T) {
+// While one signal keeps failing, every round still sends all the others, the
+// retry timer stays armed, and the failure is logged once. After a repair, the
+// next failure is a record of its own (TRAY-06, TRAY-07).
+func TestTRAY06_ASignalThatKeepsFailingHoldsNoOtherBack(t *testing.T) {
 	failWrite := &atomic.Pointer[string]{}
-	tr, f, _ := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
+	tr, f, log := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
 	if !tr.export() {
 		t.Fatal("not exported")
 	}
-	member := "NewIcon"
+	expectCalls := func(signals ...string) {
+		t.Helper()
+		for _, s := range signals {
+			expectCall(t, f, s+" ")
+		}
+	}
+	expectLogged := func(n int) {
+		t.Helper()
+		if got := logged(log, "tray icon update failed"); got != n {
+			t.Errorf("the failed announcement was logged %d times, want %d:\n%s", got, n, log)
+		}
+	}
+	member, none := "NewIcon", ""
 	failWrite.Store(&member)
-	tr.show(trayMissing)
-	tr.retryTick() // the write still fails
-	tr.retryTick()
-	expectCall(t, f, "NewStatus ") // of the first failed round
-	expectCall(t, f, "NewStatus ") // of the second
-	expectNoCall(t, f)             // no round went through, and nothing else is sent
+	tr.show(trayMissing) // Active stays Active: no NewStatus
+	expectCalls("NewAttentionIcon", "NewTitle", "NewToolTip")
+	for range 2 {
+		tr.retryTick() // the write still fails
+		expectCalls("NewStatus", "NewAttentionIcon", "NewTitle", "NewToolTip")
+	}
+	expectNoCall(t, f)
 	if !tr.announceDue || tr.retry == nil {
 		t.Error("the retry timer stopped while the announcement still fails")
+	}
+	expectLogged(1)
+
+	failWrite.Store(&none)
+	tr.retryTick()
+	expectCalls("NewStatus", "NewIcon", "NewAttentionIcon", "NewTitle", "NewToolTip")
+	expectLogged(1)
+	failWrite.Store(&member)
+	tr.show(trayRunning)
+	expectCalls("NewAttentionIcon", "NewTitle", "NewToolTip")
+	expectLogged(2)
+}
+
+// The running goroutine repairs a failed announcement after 30 seconds, tries
+// again every 30 seconds while it fails, and then stops its timer (TRAY-06,
+// ADR 0053 §5).
+func TestTRAY06_TheGoroutineRepairsEvery30Seconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failWrite := &atomic.Pointer[string]{}
+		tr, f, _ := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
+		ctx, cancel := context.WithCancel(t.Context())
+		tr.ctx = ctx
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); tr.run() }()
+		defer func() { cancel(); <-stopped }()
+		// sent is what the bus has seen once everything is quiet.
+		sent := func() []string {
+			synctest.Wait()
+			var out []string
+			for len(f.calls) > 0 {
+				out = append(out, strings.TrimSpace(<-f.calls))
+			}
+			return out
+		}
+		want := func(when string, signals ...string) {
+			t.Helper()
+			if got := sent(); !slices.Equal(got, signals) {
+				t.Errorf("%s: sent %q, want %q", when, got, signals)
+			}
+		}
+		sent() // the discovery
+		member, none := "NewIcon", ""
+		failWrite.Store(&member)
+		tr.b.SetTray(trayMissing)
+		want("the change", "NewAttentionIcon", "NewTitle", "NewToolTip")
+		time.Sleep(retryDelay - time.Nanosecond)
+		want("before 30 seconds")
+		time.Sleep(time.Nanosecond)
+		want("the first repair", "NewStatus", "NewAttentionIcon", "NewTitle", "NewToolTip")
+		failWrite.Store(&none)
+		time.Sleep(retryDelay - time.Nanosecond)
+		want("before 60 seconds")
+		time.Sleep(time.Nanosecond)
+		want("the second repair", "NewStatus", "NewIcon", "NewAttentionIcon", "NewTitle", "NewToolTip")
+		time.Sleep(10 * retryDelay)
+		want("after the repair")
+	})
+}
+
+// The session ends at the moment the retry timer fires: both are ready when the
+// goroutine comes to its select, which takes either, and neither way is
+// anything repaired or logged. Many plays, as the choice is random (TRAY-06).
+func TestTRAY06_NothingIsRepairedOnceTheSessionEnded(t *testing.T) {
+	for range 50 {
+		synctest.Test(t, func(t *testing.T) {
+			tr, f, log := newFakeTray(t, fakeConfig{}, trayRunning)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tr.ctx = ctx
+			var before string
+			// The failed match arms the timer, on the goroutine's own path to
+			// its select.
+			f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+			tr.retryAfter = func(time.Duration) <-chan time.Time {
+				tr.announceDue = true
+				before = log.String()
+				cancel()
+				fire := make(chan time.Time, 1)
+				fire <- time.Time{}
+				return fire
+			}
+			tr.run()
+			synctest.Wait()
+			matches := 0
+			for len(f.calls) > 0 {
+				call := <-f.calls
+				if strings.HasPrefix(call, "New") {
+					t.Errorf("%q sent after the session ended", call)
+				}
+				if strings.HasPrefix(call, "AddMatch") {
+					matches++
+				}
+			}
+			if matches != 1 {
+				t.Errorf("the match was sent %d times, want once, before the end", matches)
+			}
+			if log.String() != before {
+				t.Errorf("logged after the session ended:\n%s", log)
+			}
+		})
 	}
 }
 

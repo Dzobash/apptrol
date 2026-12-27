@@ -182,6 +182,7 @@ const (
 	ErrPlayerUnreadable      = "media_player_unreadable"
 	ErrMediaCommand          = "media_command_failed"
 	ErrTrayRegister          = "tray_register_failed"
+	ErrTrayUpdate            = "tray_update_failed"
 	ErrAppStart              = "app_start_failed"
 	ErrRunningCheck          = "running_check_failed"
 	ErrDesktopFileUnreadable = "desktop_file_unreadable"

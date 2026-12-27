@@ -1083,7 +1083,7 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   discovery is repaired while the connection lives, by one 30 s retry timer in the tray
   goroutine: while something is open, every status change — an unchanged status
   included — sends all signals of the item for the current status, because a host may
-  have read one in between, and the failed match is repeated first, with the owner
+  have read one in between, and one that fails does not hold back the others; and the failed match is repeated first, with the owner
   question asked again on every tick, whatever the match gave — also while it keeps
   failing, for a watcher that already runs can still show the icon. A real
   owner-change signal newer than what the tray knew always counts, also to the same
@@ -1504,7 +1504,8 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   owner changes and answers is unit-tested on a fake bus that sends them in a fixed
   order, without sleeps (QA-11); the tray's reply deadlines and its 30 s retry timer
   are injected hooks, so those unit tests also run without real waits, on a fake clock
-  only for the deadlines the test fires itself.
+  only for the deadlines the test fires itself. The running tray goroutine is tested
+  with its real 30 s timer under `testing/synctest`.
 - `session`: the same private bus stands in for the system bus, with a fake logind that
   sends the sleep signal and offers a user and a graphical session: wake-ups and their
   repeats, a signal from another program, lock, unlock, another session in front, no

@@ -71,7 +71,7 @@ Scope: release
 - [ ] After plugging the controller in, the normal icon returns and the tooltip reads `Running` again
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'Apptrol starting|controller connected|tray icon level changed'` → exactly four records, in this order: `Apptrol starting`, `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing`, `controller connected`, `apptrol.tray.level=ok` with `apptrol.tray.reason=none`; compare the wall-clock times: the warning record must be about 5 seconds after `Apptrol starting` (the grace), and the ok record after `controller connected`
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'Apptrol starting|controller connected|tray icon level changed' | grep -v 'status line sent'` → exactly four records, in this order: `Apptrol starting`, `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing`, `controller connected`, `apptrol.tray.level=ok` with `apptrol.tray.reason=none`; compare the wall-clock times: the warning record must be about 5 seconds after `Apptrol starting` (the grace), and the ok record after `controller connected`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -96,7 +96,7 @@ Scope: release
 - [ ] After replugging, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'controller disconnected|controller connected|tray icon level changed'` → exactly two level records, in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` within a second of `controller disconnected`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `controller connected`
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'controller disconnected|controller connected|tray icon level changed' | grep -v 'status line sent'` → exactly two level records, in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` within a second of `controller disconnected`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `controller connected`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -291,12 +291,15 @@ Scope: release
 - [ ] With the AppIndicator extension installed, open the Extensions app, turn the extension on explicitly and note its name and version (so the first half runs with it, whatever its state was)
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] Look at the top bar. If the controller is not attached to the virtual machine, the icon may show as the warning icon after the 5-second grace — record which icon appears
+- [ ] Run `systemctl --user stop apptrol` — first, so the running Apptrol does not log the extension going away
 - [ ] Turn the extension off (or test in a GNOME session without it)
-- [ ] Run `docs/testing/release-helper.sh mark` — the records of the second half start here, so the restart's own `tray icon waits` line is counted alone
-- [ ] Run `systemctl --user restart apptrol`
+- [ ] Run `docs/testing/release-helper.sh mark` — the records of the second half start here, so the new start's own `tray icon waits` line is counted alone
+- [ ] Run `systemctl --user start apptrol`
 - [ ] Run `systemctl --user status apptrol`
 - [ ] If the controller is attached to the virtual machine: move slider 1, then press M1
+- [ ] Do the Auto-check below now, before the two steps that restore your setup
 - [ ] Restore the extension's original state (on or off, as you found it)
+- [ ] In the virtual machine, run `docs/testing/apply-fixture.sh --restore` → your own configuration is back and the test tone stops
 
 **See & Hear**
 - [ ] With the extension: record in Notes whether the icon appears in the top bar at all (a menu-less icon may not show — this is unknown today) and the extension's version; GNOME shows no tooltip for tray icons
@@ -306,7 +309,6 @@ Scope: release
 **Auto-check**
 - [ ] Without the extension: `docs/testing/release-helper.sh check --expect-log 'no status notifier watcher; tray icon waits'` → the record appears at least once; then count it by eye: `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -c 'no status notifier watcher; tray icon waits'` → exactly 1 (for the restart without the extension; the first half, with the extension, logged none)
 - [ ] Without the extension: `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep ERROR` → no `ERROR` (a mark is a journal cursor, not a time, so `--after-cursor` reads it, never `--since`)
-- [ ] In the virtual machine, run `docs/testing/apply-fixture.sh --restore` → your own configuration is back and the test tone stops
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

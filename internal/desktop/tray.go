@@ -338,6 +338,7 @@ var (
 	errTrayTimeout = errors.New("the status notifier watcher did not answer in time")
 	errTrayRefused = errors.New("the status notifier watcher refused the tray icon")
 	errTraySend    = errors.New("the registration could not be sent")
+	errTrayUpdate  = errors.New("a change signal of the tray icon could not be sent")
 )
 
 // tray is the item on one connection. Only the tray goroutine uses it, except
@@ -496,18 +497,31 @@ func (t *tray) show(st TrayStatus) {
 
 // sendSignals sends the item's change signals and remembers, when one of
 // them could not be sent, that the hosts may be out of date: the one retry
-// timer then sends them all again (TRAY-06).
+// timer then sends them all again. One that fails does not hold back the
+// others, so hosts are told as much as can be sent. The failure is logged once
+// until a whole round went through, and nothing is sent once the session has
+// ended (TRAY-06, TRAY-07).
 func (t *tray) sendSignals(signals []traySignal) {
+	failed := false
 	for _, s := range signals {
-		if t.conn.Emit(trayPath, ifaceTray+"."+s.name, s.args...) != nil {
-			t.announceDue = true
-			t.armRetry()
+		if t.ended() {
 			return
 		}
+		if t.conn.Emit(trayPath, ifaceTray+"."+s.name, s.args...) != nil {
+			failed = true
+		}
 	}
-	t.announceDue = false
+	if failed && !t.announceDue && !t.ended() {
+		t.b.log.Debug("tray icon update failed", logattr.Error(logattr.ErrTrayUpdate, errTrayUpdate))
+	}
+	t.announceDue = failed
 	t.armRetry()
 }
+
+// ended reports whether the session or its connection has ended. The select in
+// run takes any case that is ready, so one that sends or logs asks first
+// (TRAY-06).
+func (t *tray) ended() bool { return t.ctx.Err() != nil || t.conn.Context().Err() != nil }
 
 // findWatcher asks who owns the watcher's name. The match comes first, so an
 // owner that appears in between is not missed; the newer of the answer and the
@@ -590,6 +604,9 @@ func (t *tray) armRetry() {
 // (TRAY-05, TRAY-06, ADR 0053 §5).
 func (t *tray) retryTick() {
 	t.retry = nil
+	if t.ended() {
+		return
+	}
 	if t.announceDue {
 		t.sendSignals(trayAllSignals(t.shown))
 	}
@@ -672,7 +689,7 @@ func (t *tray) answered(call *dbus.Call) {
 		// The reply may be taken only after the connection closed or the
 		// session ended: it does not count then, as failed() says (TRAY-05,
 		// TRAY-07).
-		if t.ctx.Err() == nil && t.conn.Context().Err() == nil {
+		if !t.ended() {
 			t.b.log.Debug("tray icon registered")
 		}
 	case errors.Is(call.Err, context.DeadlineExceeded):
@@ -687,7 +704,7 @@ func (t *tray) answered(call *dbus.Call) {
 // failed logs that the icon could not be registered, unless the session is
 // ending, which is why the call failed (TRAY-07, ADR 0053 §6).
 func (t *tray) failed(err error) {
-	if t.ctx.Err() != nil || t.conn.Context().Err() != nil {
+	if t.ended() {
 		return
 	}
 	t.b.log.Debug("tray icon registration failed", logattr.Error(logattr.ErrTrayRegister, err))
