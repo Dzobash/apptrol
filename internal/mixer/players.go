@@ -40,8 +40,12 @@ type playerState struct {
 	// Apptrol asked for, nil when it asked for none (OSD-12). askedAfter is
 	// the dispatch epoch from which a report counts as arriving after that
 	// command was sent (0 when unstamped, e.g. in mixer-only tests).
-	asked      *Feedback
-	askedAfter uint64
+	// askedBefore, when non-zero, is the epoch recorded when the answer
+	// deadline expired: reports stamped strictly before it still answer even
+	// if delivered behind a slow unrelated player discovery read.
+	asked       *Feedback
+	askedAfter  uint64
+	askedBefore uint64
 }
 
 // playerInfo is a player name and the target it belongs to ("" if none).
@@ -335,7 +339,11 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 		}
 	case PlayerStatusChanged:
 		if p, ok := m.players[e.BusName]; ok {
-			m.statusChanged(a, p, e.Status, m.canAnswer(p.state, e))
+			can := m.canAnswer(p.state, e)
+			m.statusChanged(a, p, e.Status, can)
+			if !can && p.state.asked != nil && p.state.askedBefore != 0 && e.Arrived >= p.state.askedBefore {
+				clearAsked(p.state)
+			}
 		}
 	}
 	m.updateSoloFeedback(a)

@@ -852,6 +852,7 @@ func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
 	if s.muteKnown && s.muteSent == want {
 		return
 	}
+	m.invalidatePendingMute(s.target)
 	s.muteSent, s.muteKnown, s.muteFailed, s.gone = want, true, false, false
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
 }
@@ -860,6 +861,7 @@ func (m *Mixer) applyDeviceMute(a *actions, dev string, want bool) {
 	if sent, ok := m.deviceMuteSent[dev]; ok && sent == want {
 		return
 	}
+	m.invalidatePendingDeviceMute(Input, dev)
 	m.deviceMuteSent[dev] = want
 	delete(m.deviceMuteFailed, dev)
 	a.add(SetDeviceMute{Device: dev, Muted: want})

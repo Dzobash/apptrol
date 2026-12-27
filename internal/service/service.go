@@ -811,8 +811,12 @@ func (s *service) after(a mixer.After) {
 		return
 	}
 	time.AfterFunc(delay, func() {
+		ev := mixer.Elapsed(a)
+		if a.Reason == mixer.WaitAnswer && s.playerEpoch.Load() > 0 {
+			ev.At = s.playerEpoch.Add(1)
+		}
 		select {
-		case s.events <- mixer.Elapsed(a):
+		case s.events <- ev:
 		case <-s.actx.Done():
 		}
 	})
@@ -848,18 +852,25 @@ func (s *service) do(a mixer.Action) {
 	case mixer.After:
 		s.after(a)
 	case mixer.PlayerCommand:
-		if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
-			// Advance the dispatch epoch before sending so any status report
-			// that arrived earlier cannot consume the new wait (OSD-12).
-			s.m.PlayerCommandSent(a, s.playerEpoch.Add(1))
-		}
+		var after uint64
 		err := desktop.ErrCommandDropped // without a desktop, nothing is sent
 		if s.o.Desktop != nil {
 			// Refusals are logged by the adapter when the answer arrives.
-			err = s.o.Desktop.Apply(a)
+			if d, ok := s.o.Desktop.(interface {
+				ApplyWithEpoch(mixer.Action) (uint64, error)
+			}); ok {
+				after, err = d.ApplyWithEpoch(a)
+			} else {
+				if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
+					after = s.playerEpoch.Add(1)
+				}
+				err = s.o.Desktop.Apply(a)
+			}
 		}
 		if err != nil {
 			s.actionFailed(a, err)
+		} else if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
+			s.m.PlayerCommandSent(a, after)
 		}
 		if err != nil && !errors.Is(err, desktop.ErrCommandDropped) { // a drop is in the log already
 			s.logFor(logattr.Desktop).Debug("media player command not sent", logattr.KeyPlayerBusName, a.BusName,

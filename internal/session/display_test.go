@@ -127,12 +127,18 @@ func TestOSD09_TheDisplayKnowsTheScreenBeforeTheLogAndTheQueue(t *testing.T) {
 			out := make(chan mixer.Event)
 			go func() { _ = w.Run(ctx, out) }()
 			seat := false
+			timeout := time.After(5 * time.Second)
 			for unlocked := false; !unlocked || !seat; {
-				switch ev := (<-out).(type) {
-				case mixer.ScreenChanged:
-					unlocked = ev.State == mixer.ScreenUnlocked
-				case mixer.SeatChanged:
-					seat = ev.Front == mixer.FrontThisUser
+				select {
+				case ev := <-out:
+					switch ev := ev.(type) {
+					case mixer.ScreenChanged:
+						unlocked = ev.State == mixer.ScreenUnlocked
+					case mixer.SeatChanged:
+						seat = ev.Front == mixer.FrontThisUser
+					}
+				case <-timeout:
+					t.Fatalf("waited 5 s for startup screen/seat events (unlocked=%v, seat=%v)", unlocked, seat)
 				}
 			}
 			if !tc.full {

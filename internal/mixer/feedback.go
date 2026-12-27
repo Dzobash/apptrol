@@ -132,6 +132,32 @@ func (m *Mixer) contradictMute(id string, muted bool) {
 	}
 }
 
+// invalidatePendingMute marks a waiting settled mute outcome for id as
+// unconfirmed whenever a new mute write is queued for that target, so the
+// service withdraws it before Audio.Apply runs (OSD-12).
+func (m *Mixer) invalidatePendingMute(id string) {
+	t := m.told
+	if t == nil || t.TargetID != id {
+		return
+	}
+	if (t.Kind == FeedbackMute || t.Kind == FeedbackHeld) && (!t.Muted || t.Confirmed) {
+		t.refused = true
+	}
+}
+
+// invalidatePendingDeviceMute is invalidatePendingMute for a device target of
+// the given kind (Input or Output), so a microphone and an output that share
+// a device name never invalidate each other's outcomes (OSD-12).
+func (m *Mixer) invalidatePendingDeviceMute(kind TargetKind, dev string) {
+	t := m.told
+	if t == nil || t.device != dev || m.setup.Targets[t.TargetID].Kind != kind {
+		return
+	}
+	if (t.Kind == FeedbackMute || t.Kind == FeedbackHeld) && (!t.Muted || t.Confirmed) {
+		t.refused = true
+	}
+}
+
 // holds reports whether t is still true. A command and a blocked press are over when they
 // are told, so nothing later makes them untrue.
 func (m *Mixer) holds(t *told) bool {
@@ -280,6 +306,7 @@ func (m *Mixer) actionFailed(e ActionFailed) {
 			// so nothing on the screen changes because of this failure.
 			if p := m.players[act.BusName]; p != nil {
 				clearAsked(p.state)
+				m.endWait(waitKey{WaitAnswer, holdKeyOf(p)})
 			}
 		default:
 			// A Stop, Next or Previous that was not sent refuses only the
@@ -313,6 +340,7 @@ func (m *Mixer) heldFeedback(a *actions, b LED) {
 func clearAsked(st *playerState) {
 	st.asked = nil
 	st.askedAfter = 0
+	st.askedBefore = 0
 }
 
 // askPlayer remembers that Apptrol asked a player to play or pause, so that the player's
@@ -323,6 +351,7 @@ func (m *Mixer) askPlayer(a *actions, p *playerInfo, c Control, button string) {
 	f := m.feedback(FeedbackPlayer, c, button)
 	p.state.asked = &f
 	p.state.askedAfter = 0
+	p.state.askedBefore = 0
 	m.after(a, waitKey{WaitAnswer, holdKeyOf(p)})
 }
 
@@ -338,17 +367,30 @@ func (m *Mixer) PlayerCommandSent(cmd PlayerCommand, after uint64) {
 }
 
 // canAnswer reports whether e arrived after the Play or Pause command that started
-// st's wait (OSD-12).
+// st's wait and before its deadline epoch, if the deadline has fired (OSD-12).
 func (m *Mixer) canAnswer(st *playerState, e PlayerStatusChanged) bool {
-	return e.Arrived == 0 || e.Arrived >= st.askedAfter
+	if e.Arrived == 0 {
+		return st.askedBefore == 0
+	}
+	if e.Arrived < st.askedAfter {
+		return false
+	}
+	return st.askedBefore == 0 || e.Arrived < st.askedBefore
 }
 
-// answerElapsed ends the wait for the answer of the program with key: what it does
-// from now on is not an answer.
-func (m *Mixer) answerElapsed(key string) {
+// answerElapsed ends the wait for the answer of the program with key: what
+// arrives from now on is not an answer. When at is non-zero, reports already
+// stamped before at (e.g. queued behind a slow unrelated player discovery)
+// remain eligible until delivered (OSD-12).
+func (m *Mixer) answerElapsed(key string, at uint64) {
 	for _, p := range m.players {
-		if holdKeyOf(p) == key {
+		if holdKeyOf(p) != key {
+			continue
+		}
+		if at == 0 || p.state.asked == nil {
 			clearAsked(p.state)
+		} else {
+			p.state.askedBefore = at
 		}
 	}
 }

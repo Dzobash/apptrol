@@ -3541,3 +3541,158 @@ func TestOSD12_SignalCarriesOriginalArrivalEpochThroughDelivery(t *testing.T) {
 		t.Fatalf("shared-name signal blocked across dispatch = %+v, want %+v", got, wantShared)
 	}
 }
+
+// ApplyWithEpoch must not advance the dispatch epoch while waiting on the
+// connection mutex or before validating the session, so a status signal
+// arriving during that pre-submission interval retains the earlier epoch
+// (OSD-12).
+func TestOSD12_ApplyWithEpochOrdersEpochAtSubmission(t *testing.T) {
+	const conn = ":1.7"
+	const x = mprisPrefix + "spotify"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{x: conn}, nil)
+	var epoch atomic.Uint64
+	epoch.Store(1)
+	tr.b.SetPlayerEpoch(&epoch)
+	f.queue.epoch = tr.b.playerEpoch.Load()
+	tr.b.startSession(f.conn)
+	_, session := tr.b.current()
+
+	// Hold b.mu to delay ApplyWithEpoch before it can acquire the connection
+	// mutex, validate the session, and submit the D-Bus call.
+	tr.b.mu.Lock()
+	type res struct {
+		after uint64
+		err   error
+	}
+	done := make(chan res, 1)
+	go func() {
+		after, err := tr.b.ApplyWithEpoch(mixer.PlayerCommand{
+			BusName: x, Connection: conn, BusSession: session, Command: mixer.CommandPause,
+		})
+		done <- res{after, err}
+	}()
+
+	// A repeated Playing signal arriving while ApplyWithEpoch is still waiting
+	// before submission must receive the old epoch (1), not 2.
+	f.emit(statusSignal(conn, mixer.StatusPlaying))
+	select {
+	case <-f.queue.ready:
+	case <-time.After(5 * time.Second):
+		tr.b.mu.Unlock()
+		t.Fatal("timed out waiting for pre-submission signal")
+	}
+	sig, sigEpoch, ok := f.queue.popWithEpoch()
+	if !ok || sig == nil || sigEpoch != 1 {
+		tr.b.mu.Unlock()
+		t.Fatalf("pre-submission signal epoch = %d (ok=%v), want 1", sigEpoch, ok)
+	}
+
+	// Release b.mu so ApplyWithEpoch submits the D-Bus call and advances epoch.
+	tr.b.mu.Unlock()
+	var r res
+	select {
+	case r = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ApplyWithEpoch did not complete")
+	}
+	if r.err != nil || r.after != 2 {
+		t.Fatalf("ApplyWithEpoch = (%d, %v), want (2, nil)", r.after, r.err)
+	}
+	expectCall(t, f, "Pause "+conn)
+
+	// A signal arriving after submission receives epoch 2.
+	f.emit(statusSignal(conn, mixer.StatusPaused))
+	select {
+	case <-f.queue.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for post-submission signal")
+	}
+	_, sigEpoch, ok = f.queue.popWithEpoch()
+	if !ok || sigEpoch != 2 {
+		t.Fatalf("post-submission signal epoch = %d (ok=%v), want 2", sigEpoch, ok)
+	}
+}
+
+// A timely Paused signal arriving while the tracker is blocked discovering an
+// unrelated slow player must keep the arrival epoch recorded before the answer
+// deadline expired, even when delivered after the deadline (OSD-12, ADR 0052).
+func TestOSD12_TimelySignalDuringSlowDiscoveryKeepsPreDeadlineEpoch(t *testing.T) {
+	const spConn, slowConn = ":1.7", ":1.8"
+	const spName, slowName = mprisPrefix + "spotify", mprisPrefix + "slow"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{spName: spConn}, nil)
+	var epoch atomic.Uint64
+	epoch.Store(2) // Pause already dispatched at epoch 2
+	tr.b.SetPlayerEpoch(&epoch)
+	f.queue.epoch = tr.b.playerEpoch.Load()
+
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	tr.callProperty = func(_ context.Context, dest, _, prop string) *dbus.Call {
+		if dest == slowConn && prop == "Identity" {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-gate
+		}
+		return &dbus.Call{Body: []any{dbus.MakeVariant(map[string]string{
+			"Identity": "Slow", "DesktopEntry": "slow", "PlaybackStatus": mixer.StatusPaused,
+		}[prop])}}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	out := make(chan mixer.Event, 8)
+	followDone := make(chan struct{})
+	go func() {
+		defer close(followDone)
+		_ = tr.follow(ctx, make(chan struct{}), f.queue, out)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-followDone:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	// Trigger unrelated slow player discovery and wait until t.add blocks.
+	f.emit(ownerSignal(slowName, "", slowConn))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(gate)
+		t.Fatal("slow discovery did not enter property read")
+	}
+
+	// Spotify replies Paused while slow discovery is blocked: stamped epoch 2.
+	f.emit(statusSignal(spConn, mixer.StatusPaused))
+	// Wait until DeliverSignal has queued the Paused signal on inWorker.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.queue.snapshot()) == 0 {
+		if time.Now().After(deadline) {
+			close(gate)
+			t.Fatal("Paused signal was not queued during slow discovery")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Simulate the 2 s WaitAnswer deadline firing (epoch -> 3) before slow
+	// discovery finishes.
+	epoch.Add(1)
+	close(gate)
+
+	// Wait for Spotify's Paused event and verify it retained pre-deadline epoch 2.
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-out:
+			if p, ok := ev.(mixer.PlayerStatusChanged); ok && p.BusName == spName {
+				if p.Status != mixer.StatusPaused || p.Arrived != 2 {
+					t.Fatalf("delayed timely report = %+v, want Paused with Arrived=2 (< deadline 3)", p)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("did not receive Spotify Paused event after slow discovery completed")
+		}
+	}
+}

@@ -90,10 +90,11 @@ func TestOSD07_TextOfEachLauncherOutcome(t *testing.T) {
 
 // fakeDisplay records the calls in order.
 type fakeDisplay struct {
-	mu    sync.Mutex
-	calls []string
-	about []desktop.OSDAbout // of each message
-	quit  func()             // called in Quit
+	mu        sync.Mutex
+	calls     []string
+	about     []desktop.OSDAbout // of each message
+	quit      func()             // called in Quit
+	onEnabled func(bool)         // optional hook called synchronously in SetEnabled
 }
 
 func (f *fakeDisplay) add(format string, args ...any) {
@@ -102,7 +103,12 @@ func (f *fakeDisplay) add(format string, args ...any) {
 	f.calls = append(f.calls, fmt.Sprintf(format, args...))
 }
 
-func (f *fakeDisplay) SetEnabled(on bool) { f.add("enabled %v", on) }
+func (f *fakeDisplay) SetEnabled(on bool) {
+	f.add("enabled %v", on)
+	if f.onEnabled != nil {
+		f.onEnabled(on)
+	}
+}
 func (f *fakeDisplay) Show(m desktop.OSDFeedback) {
 	f.mu.Lock()
 	f.about = append(f.about, m.About)
@@ -772,6 +778,244 @@ func TestOSD12_DefaultOutputSwitchWithdrawsConfirmedMuteBeforeApply(t *testing.T
 			e.t.Errorf("display calls at replacement device mute = %q, want withdrawal first", atWrite)
 		}
 		d.want(e.t, "nothing shown on failed replacement mute")
+	})
+}
+
+// A new audible stream joining a muted app must withdraw a queued mute
+// confirmation before Audio.Apply runs for the new stream, so the old
+// confirmation cannot be delivered while that write blocks or fails (OSD-12).
+func TestOSD12_NewAppStreamWithdrawsMuteConfirmationBeforeApply(t *testing.T) {
+	const addedID = 99
+	var atWrite []string
+	var d *fakeDisplay
+	prepare := func(e *env) {
+		d = e.display.(*fakeDisplay)
+		e.audio.err = func(a mixer.Action) error {
+			if m, ok := a.(mixer.SetStreamMute); ok && m.StreamID == addedID && m.Muted {
+				d.mu.Lock()
+				atWrite = append([]string(nil), d.calls...)
+				d.mu.Unlock()
+				return errors.New("refused")
+			}
+			return nil
+		}
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+		d.want(e.t, "confirmed mute on spotify", "Spotify: muted")
+		e.send(mixer.StreamAdded{Stream: mixer.Stream{ID: addedID, AppName: "Spotify"}})
+		synctest.Wait()
+		if !reflect.DeepEqual(atWrite, []string{"withdraw"}) {
+			e.t.Errorf("display calls at new stream mute = %q, want withdrawal first", atWrite)
+		}
+		d.want(e.t, "nothing shown on failed new stream mute")
+	})
+}
+
+// epochDesktop models desktop.Bus's SetPlayerEpoch + ApplyWithEpoch hooks so
+// service tests can exercise delayed submission before epoch advancement and
+// delayed delivery of pre-stamped reports behind slow player discovery (OSD-12).
+type epochDesktop struct {
+	*aliveDesktop
+	epoch        atomic.Pointer[atomic.Uint64]
+	beforeSubmit func(mixer.PlayerCommand)
+}
+
+func (d *epochDesktop) SetPlayerEpoch(ep *atomic.Uint64) { d.epoch.Store(ep) }
+
+func (d *epochDesktop) ApplyWithEpoch(a mixer.Action) (uint64, error) {
+	if cmd, ok := a.(mixer.PlayerCommand); ok {
+		if d.beforeSubmit != nil {
+			d.beforeSubmit(cmd)
+		}
+		var after uint64
+		if cmd.Command == mixer.CommandPlay || cmd.Command == mixer.CommandPause {
+			if ep := d.epoch.Load(); ep != nil {
+				after = ep.Add(1)
+			}
+		}
+		return after, d.Apply(a)
+	}
+	return 0, d.Apply(a)
+}
+
+// A repeated Playing report arriving while Desktop.Apply is delayed before
+// submitting Pause must keep the pre-submission epoch and must not consume
+// Pause's wait; and a timely Paused report stamped before the 2 s deadline but
+// delivered behind slow unrelated discovery must still answer (OSD-12, ADR 0052).
+func TestOSD12_DelayedSubmissionAndSlowDiscoveryOrdering(t *testing.T) {
+	const name = "org.mpris.MediaPlayer2.spotify"
+
+	t.Run("delayed submission before epoch advance", func(t *testing.T) {
+		var bus *epochDesktop
+		var gate, entered chan struct{}
+		prepare := func(e *env) {
+			gate = make(chan struct{})
+			entered = make(chan struct{}, 1)
+			bus = &epochDesktop{
+				aliveDesktop: e.bus.(*aliveDesktop),
+				beforeSubmit: func(cmd mixer.PlayerCommand) {
+					if cmd.Command == mixer.CommandPause {
+						select {
+						case entered <- struct{}{}:
+						default:
+						}
+						<-gate
+					}
+				},
+			}
+			e.bus = bus
+		}
+		displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: name,
+				Connection: ":1.7", Identity: "Spotify", Status: mixer.StatusPlaying}}}
+			synctest.Wait()
+			d.take()
+
+			e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: 1})
+			<-entered
+			// A repeated Playing report arrives while ApplyWithEpoch is still
+			// waiting before advancing the epoch and submitting Pause.
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPlaying, Arrived: bus.epoch.Load().Load()}
+			synctest.Wait()
+			release()
+			synctest.Wait()
+			d.want(e.t, "pre-submission Playing must not consume Pause wait")
+
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPaused, Arrived: bus.epoch.Load().Load()}
+			synctest.Wait()
+			d.want(e.t, "post-submission Paused answers", "Spotify: paused")
+		})
+	})
+
+	t.Run("timely report behind slow discovery survives timeout", func(t *testing.T) {
+		var bus *epochDesktop
+		prepare := func(e *env) {
+			bus = &epochDesktop{
+				aliveDesktop: e.bus.(*aliveDesktop),
+			}
+			e.bus = bus
+		}
+		displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+			bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: name,
+				Connection: ":1.7", Identity: "Spotify", Status: mixer.StatusPlaying}}}
+			synctest.Wait()
+			d.take()
+
+			e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: 1})
+			synctest.Wait()
+			// Player replies Paused at 100 ms (within the 2 s window) and
+			// receives the pre-deadline epoch, but delivery is delayed past 2 s
+			// by an unrelated slow player discovery.
+			<-time.After(100 * time.Millisecond)
+			timelyArrived := bus.epoch.Load().Load()
+			<-time.After(2100 * time.Millisecond) // WaitAnswer timer fires first
+			synctest.Wait()
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPaused, Arrived: timelyArrived}
+			synctest.Wait()
+			d.want(e.t, "timely report stamped before deadline still answers", "Spotify: paused")
+
+			// A truly late report stamped after the deadline does not answer.
+			e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: 1})
+			synctest.Wait()
+			<-time.After(2100 * time.Millisecond)
+			synctest.Wait()
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPlaying, Arrived: bus.epoch.Load().Load()}
+			synctest.Wait()
+			d.want(e.t, "late report stamped after deadline is ignored")
+		})
+	})
+}
+
+// Sustained batches containing Play/Pause commands must stay bounded to
+// maxBatch and return to the outer select between batches so configuration
+// reloads and LED wakeups are never starved (CFG-06, NFR-04).
+func TestCFG06_PlayBatchesYieldToOuterSelect(t *testing.T) {
+	const totalBatches = 32
+	var gate, entered chan struct{}
+	var dispatches atomic.Int32
+	var dispatchesAtReload atomic.Int32
+	dispatchesAtReload.Store(-1)
+	var bus *epochDesktop
+	prepare := func(e *env) {
+		gate = make(chan struct{})
+		entered = make(chan struct{}, 1)
+		e.audio.err = func(a mixer.Action) error {
+			if v, ok := a.(mixer.SetStreamVolume); ok && v.StreamID == spotify.ID {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-gate
+			}
+			return nil
+		}
+		bus = &epochDesktop{
+			aliveDesktop: e.bus.(*aliveDesktop),
+			beforeSubmit: func(cmd mixer.PlayerCommand) {
+				if cmd.Command == mixer.CommandPause {
+					dispatches.Add(1)
+				}
+			},
+		}
+		e.bus = bus
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		release := sync.OnceFunc(func() { close(gate) })
+		defer release()
+		const name = "org.mpris.MediaPlayer2.spotify"
+		bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: name,
+			Connection: ":1.7", Identity: "Spotify", Status: mixer.StatusPlaying}}}
+		synctest.Wait()
+		d.take()
+
+		// Record synchronously how many Pause dispatches had run when the outer
+		// select delivered the pending config reload to SetEnabled(false).
+		d.onEnabled = func(on bool) {
+			if !on {
+				dispatchesAtReload.CompareAndSwap(-1, dispatches.Load())
+			}
+		}
+		e.send(slider(1, 100))
+		<-entered
+		e.write(testConfig + "\n[osd]\nenabled = false\n")
+		<-time.After(time.Second)
+		synctest.Wait()
+
+		stopFeed := make(chan struct{})
+		feedDone := make(chan struct{})
+		go func() {
+			defer close(feedDone)
+			for range totalBatches {
+				select {
+				case e.ctl.in <- mixer.TransportPressed{Button: mixer.Play}:
+				case <-stopFeed:
+					return
+				}
+				for range maxBatch - 1 {
+					select {
+					case e.ctl.in <- slider(5, 64):
+					case <-stopFeed:
+						return
+					}
+				}
+			}
+		}()
+		synctest.Wait()
+
+		release()
+		<-feedDone
+		synctest.Wait()
+		close(stopFeed)
+
+		got := dispatchesAtReload.Load()
+		if got < 0 || got >= totalBatches {
+			e.t.Fatalf("config reload ran after %d/%d Play batches; want yield to outer select well before draining all batches",
+				got, totalBatches)
+		}
 	})
 }
 

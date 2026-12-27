@@ -894,3 +894,61 @@ func TestOSD12_DefaultDeviceSwitchInvalidatesSettledMuteOutcome(t *testing.T) {
 	}
 	w.wantOutcome("unmuted on replaced input cleared", nil)
 }
+
+// A new stream joining a muted (or unmuted) app needs its own mute write: any
+// queued settled mute outcome for that app must be invalidated before Audio.Apply
+// runs for the new stream (OSD-12).
+func TestOSD12_NewAppStreamInvalidatesQueuedMuteConfirmation(t *testing.T) {
+	w := started(t)
+	w.press(ButtonM, 1)
+	muted := shownMute("M1", "Spotify", true)
+	w.wantOutcome("confirmed mute waits", &muted)
+
+	w.do(StreamAdded{Stream: Stream{ID: 99, AppName: "Spotify"}})
+	if !w.m.OutcomeOver() {
+		t.Error("new stream on muted app: OutcomeOver = false, want true")
+	}
+	w.wantOutcome("confirmed mute cleared until new stream write succeeds", nil)
+
+	w.press(ButtonM, 1)
+	unmuted := Feedback{Kind: FeedbackMute, Button: "M1", Name: "Spotify", Confirmed: true}
+	w.wantOutcome("unmuted waits", &unmuted)
+
+	w.do(StreamAdded{Stream: Stream{ID: 100, AppName: "Spotify"}})
+	if !w.m.OutcomeOver() {
+		t.Error("new stream on unmuted app: OutcomeOver = false, want true")
+	}
+	w.wantOutcome("unmuted cleared until new stream write succeeds", nil)
+}
+
+// A status report stamped before the WaitAnswer deadline epoch (e.g. queued
+// behind a slow unrelated player discovery) still answers even after Elapsed
+// arrives, while a report stamped at or after the deadline epoch is rejected
+// (OSD-12, ADR 0052).
+func TestOSD12_TimelyReportBeforeDeadlineEpochAnswersAfterTimeout(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	sp.Connection, sp.Status = ":1.7", StatusPlaying
+	w.do(PlayerSnapshot{Players: []Player{sp}})
+	w.shows()
+
+	w.press(ButtonR, 1)
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandSent(pause, 2)
+	timeout := Elapsed(w.answers[0])
+	timeout.At = 3
+	w.do(timeout) // deadline expired at epoch 3 while report was delayed in transit
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, Arrived: 2})
+	w.wantShown("timely report stamped before deadline still answers",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+
+	// A report stamped at or after the deadline epoch does not answer.
+	w.press(ButtonR, 1)
+	play := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPlay}
+	w.m.PlayerCommandSent(play, 4)
+	timeout = Elapsed(w.answers[1])
+	timeout.At = 5
+	w.do(timeout)
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 5})
+	w.wantShown("late report at deadline epoch is ignored")
+}

@@ -210,24 +210,41 @@ func commandDest(cmd mixer.PlayerCommand) string {
 //	bus 1: player P is :1.5  ── restart ──  bus 2: another program is :1.5
 //	R pressed, chosen for P on bus 1 → dropped, not sent to bus 2's :1.5
 func (b *Bus) Apply(a mixer.Action) error {
+	_, err := b.ApplyWithEpoch(a)
+	return err
+}
+
+// ApplyWithEpoch carries out a mixer action and, for Play or Pause commands
+// when SetPlayerEpoch was called, advances the dispatch epoch right before
+// submitting the D-Bus call (after acquiring the connection mutex, verifying
+// the session, and preparing the call) and returns that epoch (OSD-12).
+func (b *Bus) ApplyWithEpoch(a mixer.Action) (uint64, error) {
 	cmd, ok := a.(mixer.PlayerCommand)
 	if !ok {
-		return fmt.Errorf("desktop: unsupported action %T", a)
+		return 0, fmt.Errorf("desktop: unsupported action %T", a)
 	}
 	conn, session := b.current()
 	if conn == nil {
-		return ErrNotConnected
+		return 0, ErrNotConnected
 	}
 	if cmd.BusSession != session {
 		b.log.Debug("media player command dropped; the player was found before the session bus reconnected",
 			logattr.KeyPlayerBusName, cmd.BusName, logattr.KeyPlayerCommand, cmd.Command)
-		return ErrCommandDropped
+		return 0, ErrCommandDropped
 	}
 	ctx, cancel := context.WithTimeout(conn.Context(), callTimeout)
 	done := make(chan *dbus.Call, 1)
+	obj := conn.Object(commandDest(cmd), mprisPath)
+	method := ifacePlayer + "." + cmd.Command
+	var after uint64
+	if cmd.Command == mixer.CommandPlay || cmd.Command == mixer.CommandPause {
+		if ep := b.playerEpoch.Load(); ep != nil {
+			after = ep.Add(1)
+		}
+	}
 	// FlagNoAutoStart: a player that has just gone is not started (DESK-03).
-	conn.Object(commandDest(cmd), mprisPath).GoWithContext(ctx, ifacePlayer+"."+cmd.Command, dbus.FlagNoAutoStart, done)
-	return b.followCommand(cmd, done, cancel)
+	obj.GoWithContext(ctx, method, dbus.FlagNoAutoStart, done)
+	return after, b.followCommand(cmd, done, cancel)
 }
 
 // followCommand returns the error of a command that could not be sent, which is

@@ -353,10 +353,13 @@ const (
 
 // After asks the service to return Elapsed after the delay for Reason
 // (ADR 0051, ADR 0015). Key identifies the subject within that reason.
+// At, when non-zero on Elapsed for WaitAnswer, is the dispatch epoch recorded
+// when the deadline expired, so reports stamped earlier still answer (OSD-12).
 type After struct {
 	Reason WaitReason
 	Key    string
 	Seq    uint64
+	At     uint64
 }
 
 // Player commands (MPRIS method names).
