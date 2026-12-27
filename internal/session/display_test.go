@@ -254,6 +254,71 @@ func TestOSD09_TheDisplayDoesNotWaitForASlowRead(t *testing.T) {
 	})
 }
 
+// A started context.AfterFunc callback from a lost connection must finish before
+// session() returns, so it cannot mark the screen unknown after a reconnect (OSD-09).
+func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
+	bus := newFakeSystemBus(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var holdUnknown sync.Once
+	w := New(slog.New(slog.DiscardHandler), bus.address, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	signals := newSignalQueue()
+	conn, err := dbus.Connect(bus.address, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	out := make(chan mixer.Event, 16)
+	scr := &screen{
+		log: w.log,
+		out: out,
+		onScreen: func(s mixer.ScreenState) {
+			if s == mixer.ScreenUnknown {
+				holdUnknown.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+		},
+	}
+	st := &seat{log: w.log, out: out}
+	established := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- w.session(ctx, conn, signals, bus.address, scr, st, func() { close(established) })
+	}()
+	select {
+	case <-established:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not establish")
+	}
+
+	bus.dropClient()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AfterFunc did not call scr.doubt()")
+	}
+	select {
+	case err := <-done:
+		close(release)
+		t.Fatalf("session returned (%v) while AfterFunc was still running", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("session returned nil after connection drop")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not return after AfterFunc finished")
+	}
+}
+
 // ---- the real path: watcher, event loop, session bus and display -------------
 
 // notifications is a notification service that remembers what it was asked to show.

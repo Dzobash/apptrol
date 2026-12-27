@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -1839,6 +1840,87 @@ func TestOSD19_Serials(t *testing.T) {
 		if n := h.expect(levelCall(serviceA, 0, "App: 1 %", 1))[0].Serial(); n != 1 {
 			t.Errorf("number %d after the last one, want 1", n)
 		}
+	})
+}
+
+// TestOSD23_CloseBeforeAnswerClearsOldID: a NotificationClosed before Notify's
+// answer clears the box's earlier id so a later warning does not close it twice.
+func TestOSD23_CloseBeforeAnswerClearsOldID(t *testing.T) {
+	osdTest(t, func(_ *testing.T, h *osdHarness) {
+		h.o.AudioOutage(true)
+		h.reply(h.expect(audioCall(serviceA))[0], uint32(5))
+		synctest.Wait()
+		h.o.AudioOutage(false)
+		h.expect(closeCall(serviceA, 5))
+
+		h.o.AudioOutage(true)
+		call := h.expect(audioCall(serviceA))[0]
+		h.closed(serviceA, 6, closedDismissed)
+		h.reply(call, uint32(6))
+		h.expect(closeCall(serviceA, 5))
+
+		h.o.AudioOutage(false)
+		h.expect()
+		h.o.AudioOutage(true)
+		h.reply(h.expect(audioCall(serviceA))[0], uint32(7))
+		h.expect() // 5 must not be closed a second time
+	})
+}
+
+// TestOSD19_SessionEndsUnqueuedSendingCall: end() stops a call still held in
+// s.sending, and outgoing() ends a call that the state no longer expects.
+func TestOSD19_SessionEndsUnqueuedSendingCall(t *testing.T) {
+	t.Run("end stops sending", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			o := newOSD(slog.New(slog.DiscardHandler))
+			s := &osdSession{o: o, calls: map[uint32]*osdCall{}}
+			ctx, cancel := context.WithCancel(context.Background())
+			fired := false
+			c := &osdCall{
+				ctx:    ctx,
+				cancel: cancel,
+				late:   time.AfterFunc(callTimeout, func() { fired = true }),
+			}
+			s.sending = c
+			s.end()
+			if ctx.Err() == nil {
+				t.Fatal("s.sending context was not canceled by end()")
+			}
+			time.Sleep(callTimeout + time.Second)
+			synctest.Wait()
+			if fired {
+				t.Fatal("s.sending late timer was not stopped by end()")
+			}
+		})
+	})
+	t.Run("outgoing ends unexpected call", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			o := newOSD(slog.New(slog.DiscardHandler))
+			s := &osdSession{o: o, calls: map[uint32]*osdCall{}}
+			ctx, cancel := context.WithCancel(context.Background())
+			fired := false
+			msg := &dbus.Message{}
+			c := &osdCall{
+				msg:    msg,
+				ctx:    ctx,
+				cancel: cancel,
+				notify: 99, // not expected by o.state
+				late:   time.AfterFunc(callTimeout, func() { fired = true }),
+			}
+			s.sending = c
+			s.outgoing(msg)
+			if len(s.calls) != 0 {
+				t.Fatalf("unexpected call stored in s.calls: %v", s.calls)
+			}
+			if ctx.Err() == nil {
+				t.Fatal("unexpected call context was not canceled by outgoing()")
+			}
+			time.Sleep(callTimeout + time.Second)
+			synctest.Wait()
+			if fired {
+				t.Fatal("unexpected call late timer was not stopped by outgoing()")
+			}
+		})
 	})
 }
 

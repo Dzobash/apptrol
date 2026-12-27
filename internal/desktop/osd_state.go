@@ -243,6 +243,8 @@ func (s *osdState) answered(call callID, id uint32, now time.Time) {
 	}
 	if i := slices.IndexFunc(open.closed, func(c osdClosedID) bool { return c.id == id }); i >= 0 {
 		s.record(recordClosed(id, open.closed[i].reason))
+		b.gone()
+		b.id, b.leave = 0, false
 		if !open.drop {
 			s.dismissed(b, open.closed[i].reason)
 		}

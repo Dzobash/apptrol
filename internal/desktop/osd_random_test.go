@@ -39,6 +39,7 @@ type osdWorld struct {
 	screen   map[uint32]*osdCopy
 	requests []*osdRequest // not looked at yet
 	held     []*osdRequest // carried out, but not answered
+	former   []osdFormer   // from a previous service, to send late answers or closes
 	reports  []osdReport   // of closes, still to be sent
 	notifies int           // since settle began to count
 	// The service went at goneAt, and these warnings were wanted then: due, or 0.
@@ -63,6 +64,13 @@ type osdCopy struct {
 	problem   int    // due, when it was sent
 	lost      bool   // Apptrol had given up its call: it must go
 	hidden    bool   // the screen was locked, or changed so, since it was sent
+	beside    bool   // its replacement came under another id: it must go
+}
+
+type osdFormer struct {
+	from string
+	msg  *dbus.Message
+	id   uint32
 }
 
 type osdRequest struct {
@@ -89,7 +97,7 @@ func newOSDWorld(t *testing.T, seed uint64) *osdWorld {
 
 func (w *osdWorld) reconnect() {
 	if w.osdBus != nil {
-		w.serviceGoes()
+		w.serviceGoes(true)
 		w.disconnect()
 	}
 	w.names = 0 // a new bus gives the same names again
@@ -98,14 +106,18 @@ func (w *osdWorld) reconnect() {
 		owner = w.name()
 	}
 	w.emptyScreen()
-	w.requests, w.newest, w.newestMic = nil, "", ""
+	w.requests, w.former, w.newest, w.newestMic = nil, nil, "", ""
 	w.setGate(true)
 	w.connect(w.test, owner)
+	if owner != "" {
+		w.gone = [osdBoxes]int{}
+	}
 }
 
-// serviceGoes notes which warnings have to wait now, if there is a service (OSD-26).
-func (w *osdWorld) serviceGoes() {
-	if w.owner == "" {
+// serviceGoes notes which warnings have to wait now: when a service disappears, or when
+// the session bus disconnects (OSD-26).
+func (w *osdWorld) serviceGoes(busLost bool) {
+	if w.owner == "" && !busLost {
 		return
 	}
 	w.goneAt, w.gone = time.Now(), [osdBoxes]int{}
@@ -132,6 +144,12 @@ func (w *osdWorld) unlocked() bool { return w.state == mixer.ScreenUnlocked }
 // there was none goes to the new one, also when that is already the second.
 func (w *osdWorld) changeService(owner string) {
 	if w.owner != "" {
+		for _, r := range w.held {
+			w.former = append(w.former, osdFormer{from: w.owner, msg: r.msg, id: r.id})
+		}
+		if len(w.former) > 8 {
+			w.former = w.former[len(w.former)-8:]
+		}
 		var lost [osdBoxes]bool
 		w.requests = slices.DeleteFunc(w.requests, func(r *osdRequest) bool {
 			if !r.call.Start || r.copy.lost || lost[r.copy.box] { // Apptrol remembers one per box
@@ -141,9 +159,12 @@ func (w *osdWorld) changeService(owner string) {
 			return false
 		})
 		w.emptyScreen()
-		w.serviceGoes()
+		w.serviceGoes(false)
 	}
 	w.setOwner(owner)
+	if owner != "" {
+		w.gone = [osdBoxes]int{}
+	}
 	synctest.Wait()
 }
 
@@ -230,15 +251,16 @@ func (w *osdWorld) check(c osdSeen) {
 	}
 }
 
-// carryOut lets the service take the next request, and then answer it, keep the answer,
-// or fail. A close can come before older ones.
+// carryOut lets the service take a request, and then answer it, keep the answer, or fail.
+// Requests can be taken in any order: a close can overtake a Notify, and calls of
+// different boxes can reorder.
 func (w *osdWorld) carryOut(answer, fail bool) {
 	if len(w.requests) == 0 {
 		return
 	}
 	next := 0
 	if w.rnd.IntN(2) == 0 {
-		next = max(0, slices.IndexFunc(w.requests, func(r *osdRequest) bool { return r.copy == nil }))
+		next = w.rnd.IntN(len(w.requests))
 	}
 	r := w.requests[next]
 	w.requests = slices.Delete(w.requests, next, next+1)
@@ -252,6 +274,11 @@ func (w *osdWorld) carryOut(answer, fail bool) {
 		if r.copy.text == w.newest && !r.copy.lost {
 			w.sure = false
 		}
+		if w.owner != "" && w.rnd.IntN(3) == 0 {
+			w.reply(r.msg, uint32(0)) // invalid id counts as an error (OSD-18)
+			synctest.Wait()
+			return
+		}
 		name := []string{"org.example.Error", "org.freedesktop.DBus.Error.NoReply"}[w.rnd.IntN(2)]
 		if w.owner == "" {
 			name = noneErr
@@ -264,8 +291,12 @@ func (w *osdWorld) carryOut(answer, fail bool) {
 		w.changeService(w.name()) // the bus starts one
 	}
 	r.id = r.call.Replaces
-	if r.id == 0 || w.screen[r.id] == nil && w.rnd.IntN(2) == 0 {
+	updated := r.id != 0 && w.screen[r.id] != nil && w.rnd.IntN(8) > 0 // else the old one stays beside it
+	if !updated && (r.id == 0 || w.screen[r.id] != nil || w.rnd.IntN(2) == 0) {
 		r.id = w.newID()
+	}
+	if old := w.screen[r.call.Replaces]; old != nil && r.id != r.call.Replaces {
+		old.beside = true
 	}
 	w.screen[r.id] = r.copy
 	w.held = append(w.held, r)
@@ -314,8 +345,24 @@ func (w *osdWorld) report(i int) {
 	w.closeKnown(n.copy)
 }
 
-// stranger answers any of Apptrol's calls, before the service does.
+// stranger answers any of Apptrol's calls, before the service does, or a former service
+// sends a late answer or close.
 func (w *osdWorld) stranger() {
+	if len(w.former) > 0 && w.rnd.IntN(2) == 0 {
+		f := w.former[w.rnd.IntN(len(w.former))]
+		if f.from != w.owner {
+			switch w.rnd.IntN(3) {
+			case 0:
+				w.replyFrom(f.from, f.msg, f.id)
+			case 1:
+				w.failFrom(f.from, f.msg, noneErr)
+			case 2:
+				w.closed(f.from, f.id, closedDismissed)
+			}
+			synctest.Wait()
+			return
+		}
+	}
 	calls := slices.Concat(w.requests, w.held)
 	if len(calls) == 0 {
 		return
@@ -417,7 +464,9 @@ func (w *osdWorld) act() {
 	case 9:
 		w.carryOut(false, true)
 	case 10, 11:
-		w.answer(w.rnd.IntN(3))
+		if len(w.held) > 0 {
+			w.answer(w.rnd.IntN(len(w.held)))
+		}
 	case 12: // the user, a timeout or another program closes something
 		if ids := slices.Sorted(maps.Keys(w.screen)); len(ids) > 0 {
 			w.remove(ids[w.rnd.IntN(len(ids))], []closeReason{closedExpired, closedDismissed, closedUndefined}[w.rnd.IntN(3)])
@@ -459,7 +508,9 @@ func (w *osdWorld) act() {
 	case 25:
 		w.stranger()
 	case 26:
-		w.report(w.rnd.IntN(3))
+		if len(w.reports) > 0 {
+			w.report(w.rnd.IntN(len(w.reports)))
+		}
 	case 27: // the last outcome is not true any more
 		w.newest, w.newestMic, w.sure = "", "", false
 		w.o.WithdrawQueued()
@@ -513,6 +564,8 @@ func (w *osdWorld) settle() {
 			w.t.Errorf("%d %q: after Quit (OSD-28)", id, n.text)
 		case n.lost:
 			w.t.Errorf("%d %q: from a call that was given up (OSD-18)", id, n.text)
+		case n.beside:
+			w.t.Errorf("%d %q: stayed beside its replacement (OSD-17)", id, n.text)
 		case n.hidden:
 			w.t.Errorf("%d %q: from before a change of the screen (OSD-17)", id, n.text)
 		case n.mic != "" && !w.muted[n.mic]:
