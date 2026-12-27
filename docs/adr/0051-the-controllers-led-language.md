@@ -322,6 +322,10 @@ entry check.
 
 ### 3.1 The microphone mute: M is dark only when Apptrol has confirmed the mute it wants (fixed rule, LED-04)
 
+> **Note (2026-12-27, accepted by the owner):** this section moves to a later
+> version; until then M follows today's LED-04. The PR 4 of section 12 ships the
+> problem patterns only.
+
 **The guarantee.** On a microphone column, M is dark for the column's own mute **only
 while the mixer wants the microphone muted and Apptrol has confirmed that mute since**,
 for the current device: the write of that mute was accepted, or a fresh read shows it
@@ -901,6 +905,10 @@ new answer on R or ▶ replaces it). Unchanged: LAUNCH-13 … LAUNCH-15, MEDIA-1
                           LED-11's problem-pattern part (with ending an answer on a
                           column that becomes a microphone column), LED-12, LED-04,
                           LED-05
+                          Note (2026-12-27, accepted by the owner): PR 4 ships the
+                          problem patterns only; section 3.1 (M dark only after a
+                          confirmed mute) moves to a later version, and until then
+                          M follows today's LED-04.
 5  #108 menu, part 1      transport releases; held buttons; Cycle as modifier;
                           open/leave/idle; page 1; LED-11's menu part, BTN-02, BTN-03
 6  #108 menu, later pages Health, Apps (each its own PR)

@@ -533,8 +533,10 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
 - The first `AudioLost` opens an outage, even when subscription or the initial read
   failed. Failed dials send no event. The mixer retains its stream list for the
   existing controls and Status text, but solo feedback treats it as unknown until
-  the next `AudioSnapshot`. Repeated losses in the same outage leave the mixer state
-  as it is (SVC-04, SOLO-08, ADR 0051).
+  the next `AudioSnapshot`; and the 2-second `WaitAudio` timer starts before the
+  `audio_server_lost` running light begins. Only an `AudioSnapshot` closes the
+  outage, its wait and its pattern (with a full LED resend). Repeated losses in the
+  same outage leave the mixer state as it is (SVC-04, LED-12, SOLO-08, ADR 0051).
 - Output devices (OUT-12, [ADR 0027](adr/0027-output-volume.md)): the adapter reports
   each sink's unique name and description; a volume-only change is not an event.
   Mute changes are reported separately, including when the description changes in the
@@ -1056,6 +1058,27 @@ and sends `StartLEDAnswer` with `leds.Triple` to R on that slider if it is in
 control. The driver draws `●●○○●●○○●●○○` once from the press and leaves the
 underlying playback state live. A repeat press starts a new answer at tick zero
 (MEDIA-13, LED-10, LED-11, ADR 0051).
+
+### Problem patterns
+
+Two faults show a running light across non-microphone columns (`leds.Running(col)`
+on the shared 100 ms grid: columns 1–8 for one tick each, then four dark ticks;
+LED-11, LED-12, ADR 0051 sections 2–4):
+
+- **`config_invalid`** (`running_light_smr`, S+M+R): starts at once while the mixer
+  waits for a valid configuration (`NewWithoutConfig`) and wins over
+  `audio_server_lost`.
+- **`audio_server_lost`** (`running_light_mr`, M+R, S dark): starts once an audio
+  outage opened by the first `AudioLost` has lasted 2 seconds (`WaitAudio`) without
+  an `AudioSnapshot`. `Mixer.AudioOutageDue()` exposes that fact for the service
+  even when hidden by `config_invalid` or when all eight sliders hold microphones.
+
+Both end at once when the problem ends, followed by `ResendLEDs` (LED-07). A short
+answer shows above a problem pattern without being cut short; a reload that turns a
+column into a microphone column emits `EndLEDAnswer{Column}` so the column shows
+LED-04 immediately. Microphone columns are never covered by a problem pattern; with
+inputs on all eight sliders, the audio pattern has no column and the mixer logs
+`problem pattern not visible` at debug (ADR 0051 section 9).
 
 ### Silent solo
 
