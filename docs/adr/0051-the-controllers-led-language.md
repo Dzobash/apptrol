@@ -32,7 +32,7 @@ whatever the owner picked. At a glance:
 | D7 | Do sliders and knobs work in the menu? | A: yes, and the menu stays open | 7 |
 | D8 | When does an idle menu close? | B: after 30 s | 7 |
 | D9 | Lock screen and other screen states? | A: everything shows the same, the menu opens too | 8 |
-| Fixed | When is M on a microphone column dark? | only while the mixer wants the microphone muted and Apptrol has confirmed that mute (INPUT-09's owner exception aside); a muted microphone shows M lit, normally for under a second, at start and after a reconnect, and also for the whole audio outage and after a failed mute write until a later write or read confirms it | 3.1 |
+| Fixed | When is M on a microphone column dark? | only while the mixer wants the microphone muted and Apptrol has confirmed that mute (INPUT-09's owner exception aside); a muted microphone shows M lit, normally for under a second, at start and after a reconnect, and also for the whole audio outage and after a failed mute write until a later write or read confirms it. *(2026-12-27, accepted by the owner: section 3.1 moves to a later version; until then M follows today's LED-04.)* | 3.1 |
 
 ## Context
 
@@ -260,7 +260,9 @@ pattern, the menu, any page. Two details:
 
 - **When Apptrol cannot tell**, M shows the microphone as **live (lit)**: M is dark
   only while the mixer wants the microphone muted and Apptrol has confirmed that mute
-  (INPUT-09's exception aside, section 3.1).
+  (INPUT-09's exception aside, section 3.1). *(2026-12-27, accepted by the owner:
+  section 3.1 moves to a later version; until then M follows today's LED-04, so a
+  muted microphone shows M dark through an outage.)*
 
 - **Releases always arrive.** A button's release always reaches its normal job, also
   while the menu is open or a pattern runs; it never closes the menu and is never
@@ -353,7 +355,8 @@ confirmation is withdrawn and M turns lit.
 **How (details for PR 4).** Today the mixer darkens M as soon as it *wants* the mute, so
 the Pulse adapter gets one new answer per microphone: **confirmed muted**, or **not
 confirmed**. A confirmation belongs to one device identity (name and generation, as
-INPUT-09's ownership answers).
+INPUT-09's ownership answers). *(2026-12-27, accepted by the owner: this moves to a
+later version with all of section 3.1; until then M follows today's LED-04.)*
 
 **The order rule.** Only a confirmation is ordered; a withdrawal is not. **A
 confirmation counts only for the mixer's current wish to mute, and only if nothing
@@ -378,7 +381,8 @@ When the mixer wants the microphone live, M is lit at once, and no read can dark
 until the mixer wants it muted again (by its own action, or by taking over an outside
 mute, above). A read that shows the microphone live withdraws the confirmation whatever
 its age, so a mistake can only leave M lit. The mechanism (for example a sequence per
-device) is settled in PR 4.
+device) is settled in PR 4. *(2026-12-27, accepted by the owner: that PR 4 is a later
+version; until then M follows today's LED-04.)*
 
 A confirmation must not outlive the facts. Today `setSourceMute` does not update the
 mute `sourceEvent` last read, so after an accepted write an outside unmute that arrives
@@ -403,6 +407,8 @@ AudioLost (section 4)           until, after the next AudioSnapshot, a mute writ
 ```
 
 When in doubt, M is lit. The exact answer and fields are settled in PR 4.
+*(2026-12-27, accepted by the owner: with all of section 3.1 this moves to a later
+version; until then M follows today's LED-04.)*
 
 ### 4. Problem patterns (#100)
 
@@ -444,6 +450,9 @@ Details under A:
   dark M): if every microphone was live, the controller looks exactly as
   before the loss. LED-04 wins; the desktop notification and the logs report the loss.
   (No valid configuration means no microphone columns, so that pattern always shows.)
+  *(2026-12-27, accepted by the owner: until section 3.1's later version, M follows
+  today's LED-04 — a muted microphone keeps M dark in an outage, so the columns show
+  LED-04 as always, and a live one the same.)*
 
 **Where the audio-server wait starts and ends (fixed rule).** Today the Pulse adapter
 only *logs* a failed connect and a lost connection; the mixer hears nothing until the
@@ -813,6 +822,13 @@ cannot send is logged as today (`could not set an LED`, debug, `controller`).
 | debug | `service menu has no page further` | `apptrol.menu.page`, `apptrol.button` |
 | info | `service menu closed` | `apptrol.menu.close_reason` (`buttons`, `idle`, `button_pressed`, `problem`, `controller_disconnected`, `controller_released`, `stopping`; no `screen_locked`, D9 A); with `buttons` `apptrol.button="marker set"`; with `button_pressed` the button that closed it; with `problem` `apptrol.problem` |
 
+Each problem occurrence logs `problem pattern started` once, when its pattern
+first becomes visible, and `problem pattern ended` once, when the problem itself
+ends or a different one takes over, and only if the start was logged: a pattern
+that merely loses its last column and comes back logs nothing, and each
+`problem pattern not visible` reason is logged at most once per outage (settled
+with the implementation, 2026-12-27).
+
 New attributes: `apptrol.solo.app_state`, `apptrol.problem`, `apptrol.led_pattern`,
 `apptrol.menu.page`, `apptrol.menu.close_reason`. Not `apptrol.led.pattern`: the
 existing `apptrol.led` must not be the start of another name (ADR 0016's rule for log
@@ -867,7 +883,9 @@ fresh read, with no live read handled since (section 3.1); otherwise lit, so a m
 microphone shows M lit, normally for under a second, at start and after a reconnect,
 and for the whole audio outage and after a failed mute write until a later write or
 read confirms it, as the owner accepted; on a column whose device an earlier control
-owns, M stays dark as INPUT-09 says, and that dark M says nothing about the mute),
+owns, M stays dark as INPUT-09 says, and that dark M says nothing about the mute;
+2026-12-27, accepted by the owner: this changed wording belongs to section 3.1 and
+moves to a later version — until then LED-04 keeps today's wording),
 **LED-05** (columns without a target are dark *unless a problem pattern runs or the
 menu is open*), **LED-06** (▶ may give the triple answer; ▶ and ● are dark in the
 menu, where Cycle blinks and ◀◀ ▶▶ ■ mark the page), **BTN-01** (Track and Cycle get
@@ -899,16 +917,14 @@ new answer on R or ▶ replaces it). Unchanged: LAUNCH-13 … LAUNCH-15, MEDIA-1
                           exceptions to MEDIA-09, MEDIA-11's LED clause and
                           LAUNCH-08 / LED-06's ●, which a new answer can cut short),
                           so the answer and the rules agree
-4  #100 problem patterns  the microphone mute confirmation from the Pulse adapter
-                          (section 3.1);
-                          running lights on AudioLost; priority; microphone columns;
+4  #100 problem patterns  running lights on AudioLost; priority; microphone columns;
                           LED-11's problem-pattern part (with ending an answer on a
-                          column that becomes a microphone column), LED-12, LED-04,
-                          LED-05
+                          column that becomes a microphone column), LED-12, LED-05
                           Note (2026-12-27, accepted by the owner): PR 4 ships the
-                          problem patterns only; section 3.1 (M dark only after a
-                          confirmed mute) moves to a later version, and until then
-                          M follows today's LED-04.
+                          problem patterns only. The microphone mute confirmation
+                          from the Pulse adapter and LED-04's change (section 3.1,
+                          M dark only after a confirmed mute) move to a later
+                          version, and until then M follows today's LED-04.
 5  #108 menu, part 1      transport releases; held buttons; Cycle as modifier;
                           open/leave/idle; page 1; LED-11's menu part, BTN-02, BTN-03
 6  #108 menu, later pages Health, Apps (each its own PR)
@@ -930,7 +946,9 @@ wait on it. Each PR adds manual test cases for what it makes visible.
   menu; when Apptrol cannot tell, it errs on "live". A muted microphone therefore shows
   M lit, normally for under a second, at start and after a reconnect, and for the whole
   audio outage and after a failed mute write until a later write or read confirms it
-  (accepted, section 3.1).
+  (accepted, section 3.1). *(2026-12-27, accepted by the owner: section 3.1 moves to a
+  later version; until then M follows today's LED-04, dark while the mixer wants the
+  microphone muted, also through an outage.)*
 - One small vocabulary of shapes, documented in one table (a docs page lists every
   shape and every menu page, with a picture of both running lights). New meanings must
   fit a free shape or argue for a new one; Phase 2's pick-up and #213's OBS fader
@@ -940,6 +958,8 @@ wait on it. Each PR adds manual test cases for what it makes visible.
   `Elapsed` mechanism, keyed by reason and key, instead of growing one per feature.
 - The Pulse adapter gains two answers (`AudioLost`, and whether a microphone's mute
   is confirmed); the controller adapter reports every transport release.
+  *(2026-12-27: the mute-confirmation answer belongs to section 3.1 and moves to a
+  later version with it; `AudioLost` ships with the problem patterns.)*
 - The controller sends more MIDI while something moves (at most 24 changes per 100 ms
   tick for a running light, only changed LEDs). USB MIDI handles this easily; nothing
   moves in the normal case.

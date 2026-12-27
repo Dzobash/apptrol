@@ -79,40 +79,47 @@ func (m *Mixer) hasColumnForPattern() bool {
 }
 
 // updateProblem decides which problem pattern the column LEDs show and logs
-// when it starts and ends, and when a due problem cannot be seen (ADR 0051
-// section 9). The LEDs follow in ledStates.
+// each problem once per occurrence: `started` when its pattern first becomes
+// visible, `ended` when the problem itself ends or a different one takes
+// over, and only if `started` was logged; a pattern that merely loses its
+// last column and comes back logs nothing, and each `not visible` reason is
+// logged at most once per outage (ADR 0051 section 9). The LEDs follow in
+// ledStates.
 func (m *Mixer) updateProblem(a *actions) {
 	top := m.topProblem()
 	shown := top
 	if !m.hasColumnForPattern() {
 		shown = noProblem // with a configuration only: without one there are no inputs
 	}
-	if shown != m.problemShown {
-		if m.problemShown != noProblem {
-			a.notice(slog.LevelInfo, "problem pattern ended", logattr.KeyProblem, m.problemShown.String())
-		}
-		if shown != noProblem {
-			a.notice(slog.LevelInfo, "problem pattern started",
-				logattr.KeyProblem, shown.String(), logattr.KeyLEDPattern, shown.pattern())
-		}
-		m.problemShown = shown
+	// The occurrence of the logged problem ends when the problem itself ends
+	// or a different one takes over; losing the last column does not end it,
+	// so the pattern shows again without another record.
+	if m.problemLogged != noProblem && m.problemLogged != top {
+		a.notice(slog.LevelInfo, "problem pattern ended", logattr.KeyProblem, m.problemLogged.String())
+		m.problemLogged = noProblem
 	}
-	hidden := ""
-	switch {
-	case m.outageDue && shown == problemConfig:
-		hidden = "covered"
-	case top != noProblem && shown == noProblem:
-		hidden = "no_column"
+	if shown != noProblem && m.problemLogged == noProblem {
+		a.notice(slog.LevelInfo, "problem pattern started",
+			logattr.KeyProblem, shown.String(), logattr.KeyLEDPattern, shown.pattern())
+		m.problemLogged = shown
 	}
-	if hidden == m.problemHidden {
-		return
+	m.problemShown = shown
+	// A due pattern that cannot be seen is logged at most once per outage:
+	// a snapshot starts a fresh audio outage, and a new top problem a fresh
+	// no-column occurrence.
+	if !m.outageDue {
+		m.hiddenCovered = false
 	}
-	m.problemHidden = hidden
-	switch hidden {
-	case "covered":
+	if top != problemAudio {
+		m.hiddenNoColumn = false
+	}
+	if m.outageDue && shown == problemConfig && !m.hiddenCovered {
+		m.hiddenCovered = true
 		a.notice(slog.LevelDebug, "problem pattern not visible; a higher problem shows",
 			logattr.KeyProblem, problemAudio.String(), logattr.KeyLEDPattern, shown.pattern())
-	case "no_column":
+	}
+	if top != noProblem && shown == noProblem && !m.hiddenNoColumn {
+		m.hiddenNoColumn = true
 		a.notice(slog.LevelDebug, "problem pattern not visible; every slider holds a microphone",
 			logattr.KeyProblem, top.String())
 	}

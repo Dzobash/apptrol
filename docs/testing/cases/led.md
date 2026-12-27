@@ -56,10 +56,11 @@ col 8  ○ ○ ○ ○ ○ ○ ○ ● ○ ○ ○  ○      then four dark tick
 - [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Apply `docs/testing/apply-fixture.sh broken` (silent; Apptrol restarts with an invalid
   configuration) and watch the controller for a few seconds
-- [ ] Replace `~/.config/apptrol/config.toml` in place with a valid configuration without
-  restarting Apptrol (for example
-  `cp docs/testing/fixtures/two-apps.toml ~/.config/apptrol/config.toml`) and watch the
-  controller again
+- [ ] Replace `"${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"` in place with a valid
+  configuration without restarting Apptrol (the same path `apply-fixture.sh` backs up and
+  restores; for example
+  `cp docs/testing/fixtures/two-apps.toml "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`)
+  and watch the controller again
 
 **See & Hear**
 - [ ] With `broken`: at once, a light runs from column 1 to column 8, with S, M and R of a
@@ -70,11 +71,12 @@ col 8  ○ ○ ○ ○ ○ ○ ○ ● ○ ○ ○  ○      then four dark tick
   app)
 
 **Auto-check**
-- [ ] `docs/testing/release-helper.sh check --allow-errors --expect-log 'problem pattern started' --expect-log 'problem pattern ended'` →
+- [ ] `docs/testing/release-helper.sh check --allow-errors --expect-log 'problem pattern started apptrol\.component=mixer apptrol\.problem=config_invalid apptrol\.led_pattern=running_light_smr' --expect-log 'problem pattern ended apptrol\.component=mixer apptrol\.problem=config_invalid'` →
   `problem pattern started` with `apptrol.problem=config_invalid` and
   `apptrol.led_pattern=running_light_smr`, then `problem pattern ended` with
-  `apptrol.problem=config_invalid` (`--allow-errors` covers the deliberate
-  `config_invalid` error log from `broken`)
+  `apptrol.problem=config_invalid`, each once (`--allow-errors` covers the deliberate
+  `config_invalid` error log from `broken`; the helper matches each record anywhere in
+  the window, so check the order by eye: the start record must come before the end)
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -130,11 +132,12 @@ Test: `TestLED12_AudioOutageRunsMAndRAfterTheWait`,
 
 **Auto-check**
 - [ ] Main outage window (before the second `mark`):
-  `docs/testing/release-helper.sh check --allow-errors --expect-log 'problem pattern started' --expect-log 'problem pattern ended'` →
+  `docs/testing/release-helper.sh check --allow-errors --expect-log 'problem pattern started apptrol\.component=mixer apptrol\.problem=audio_server_lost apptrol\.led_pattern=running_light_mr' --expect-log 'problem pattern ended apptrol\.component=mixer apptrol\.problem=audio_server_lost'` →
   `problem pattern started` with `apptrol.problem=audio_server_lost` and
-  `apptrol.led_pattern=running_light_mr`, then `problem pattern ended`; the loss itself is
-  logged as `audio_connection_lost` (`--allow-errors` covers the deliberate audio-server
-  disconnect errors)
+  `apptrol.led_pattern=running_light_mr`, then `problem pattern ended`, each once; the
+  loss itself is logged as `audio_connection_lost` (`--allow-errors` covers the
+  deliberate audio-server disconnect errors; the helper matches each record anywhere in
+  the window, so check the order by eye: the start record must come before the end)
 - [ ] Short-restart window (after the second `mark`):
-  `docs/testing/release-helper.sh check --allow-errors --forbid-log 'problem pattern started'` →
+  `docs/testing/release-helper.sh check --allow-errors --forbid-log 'msg="problem pattern started"'` →
   no premature `problem pattern started` appears during the quick restart

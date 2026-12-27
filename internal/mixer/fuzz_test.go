@@ -1,6 +1,10 @@
 package mixer
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Dzobash/apptrol/internal/leds"
+)
 
 // FuzzMixer drives the mixer with random event sequences and checks, after
 // every event, rules that must always hold (QA-08).
@@ -70,17 +74,17 @@ func FuzzMixer(f *testing.F) {
 				switch arg % 7 {
 				case 5: // the audio server goes away (LED-12)
 					ev = AudioLost{}
-				case 6: // the latest outage's 2 s elapse, stale or not
-					var wait *After
+				case 6: // any recorded audio timer elapses, the stale ones too
+					var waits []After
 					for i := range w.holds {
 						if w.holds[i].Reason == WaitAudio {
-							wait = &w.holds[i]
+							waits = append(waits, w.holds[i])
 						}
 					}
-					if wait == nil {
+					if len(waits) == 0 {
 						continue
 					}
-					ev = Elapsed(*wait)
+					ev = Elapsed(waits[arg%len(waits)])
 				}
 			case 10:
 				ev = ButtonPressed{ButtonR, arg % 10}
@@ -165,6 +169,24 @@ func checkInvariants(t *testing.T, w *world) {
 		id := m.setup.Assignments[Control{Slider, col}]
 		if w.led(ButtonM, col) != (!m.effectiveMute(id) && m.blockedInputs[id] == "") {
 			t.Fatalf("M%d does not follow LED-04 over input %q", col, id)
+		}
+	}
+	// The running light follows the world's own outage model: due, every
+	// column that is not a microphone column runs M and R with S dark; not
+	// due, no column runs (LED-12, LED-11, ADR 0051 section 3).
+	for col := 1; col <= NumColumns; col++ {
+		if m.isInputColumn(col) {
+			continue
+		}
+		s := w.patterns[LED{Button: ButtonS, Column: col}]
+		mu := w.patterns[LED{Button: ButtonM, Column: col}]
+		r := w.patterns[LED{Button: ButtonR, Column: col}]
+		if w.outageDue {
+			if s != leds.Off || mu != leds.Running(col) || r != leds.Running(col) {
+				t.Fatalf("column %d does not run the audio pattern: S/M/R = %v/%v/%v", col, s, mu, r)
+			}
+		} else if s.RunningColumn() != 0 || mu.RunningColumn() != 0 || r.RunningColumn() != 0 {
+			t.Fatalf("column %d runs a problem pattern without a due outage", col)
 		}
 	}
 	// Every known stream's audible mute matches the model.

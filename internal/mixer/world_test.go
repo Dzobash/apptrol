@@ -36,6 +36,11 @@ type world struct {
 	controller   []Action        // ReleaseController and TakeController, in order
 	last         []Action        // actions of the most recent event
 	endedAnswers []EndLEDAnswer  // answer ends the mixer asked for, in order
+
+	// The world's own simple outage model (LED-12): the server was lost and
+	// no snapshot followed, and its newest timer elapsed.
+	audioLost bool
+	outageDue bool
 }
 
 // Standard test setup: the example layout.
@@ -232,8 +237,25 @@ func (w *world) forgetGone(ev Event) {
 				delete(w.outVol, n)
 			}
 		}
+		w.audioLost, w.outageDue = false, false // the snapshot closes the outage (LED-12)
 	case StreamMuteChanged: // someone else changed it on the server (MUTE-07)
 		w.streamMute[e.ID] = e.Muted
+	case AudioLost: // the world's own outage model (LED-12)
+		w.audioLost = true
+	case Elapsed:
+		// The outage is due once the newest audio timer elapsed while the
+		// server was lost; an older timer never makes it due.
+		if e.Reason == WaitAudio && w.audioLost {
+			var seq uint64
+			for _, h := range w.holds {
+				if h.Reason == WaitAudio {
+					seq = h.Seq
+				}
+			}
+			if e.Seq == seq {
+				w.outageDue = true
+			}
+		}
 	case StreamVolumeChanged: // the stream now has this volume (PRIO-02, INPUT-04)
 		w.streamVol[e.ID] = e.Volume
 	case DeviceMuteChanged:

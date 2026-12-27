@@ -67,11 +67,15 @@ type Mixer struct {
 	// outageDue: the audio outage opened by the first AudioLost has lasted
 	// 2 s without an AudioSnapshot (LED-12, ADR 0051 section 4).
 	outageDue bool
-	// problemShown is the problem pattern the column LEDs show, and
-	// problemHidden why a due problem is not shown, for the log (ADR 0051
-	// section 9).
-	problemShown  problem
-	problemHidden string
+	// problemShown is the problem pattern the column LEDs show (LED-11,
+	// LED-12, ADR 0051 section 3); problemLogged is the problem whose start
+	// record is still open, and hiddenCovered and hiddenNoColumn say the
+	// not-visible record of that reason was already written for the current
+	// outage (ADR 0051 section 9).
+	problemShown   problem
+	problemLogged  problem
+	hiddenCovered  bool
+	hiddenNoColumn bool
 	// waiting is the saved state, kept unchanged while no valid configuration
 	// is loaded and applied with the first one; nil once applied (STATE-08,
 	// ADR 0025).

@@ -103,6 +103,68 @@ func TestLED12_SnapshotWithinTheWaitShowsNothing(t *testing.T) {
 	w.wantPatterns(1, leds.Off, leds.Off, leds.Off)
 }
 
+// A pattern that loses its last column and comes back within one outage logs
+// nothing extra: `started` and `ended` once per occurrence of the problem,
+// and each `not visible` reason once per outage; a new outage after a
+// snapshot logs again (LED-12, ADR 0051 section 9).
+func TestLED12_RecordsOncePerOutageDespiteColumnChanges(t *testing.T) {
+	w := outageWorld(t, testSetup())
+	w.do(Elapsed(w.holds[0])) // the outage is due: started
+	allMics := Setup{Targets: map[string]Target{}, Assignments: map[Control]string{}}
+	for col := 1; col <= NumColumns; col++ {
+		id := fmt.Sprintf("mic%d", col)
+		allMics.Targets[id] = Target{ID: id, Kind: Input, Match: []string{id}}
+		allMics.Assignments[Control{Slider, col}] = id
+	}
+	w.do(ConfigChanged{Setup: allMics}) // the pattern loses every column
+	w.wantPatterns(1, leds.On, leds.On, leds.On)
+	w.do(ConfigChanged{Setup: testSetup()}) // …and comes back
+	w.wantPatterns(1, leds.Off, leds.Running(1), leds.Running(1))
+	w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr}}) // the outage ends
+	if n := w.named("problem pattern started"); len(n) != 1 ||
+		attrs(n[0])[logattr.KeyProblem] != "audio_server_lost" {
+		t.Fatalf("start records = %v", n)
+	}
+	if n := w.named("problem pattern ended"); len(n) != 1 ||
+		attrs(n[0])[logattr.KeyProblem] != "audio_server_lost" {
+		t.Fatalf("end records = %v", n)
+	}
+	if n := w.named("problem pattern not visible; every slider holds a microphone"); len(n) != 1 {
+		t.Fatalf("not-visible records = %v", n)
+	}
+
+	// A second outage after the snapshot starts fresh.
+	w.do(AudioLost{})
+	w.do(Elapsed(w.holds[len(w.holds)-1]))
+	w.wantPatterns(1, leds.Off, leds.Running(1), leds.Running(1))
+	w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr}})
+	if n := w.named("problem pattern started"); len(n) != 2 {
+		t.Fatalf("start records after the second outage = %v", n)
+	}
+	if n := w.named("problem pattern ended"); len(n) != 2 {
+		t.Fatalf("end records after the second outage = %v", n)
+	}
+}
+
+// The timer of an outage that already ended changes nothing while a newer
+// outage waits: only the open outage's own wait can make it due (LED-12).
+func TestLED12_StaleOutageTimerNeverStartsTheNewerOutage(t *testing.T) {
+	w := outageWorld(t, testSetup())
+	stale := w.holds[0]
+	w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr}}) // the first outage ends
+	w.do(AudioLost{})                                                         // a new one opens
+	w.do(Elapsed(stale))                                                      // the old timer comes late
+	if w.m.AudioOutageDue() || len(w.named("problem pattern started")) != 0 {
+		t.Fatal("a stale timer made the newer outage due")
+	}
+	w.wantPatterns(1, leds.Off, leds.Off, leds.Off)
+	w.do(Elapsed(w.holds[len(w.holds)-1])) // the new outage's own timer
+	if !w.m.AudioOutageDue() {
+		t.Fatal("the new outage's own wait did not make it due")
+	}
+	w.wantPatterns(1, leds.Off, leds.Running(1), leds.Running(1))
+}
+
 // M on a microphone column keeps today's LED-04 rule through an outage and
 // while the problem pattern runs on the other columns: lit while the input is
 // live, dark once the mixer wants it muted (LED-04, LED-12).
