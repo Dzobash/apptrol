@@ -629,6 +629,11 @@ func (t *tray) retryTick() {
 // words taken with it, changes nothing and drops no registration that still
 // waits for its answer (TRAY-05, ADR 0053 §5).
 func (t *tray) follow(told ...watcherOwner) bool {
+	// A queued word can be handled after the session ended; it must not
+	// register or log anything then (TRAY-06).
+	if t.ended() {
+		return false
+	}
 	known := t.seen
 	for _, w := range told {
 		if w.seq > t.seen.seq {
