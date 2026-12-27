@@ -201,6 +201,7 @@ func cmdRun(configPath string, level *slog.Level, levelName string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	bus := desktop.New(log, "")
 	return service.Run(ctx, service.Options{
 		ConfigPath:   path,
 		StatePath:    statePath,
@@ -208,8 +209,9 @@ func cmdRun(configPath string, level *slog.Level, levelName string) error {
 		Logs:         logs,
 		LogLevelFlag: levelName,
 		Audio:        pulse.New(log, ""),
-		Desktop:      desktop.New(log, ""),
-		Session:      session.New(log, ""),
+		Desktop:      bus,
+		Display:      bus.OSD(),                                 // on the same connection (ADR 0052)
+		Session:      session.New(log, "", bus.OSD().SetScreen), // before its events (OSD-09)
 		Launcher:     launcher.NewStarter(log),
 		Status:       systemd.New(log), // the Status line of `systemctl status` (SVC-13)
 		NewController: func(port string) service.Controller {
@@ -247,6 +249,12 @@ func printButtons(w io.Writer, l config.Layout) error {
 		if b.Launcher() && b.IfRunning == config.IfRunningSkip {
 			what += ", unless it runs"
 		}
+		if b.Label != "" {
+			// The launcher's optional name, shown in its on-screen feedback
+			// (OSD-06, ADR 0052). %q keeps one button on one line even when
+			// the name carries control characters.
+			what += fmt.Sprintf(", name %q", b.Label)
+		}
 		if b.TalkOver {
 			what += ", talk_over"
 		}
@@ -283,6 +291,13 @@ func cmdCheck(configPath string, stdout, stderr io.Writer) error {
 
 	fmt.Fprintf(stdout, "%s: OK\n\n", path)
 	fmt.Fprintf(stdout, "Controller: %s\n", cfg.Controller.Port)
+	// The on-screen display setting (OSD-05, ADR 0052): the ordinary feedback
+	// and its route. Problem warnings are never switched off.
+	osd := "on (desktop notification)"
+	if !cfg.OSD.Enabled {
+		osd = "off (problem warnings still show)"
+	}
+	fmt.Fprintf(stdout, "On-screen display: %s\n", osd)
 	fmt.Fprintf(stdout, "Layout %q:\n", config.DefaultLayout)
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	for _, a := range cfg.Layout().Assignments {
@@ -316,6 +331,10 @@ func cmdCheck(configPath string, stdout, stderr io.Writer) error {
 	for _, m := range appsInstalled(stderr).Missing(cfg.LauncherApps()) {
 		warnings = append(warnings, config.Warning{Text: fmt.Sprintf("layouts.%s.buttons.%s: desktop ID %q is not installed (`apptrol list apps` shows the installed ones)",
 			m.Layout, m.Button, m.DesktopID)})
+	}
+	for _, n := range launcher.HiddenNames(cfg) { // never the name itself (OSD-06)
+		warnings = append(warnings, config.Warning{Text: fmt.Sprintf("layouts.%s.buttons.%s: the name cannot be shown on screen; a text without a name is shown instead",
+			n.Layout, n.Button)})
 	}
 	for _, w := range warnings {
 		fmt.Fprintf(stdout, "\nwarning: %s", w.Text)

@@ -130,10 +130,17 @@ func (s *syncBuffer) String() string {
 
 func runBus(t *testing.T, address string) *harness {
 	t.Helper()
+	return runBusWith(t, address, func(*Bus) {})
+}
+
+// runBusWith is runBus with something to do before Run.
+func runBusWith(t *testing.T, address string, prepare func(*Bus)) *harness {
+	t.Helper()
 	h := &harness{t: t, events: make(chan mixer.Event, 64), log: &syncBuffer{}, done: make(chan struct{})}
 	b := New(slog.New(slog.NewTextHandler(h.log, &slog.HandlerOptions{Level: slog.LevelDebug})), address)
 	b.retryMin, b.retryMax = 20*time.Millisecond, 50*time.Millisecond
 	h.bus = b
+	prepare(b)
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	go func() { _ = b.Run(ctx, h.events); close(h.done) }()
@@ -438,8 +445,8 @@ func TestIntegration_DESK02_ReconnectsAfterTheBusRestarts(t *testing.T) {
 
 	// R was pressed for the old player before the mixer handled the restart.
 	stale := mixer.PlayerCommand{BusName: chosen, Connection: old.Connection, BusSession: old.BusSession, Command: mixer.CommandPause}
-	if err := h.bus.Apply(stale); err != nil {
-		t.Fatal(err)
+	if err := h.bus.Apply(stale); !errors.Is(err, ErrCommandDropped) {
+		t.Fatalf("stale command: %v, want ErrCommandDropped", err)
 	}
 	h.waitForLog("media player command dropped", chosen)
 	// A command chosen on the new bus reaches the other program; the stale

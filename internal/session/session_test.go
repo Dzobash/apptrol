@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ type harness struct {
 func run(t *testing.T, address string, resend ...time.Duration) *harness {
 	t.Helper()
 	h := &harness{t: t, events: make(chan mixer.Event, 64), log: &syncBuffer{}}
-	w := New(slog.New(slog.NewTextHandler(h.log, &slog.HandlerOptions{Level: slog.LevelDebug})), address)
+	w := New(slog.New(slog.NewTextHandler(h.log, &slog.HandlerOptions{Level: slog.LevelDebug})), address, nil)
 	w.retryMin, w.retryMax, w.unreadableRetry, w.resend = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond, resend
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -528,6 +529,7 @@ type fakeSystemBus struct {
 	gate    map[string]chan struct{}
 	gateHit map[string]chan struct{}
 	closed  bool
+	locked  atomic.Bool // LockedHint
 	wg      sync.WaitGroup
 }
 
@@ -741,7 +743,7 @@ messages:
 			case "Display":
 				val = display{"c1", fakeSession}
 			case "LockedHint":
-				val = false
+				val = b.locked.Load()
 			case "Active":
 				val = true
 			case "ActiveSession":
@@ -955,7 +957,7 @@ func TestLED09_ReconnectAndCancelWithOrderedQueue(t *testing.T) {
 	// signals waiting while reread() is blocked (LED-09, ADR 0023, #340).
 	bus := newFakeSystemBus(t)
 	logBuf := &syncBuffer{}
-	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), bus.address)
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), bus.address, nil)
 	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
 	w.resend = []time.Duration{15 * time.Millisecond, 30 * time.Millisecond, 45 * time.Millisecond}
 
@@ -1130,7 +1132,7 @@ func TestIntegration_LED09_LAUNCH13_ReconnectsAfterTheBusRestarts(t *testing.T) 
 	newLogind(t, addr, true)
 
 	logBuf := &syncBuffer{}
-	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), addr)
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), addr, nil)
 	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
 	w.stableAfter = 0 // every established session counts as stable (#344)
 	events := make(chan mixer.Event, 64)
@@ -1478,7 +1480,7 @@ func countSystemBusLost(s string) (warnCount, debugCount int) {
 // Run's reconnect loop runs without a bus and without wall-clock waits.
 func newBackoffWatcher(t *testing.T, logs *syncBuffer) (*Watcher, *reconnectClock) {
 	t.Helper()
-	w := New(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+	w := New(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus", nil)
 	w.retryMin, w.retryMax, w.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
 	clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
 	clock.install(w)

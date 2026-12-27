@@ -244,6 +244,14 @@ type PlayerStatusChanged struct {
 	Status  string
 }
 
+// ActionFailed reports that the audio server did not take Action, or that a player's
+// command was not sent, so that the screen does not call it done (OSD-12). It returns no
+// actions: nothing is repeated because of it.
+type ActionFailed struct {
+	Action Action
+	Gone   bool // what it was for had just ended
+}
+
 // Elapsed reports that the service's wait requested by After has expired.
 type Elapsed After
 
@@ -280,6 +288,7 @@ func (DesktopDisconnected) isEvent()    {}
 func (PlayerAdded) isEvent()            {}
 func (PlayerRemoved) isEvent()          {}
 func (PlayerStatusChanged) isEvent()    {}
+func (ActionFailed) isEvent()           {}
 func (Elapsed) isEvent()                {}
 
 // Action is something the service must do.
@@ -329,6 +338,9 @@ const (
 	// WaitAudio waits, from the first AudioLost of an outage, for an
 	// AudioSnapshot before the audio-server pattern starts (LED-12, ADR 0051).
 	WaitAudio
+	// WaitAnswer waits for a player to report the state it was asked for. After it,
+	// the state is not an answer any more (OSD-12, ADR 0052).
+	WaitAnswer
 	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
 	WaitReasonCount
 )

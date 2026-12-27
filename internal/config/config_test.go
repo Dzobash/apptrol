@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 // minimal is the smallest valid configuration.
@@ -533,6 +535,143 @@ m1 = { mode = "mute" }
 	}
 }
 
+// CFG-08: a wrong value must not hide an unrelated unknown key in its button.
+func TestCFG08_UnknownKeyInsideBrokenButtonIsReported(t *testing.T) {
+	ps := repeatParse(t, withButtons(`record = { app = "spotify", mode = 3, bogus = "x" }`), 50)
+	if len(ps) != 2 {
+		t.Fatalf("problems = %q, want the wrong mode and the unknown key", ps)
+	}
+	requireProblem(t, ps, "layouts.default.buttons.record.mode: expected text in quotes, found a number")
+	requireProblem(t, ps, "layouts.default.buttons.record.bogus: unknown setting")
+}
+
+// CFG-08: fields the decoder did not reach are known rawButton settings, not
+// unknown keys; deriving their names keeps this true when rawButton grows.
+func TestCFG08_BrokenButtonKnownSettingsAreNotUnknown(t *testing.T) {
+	ps := repeatParse(t, withButtons(`record = { app = "spotify", command = ["spotify"], mode = 3, if_running = "skip", when_locked = true, name = "Record", talk_over = true }`), 50)
+	if len(ps) != 1 || !strings.Contains(ps[0], "layouts.default.buttons.record.mode: expected text in quotes, found a number") {
+		t.Fatalf("problems = %q, want only the wrong mode", ps)
+	}
+}
+
+// CFG-08: knownButtonSetting matches field names with EqualFold, as the
+// decoder does. A broken button that also has "Name" (capital N) must not
+// report it as unknown; == instead of EqualFold would.
+func TestCFG08_BrokenButtonKnownSettingMatchesCaseInsensitively(t *testing.T) {
+	ps := repeatParse(t, withButtons(`record = { app = "spotify", mode = 3, Name = "x" }`), 50)
+	if len(ps) != 1 || !strings.Contains(ps[0], "layouts.default.buttons.record.mode: expected text in quotes, found a number") {
+		t.Fatalf("problems = %q, want only the wrong mode", ps)
+	}
+}
+
+// CFG-08: a nested key below a broken known setting is part of that setting's
+// value error, not an additional unknown setting.
+func TestCFG08_NestedKeyBelowBrokenButtonSettingIsNotReported(t *testing.T) {
+	ps := repeatParse(t, withButtons(`record = { mode = { x = 1 } }`), 50)
+	if len(ps) != 1 || !strings.Contains(ps[0], "layouts.default.buttons.record.mode") || strings.Contains(ps[0], "unknown setting") {
+		t.Fatalf("problems = %q, want only the wrong mode", ps)
+	}
+}
+
+// CFG-07: decodeLayouts recognizes only the literal word "buttons"; the
+// duplicate check must not turn a wrong-case table into a duplicate setting.
+func TestCFG07_ButtonsTableNameIsCaseSensitive(t *testing.T) {
+	ps := repeatParse(t, minimal+`
+[layouts.default.Buttons]
+record = { mode = "off", Mode = "mute" }
+`, 50)
+	requireProblem(t, ps, "layouts.default.Buttons: expected an app id in quotes")
+	for _, p := range ps {
+		if strings.Contains(p, "same setting") {
+			t.Errorf("wrong-case Buttons table reported as a duplicate: %q", p)
+		}
+	}
+
+	ps = repeatParse(t, minimal+`
+[layouts.x.Buttons]
+record = { app = "spotify" }
+
+[layouts.x.buttons]
+record = { app = "spotify" }
+`, 50)
+	requireProblem(t, ps, "layouts.x.Buttons: expected an app id in quotes")
+	for _, p := range ps {
+		if strings.Contains(p, "same setting") {
+			t.Errorf("Buttons and buttons in one file reported as a duplicate: %q", p)
+		}
+	}
+}
+
+// CFG-07: the decoder uses Unicode case folding, so long s and s are two
+// spellings of one setting even though lowercasing alone would keep them apart.
+func TestCFG07_SettingNamesUseEqualFold(t *testing.T) {
+	ps := repeatParse(t, minimal+`
+[log]
+outputs = ["journald"]
+"outputſ" = ["file"]
+`, 50)
+	want := []string{`log: "outputs" and "outputſ" are the same setting; keep one`}
+	if !slices.Equal(ps, want) {
+		t.Fatalf("problems = %q, want %q", ps, want)
+	}
+}
+
+// CFG-07: the decoder matches the [apps] table name with Unicode case
+// folding, so ["appſ".x] (long s) is [apps.x]. settingTable must agree via
+// EqualFold, or two spellings of a setting inside it would not be rejected;
+// ToLower would keep them apart.
+func TestCFG07_LongSInAppsTableNameStillFoldsSettings(t *testing.T) {
+	ps := repeatParse(t, "[\"appſ\".x]\nName = \"a\"\nname = \"b\"\nmatch = [\"x\"]\n", 50)
+	want := []string{`apps.x: "Name" and "name" are the same setting; keep one`}
+	if !slices.Equal(ps, want) {
+		t.Fatalf("problems = %q, want %q", ps, want)
+	}
+}
+
+// CFG-07: two runes must fold to the same text exactly when they share a
+// SimpleFold cycle. Cycle membership and one text per multi-rune cycle prove
+// that in one pass, without pairwise comparisons.
+func TestCFG07_FoldNameMatchesEqualFold(t *testing.T) {
+	cycleRepresentative := func(r rune) rune {
+		first := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			first = min(first, f)
+		}
+		return first
+	}
+	foldedCycles := map[rune]string{}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		folded := foldName(string(r))
+		if unicode.SimpleFold(r) == r {
+			if folded != string(r) {
+				t.Fatalf("foldName(%U) = %q, want the rune unchanged", r, folded)
+			}
+			continue
+		}
+		foldedRune, size := utf8.DecodeRuneInString(folded)
+		if size == 0 || size != len(folded) || !utf8.ValidRune(foldedRune) {
+			t.Fatalf("foldName(%U) = %q, want one valid rune", r, folded)
+		}
+		cycle := cycleRepresentative(r)
+		if got := cycleRepresentative(foldedRune); got != cycle {
+			t.Fatalf("foldName(%U) = %q, crossing SimpleFold cycle %U into %U", r, folded, cycle, got)
+		}
+		if previous, ok := foldedCycles[cycle]; ok && previous != folded {
+			t.Fatalf("SimpleFold cycle %U folds to both %q and %q", cycle, previous, folded)
+		}
+		foldedCycles[cycle] = folded
+	}
+	if got := foldName("outputſ"); got != "outputs" {
+		t.Errorf("foldName(long s) = %q, want outputs", got)
+	}
+	if got := foldName("\u212a"); got != "k" {
+		t.Errorf("foldName(Kelvin sign) = %q, want k", got)
+	}
+}
+
 func TestCFG07_AllProblemsReportedAtOnce(t *testing.T) {
 	_, _, err := Parse("my.toml", []byte(`
 [log]
@@ -754,6 +893,8 @@ func FuzzParse(f *testing.F) {
 		"[layouts.default]\nslider99999999999999999999=\"x\"",
 		"[log.file]\nmax_size=\"9223372036854775807GB\"",
 		"\x00\xff[",
+		minimal + "[osd]\nenabled = false\n",
+		"[apps.a]\nmatch=[\"a\"]\n[layouts.default]\nslider1=\"a\"\n[layouts.default.buttons]\nrecord = { app = \"a\", name = \"A\" }\n",
 	}
 	if data, err := os.ReadFile(filepath.Join("..", "..", "examples", "config.toml")); err == nil {
 		seeds = append(seeds, string(data))

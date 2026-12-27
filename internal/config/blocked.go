@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -119,6 +120,16 @@ var (
 		},
 	}
 )
+
+// WrapperPrograms lists the commands this check looks through to find the
+// wrapped program: the names in wrapperSpecs, sorted (LAUNCH-12, ADR 0022).
+// It exists so that other code can recognize a wrapper without a copy of the
+// list; the on-screen display needs it for a command launcher's label, which a
+// wrapper does not name (OSD-08, ADR 0052). The list is a copy of the keys, not
+// a view, and this check's own behavior does not depend on it.
+func WrapperPrograms() []string {
+	return slices.Sorted(maps.Keys(wrapperSpecs))
+}
 
 // wrapperSpec describes the flags a wrapper command understands before the
 // wrapped program (LAUNCH-12, ADR 0022).

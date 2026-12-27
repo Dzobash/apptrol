@@ -117,6 +117,10 @@ func TestCFG25_MarkerSetModes(t *testing.T) {
 					if a.Level == slog.LevelDebug && a.Msg == "button has no function: its mode is off" {
 						offLogged = true
 					}
+				case mixer.Feedback: // the screen reports the block (OSD-11)
+					if a.Kind != mixer.FeedbackLauncherBlocked || tc.name != "blocked launcher" {
+						t.Errorf("unexpected Marker Set feedback %+v", a)
+					}
 				default:
 					t.Errorf("unexpected Marker Set action %v", a)
 				}

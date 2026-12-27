@@ -25,9 +25,10 @@ Apptrol reads a single [TOML](https://toml.io) file:
 A complete example is in [`examples/config.toml`](https://github.com/Dzobash/apptrol/blob/main/examples/config.toml).
 
 > This page describes the development branch. The latest stable release is v0.3.0;
-> default input following, output `player` lists and section-specific `list` commands
-> are unreleased and do not work in v0.3.0. Use an input `match` list and `apptrol list`
-> there. Sections marked *(later)* are reserved for future work.
+> default input following, output `player` lists, section-specific `list` commands,
+> the launcher button `name` setting and the `[osd]` section are unreleased and do not
+> work in v0.3.0. Use an input `match` list and `apptrol list` there. Sections marked
+> *(later)* are reserved for future work.
 
 ---
 
@@ -151,7 +152,7 @@ match = ["Test speaker"]
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `name` | string | the id | Display name, used in logs (and later in popups and `apptrol setup`). |
+| `name` | string | the id | Display name, used in logs and in the on-screen feedback (and later in `apptrol setup`). |
 | `match` | list of strings | — | Required for apps; for inputs and outputs, choose either this or `device`. A nonempty list of case-insensitive name fragments. See below. |
 | `device` | string | — | Outputs (since v0.3.0) and inputs (unreleased) only. `"default"` selects the audio server's default device of that kind; no other value is accepted. Set exactly one of `match` and `device`. |
 | `player` | list of strings | — | Unreleased. `[outputs]` with `match` only. Name fragments of the media players whose sound goes to this output; R on its column then plays and pauses them. See [An output's media player](#an-outputs-media-player-player). |
@@ -653,8 +654,29 @@ you set it explicitly. A Marker Set launcher follows the screen rules below.
 | `command` | A program and its arguments, run without a shell: `["konsole", "-e", "htop"]`. Use `["sh", "-c", "…"]` for pipes. |
 | `if_running` | `"start"` (default): start it on every press. `"skip"`: not if it already runs, and not if Apptrol cannot tell (systemd or the process list could not be read); the log then has a warning. |
 | `when_locked` | `false` (default): the button starts nothing while the screen is locked. `true`: it does, for anyone at the controller; see below. |
+| `name` | Unreleased. Optional. The label this launcher's on-screen feedback shows instead of the default label; see below. Shown text only: it changes nothing about how the launcher runs or is matched. |
 
 Set `app` or `command`, not both.
+
+**Unreleased:** v0.3.0 does not accept `name` on launcher buttons. A launcher's
+`name` labels its on-screen feedback (OSD-06,
+[ADR 0052](adr/0052-on-screen-display.md)). Without it, the default label applies: an
+`app` launcher shows the app's name from its desktop file, a `command` launcher the
+program's file name (the last part of `command[0]`, never the folder or the
+arguments), or "Command started" when the program is a wrapper (OSD-08). A `name` that
+cannot be shown, such as one with a line break (also at its end), gives a text without any name
+(`Launcher started`), never the default label. The log and `apptrol check` then warn about
+the button, and the configuration still works. An app whose own name looks like a path or
+a command line gets that text too. Apptrol can miss some, for example `ssh example.com`,
+so set `name` to choose the text yourself. While the
+screen is locked, inactive or unknown, no name is shown; the feedback keeps generic
+text (OSD-09).
+
+```toml
+[layouts.default.buttons]
+record = { app = "com.obsproject.Studio", name = "OBS" }
+r3     = { app = "discord", if_running = "skip", name = "Chat" }
+```
 
 **When a desktop file breaks** — a dangling symlink, or a file larger than the 4 MiB
 read cap — the app counts as not installed. `apptrol list apps` and `apptrol check`
@@ -804,9 +826,45 @@ shell rewrites it.
 
 ---
 
+## `[osd]`
+
+**Unreleased:** v0.3.0 rejects the `[osd]` section as an unknown setting.
+
+On-screen feedback: what Apptrol shows on screen when a control changes something —
+volume, mute, solo, transport, and button and launcher results. On every desktop the
+default route is the desktop notification (OSD-01,
+[ADR 0052](adr/0052-on-screen-display.md)).
+
+```toml
+[osd]
+enabled = true     # ordinary on-screen feedback on/off
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `true` | `false` switches off the ordinary feedback only — volume, mute, solo, transport, button and launcher results. Problem notifications for an unreachable audio server (LED-12), failing controller LED output, a rejected reload, an invalid configuration, and an unplugged controller are never switched off (OSD-05, OSD-20). So far only the one for the audio server exists. |
+
+A change of `enabled` works on the next reload, without a restart. Examples of what is
+shown:
+
+| You do | On screen | While the screen is locked |
+|---|---|---|
+| move a slider or knob | `Spotify: 40 %` | `Volume: 40 %` |
+| press M | `Spotify: muted`, then `Spotify: unmuted` | `Muted`, `Unmuted` |
+| mute a microphone | `Microphone: muting…` | `Muting…` |
+| press S | `Solo: Spotify`, then `Solo off` | `Solo on`, `Solo off` |
+| press R or ▶ | `Spotify: paused`, once the player says so (within 2 seconds) | `Player: paused` |
+| press a launcher | `Starting OBS` | `Launcher blocked`, or `Launcher started` with `when_locked` |
+
+A microphone shows `muting…` and not `muted`, because Apptrol cannot yet confirm that it
+is silent (OSD-15). An app without a stream shows `muting…` too: there is nothing yet that
+could be muted. During talk-over a slider shows the lowered percentage. A button without a
+function shows nothing.
+
+---
+
 ## Reserved sections *(later)*
 
 | Section | Phase | Purpose |
 |---|---|---|
-| `[osd]` | 1.7 | On-screen feedback on/off. |
 | `[layouts.<name>]` switch options | 2 | Behaviour on layout switch, fixed values, per-control overrides. |

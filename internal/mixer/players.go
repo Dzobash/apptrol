@@ -36,6 +36,9 @@ type playerState struct {
 	// pauseCommanded is set when Apptrol itself sent Pause: that pause is
 	// real and shows at once for every name of this program (ADR 0033, #278).
 	pauseCommanded bool
+	// asked is the feedback to show once the player reports the state that
+	// Apptrol asked for, nil when it asked for none (OSD-12).
+	asked *Feedback
 }
 
 // playerInfo is a player name and the target it belongs to ("" if none).
@@ -171,6 +174,7 @@ func (m *Mixer) refreshStatus(st *playerState, status string) {
 	m.setPlayerStatus(st, status)
 	m.endHold(st)
 	st.pauseCommanded = false
+	st.asked = nil
 	st.ledPlaying = status == StatusPlaying
 	if status == StatusPlaying {
 		st.lastPlaying = m.nextPlaySeq()
@@ -377,12 +381,19 @@ func (m *Mixer) statusChanged(a *actions, p *playerInfo, status string) {
 	st := p.state
 	before := st.status
 	if status == before {
+		// A repeated report can still be the player's first report of playing
+		// or paused after Apptrol's own Play or Pause, which is the answer
+		// the screen waits for, whichever it is (OSD-12, ADR 0052). It
+		// changes nothing else: not the LEDs and their timing, not which
+		// program played last, and no command.
+		m.playerAnswered(a, st)
 		return
 	}
 	if status == StatusPlaying {
 		st.lastPlaying = m.nextPlaySeq()
 	}
 	m.setPlayerStatus(st, status)
+	m.playerAnswered(a, st)
 	held := m.endHold(st)
 	commanded := st.pauseCommanded
 	st.pauseCommanded = false
@@ -485,6 +496,7 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 		switch p.state.status {
 		case StatusPlaying:
 			a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, BusSession: p.BusSession, Command: CommandPause})
+			m.askPlayer(a, p, c, button)
 			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 			a.notice(slog.LevelInfo, "paused", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, p.BusName)...)
 			paused = true
@@ -500,6 +512,7 @@ func (m *Mixer) playPause(a *actions, c Control, button string) {
 		a.notice(slog.LevelDebug, "button has no function: no paused media player for this app", m.about(c, logattr.KeyButton, button)...)
 	default:
 		a.add(PlayerCommand{BusName: resume.BusName, Connection: resume.Connection, BusSession: resume.BusSession, Command: CommandPlay})
+		m.askPlayer(a, resume, c, button)
 		a.notice(slog.LevelInfo, "playing", m.about(c, logattr.KeyButton, button, logattr.KeyPlayerBusName, resume.BusName)...)
 	}
 }

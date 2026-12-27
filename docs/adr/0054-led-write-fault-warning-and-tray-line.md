@@ -14,6 +14,11 @@ session-bus connection, `internal/desktop`), ADR 0020 (microphone column buttons
 ADR 0051 (the LED language, LED-04 and §3.1, LED-12), ADR 0052 (desktop notifications)
 and ADR 0053 (status tray icon). Built in Phase 1.7 after #100, #346 and #31.
 
+**2026-12-27:** ADR 0052 got a
+[simple version](0052-on-screen-display.md#2026-12-27-simple-version) of its rules.
+Section 2 is adjusted where it cited a rule that no longer exists: after an error the
+notification is tried again every 30 s, not on the next rejected open.
+
 At a glance:
 
 | # | Question | Decided | Section |
@@ -21,7 +26,7 @@ At a glance:
 | D1 | Tray level and priority-table slot | A: `Warning` (the amber tile's dark `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
 | D2 | Notification urgency, `expire_timeout` and lock screen | A: normal urgency, daemon default `expire_timeout`, dismissible, unchanged across `locked`/`inactive`/`unknown` | 2 |
 | D3 | When do the notification and tray line appear? | A: after 2 s without a complete frame delivered (both surfaces share that moment); section 4's mic gate is immediate | 1 |
-| D4 | Rejected microphone open while the fault lasts | A: if the notification was not yet confirmed shown (no daemon / error), try again on the next rejected open; once shown and gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |
+| D4 | Rejected microphone open while the fault lasts | A: once the notification was shown and gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |
 | §4 | Deliberate microphone open while M-on cannot be sent *(2026-12-19)* | Option A with cough model A1: reject the open per press via direct M-on write; latch cough S release and reload opens as saved user mutes | 4 |
 
 ## Context
@@ -138,8 +143,8 @@ Draw() non-unplug failure ── fault opens (2 s service timer starts; mic gate
   └── 2 s without a complete Draw()     ──▶ fault becomes DUE:
                                               • tray Warning line active (section 3)
                                               • desktop notification sent once (section 2)
-        ├── rejected mic open before any popup confirmed shown (none outstanding) ──▶ retry send (repeat untouched)
-        ├── rejected mic open after popup confirmed shown & gone (none outstanding) ──▶ shown once more (max 1 repeat)
+        ├── error answer                                ──▶ sent again every 30 s (repeat untouched)
+        ├── rejected mic open after popup confirmed shown & gone ──▶ shown once more (max 1 repeat)
         └── complete active Draw() / disconnect / release / shutdown
                                         ──▶ fault ends: tray line cleared, notification withdrawn
 ```
@@ -147,12 +152,11 @@ Draw() non-unplug failure ── fault opens (2 s service timer starts; mic gate
 ### 2. Desktop warning (D2 A, D4 A)
 
 Sent through ADR 0052's desktop-notification route — never a native KDE OSD slot, never
-switched off by `[osd] enabled = false`, and given its own slot outside the per-target
-volume queue cap (problem-notification rules, ADR 0052). Generic text carrying no
+switched off by `[osd] enabled = false`, and given a box of its own (ADR 0052, simple
+version). Generic text carrying no
 device path or name and asserting no microphone state:
-`Controller LED output is failing`. If no daemon owns or can activate
-`org.freedesktop.Notifications` when the fault becomes due, `no notification daemon` is
-logged once per due fault (ADR 0052 / OSD-18); the fault still lives in the tray and
+`Controller LED output is failing`. If there is no notification service,
+`no notification daemon` is logged once per outage of that service (ADR 0052 / OSD-18); the fault still lives in the tray and
 the logs.
 
 - **Urgency, `expire_timeout` and lock screen (D2, decided 2026-12-25: Option A):**
@@ -174,44 +178,38 @@ the logs.
   - **Before 2 s (fault open, not yet due):** a rejected open (section 4) is only
     logged; nothing is sent and the repeat budget is untouched. If the fault lasts to
     2 s, the normal warning follows.
-  - **While still visible or awaiting its reply:** while a stored notification id is
-    live on the current owner for this fault, or any `Notify` call for this fault is
-    still **outstanding** under ADR 0052 (from send until its reply arrives, its owner
-    is replaced or the session bus reconnects — a call past its timeout remains
-    outstanding until one of those happens, handled by ADR 0052's reply table), a
-    rejected open sends nothing (logged only), so no duplicate is stacked behind a
-    timed-out call.
-  - **If not yet confirmed shown (decided 2026-12-25: Option A):** if the fault is due
-    and the initial notification could not be shown (no daemon yet, or a D-Bus error
-    reply — leaving no stored id and no outstanding call), the next rejected open tries
-    to show it (`replaces_id = 0`). Rejected opens keep trying whenever no notification
-    is visible or outstanding until one is confirmed shown (reply-table row 5 stores an
-    id, or row 3 reports it closed before its reply). Attempts that were not shown do
-    **not** use up the one-repeat budget.
+  - **While still visible or awaiting its reply:** while the notification is on screen, or
+    its `Notify` has no answer yet (ADR 0052, simple version, rule 4), a rejected open
+    sends nothing (logged only), so no duplicate is stacked.
+  - **If not yet confirmed shown (decided 2026-12-25: Option A, changed 2026-12-27):** if
+    the notification could not be shown (no service yet, or a D-Bus error), it is sent
+    again every 30 s while the fault lasts, or at once when a service appears (ADR 0052,
+    simple version, rule 5). A rejected open no longer needs to try. Attempts that were
+    not shown do **not** use up the one-repeat budget.
     - *Rejected alternative (Option B — log only when initial send failed):* never
       retry on rejected opens if the initial send failed. *Cost:* a fault that becomes
       due at login, before the notification service is running, would leave later M
       presses silently blocked without any popup even after the desktop is ready.
   - **After the notification was confirmed shown and is gone:** once a notification for
     this fault was confirmed shown and is now gone — `NotificationClosed` arrived for
-    it (expired, dismissed, or closed externally, including reply-table row 3), or the
-    daemon owner was replaced / session bus reconnected — and no call for this fault is
-    outstanding while the fault still lasts (still due), the **first** rejected open
+    it (expired, dismissed, or closed externally, also before its answer) — while the
+    fault still lasts (still due), the **first** rejected open
     after that sends the notification **once more** (`replaces_id = 0`). That is **at
     most one repeat per fault**; any further rejected open during the same fault is
     only logged. **Possible limit (unverified):** detecting "gone" relies on
     `NotificationClosed`. GNOME Shell may move an expired banner into its message list
     without emitting `NotificationClosed`; if so, the repeat would not show. Checked in
     the GNOME trial; if confirmed, any change is an owner decision.
+  - **After a restart of the notification service or a session-bus reconnect** (changed
+    2026-12-27): a notification that was not closed is shown again by itself (ADR 0052,
+    simple version, rule 7). That is not the repeat.
   - *Rejected alternative (D4 B):* log only on rejected opens. *Cost:* after the
     normal-urgency popup expires, a user whose M press does nothing has no on-screen
     explanation unless they check a tray tooltip (absent on GNOME) or the logs.
 - **End-of-fault withdrawal:** when the fault clears (verified complete `Draw()` frame)
-  or is superseded (disconnect, release, shutdown), any stored copy is withdrawn
-  (`CloseNotification` to its owning unique name, id forgotten at once) and any
-  outstanding call for that fault is marked so its late reply is closed via ADR 0052's
-  reply-table row 4. Per-fault notification state (shown, gone, repeat used) resets for
-  the next fault.
+  or is superseded (disconnect, release, shutdown), the notification is closed; if its
+  `Notify` has no answer yet, as soon as the answer comes. Per-fault notification state
+  (shown, gone, repeat used) resets for the next fault.
 
 ### 3. Tray line (D1 A)
 
@@ -306,9 +304,8 @@ mic.
    attributes (layout, control, app, button) and `error.type=led_failed` (LOG-12) — no
    new attribute keys (unplug errors are not LED faults and do not log this record).
    For desktop feedback on a rejected open, section 2's rule (D4 A) applies: before 2 s
-   log only; while the fault is due and none is visible or outstanding, retry until one
-   is confirmed shown (without spending the repeat), then show at most one repeat once
-   confirmed shown and gone.
+   log only; while the fault is due, show at most one repeat once the notification was
+   confirmed shown and is gone.
 4. **Other open paths are covered.** `S` held → `M` press → `S` release during a fault
    still gates the S release and latches `m.muted[c] = true` (A1). While the controller
    is connected and owned, any configuration reload that would make a muted microphone
@@ -379,8 +376,8 @@ Applied with acceptance on 2026-12-25:
 - **ADR 0052** (`docs/adr/0052-on-screen-display.md`): dated note adding this fault to
   problem notifications (normal urgency, daemon default `expire_timeout`, 2 s due
   delay, unchanged across `locked`/`inactive`/`unknown` — amending OD-1 B entry items
-  2–3 and the reply-table marking rules — withdrawn on clear/supersession, retry on
-  rejected open until confirmed shown, then at most one repeat once shown and gone).
+  2–3 and the reply-table marking rules of that time — withdrawn on clear/supersession,
+  then at most one repeat once shown and gone).
 - **ADR 0053** (`docs/adr/0053-status-tray-icon.md`): dated note adding the 2 s-delayed
   `Warning` condition (`Controller LED output is failing`), priority slot after
   `controller_missing` and before `reload_rejected`, immediate supersession on
@@ -406,18 +403,16 @@ Applied with acceptance on 2026-12-25:
   urgency, daemon default `expire_timeout`, dismissible; tray `Warning` / `Active` with
   `led_output_failing`).
 - **Recovery and partial frames:** a complete active `Draw()` frame after 2 s clears
-  the tray line and withdraws the notification (`CloseNotification` + outstanding calls
-  marked). A partial frame, a backoff retry skip or a single successful LED write
+  the tray line and closes the notification, also one whose answer comes later. A partial frame, a backoff retry skip or a single successful LED write
   neither clears the fault nor restarts the 2 s timer nor sends another popup. An
   unrelated failed LED earlier in the frame opens the fault (not only M).
 - **Lock screen:** entering or leaving `locked`/`inactive`/`unknown` leaves the
   notification untouched (never withdrawn, replaced or re-sent).
 - **One repeat on rejected open:** a rejected open before 2 s is logged only (no popup,
   repeat budget untouched; normal popup still fires at 2 s if the fault lasts). While
-  the popup is visible (stored id live) or a call is still outstanding (including past
-  its call timeout), a rejected open sends nothing. If the initial send at 2 s failed
-  (no daemon or error reply), the next rejected open tries to show it without using up
-  the repeat budget until one is confirmed shown. Once confirmed shown and gone (closed
+  the popup is visible or its call has no answer yet, a rejected open sends nothing. If
+  the initial send at 2 s failed (no service or an error), it is tried again every 30 s
+  without using up the repeat budget. Once confirmed shown and gone (closed
   or expired), the first rejected open sends it once more; a second rejected open in
   the same fault is logged only.
 - **Immediate per-press mic gate and idle controller:** a deliberate open is gated

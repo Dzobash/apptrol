@@ -11,11 +11,298 @@ feedback, [#31](https://github.com/Dzobash/apptrol/issues/31). The owner decisio
 2026-12-14 (route option A, OD-1 B, OD-2 A) are recorded under
 [Owner decisions](#owner-decisions-2026-12-14), and those of 2026-12-19 (how long the
 LED-12 warning stays) under
-[LED-12 warning lifetime](#led-12-warning-lifetime-decided-2026-12-19). Builds on ADR 0017
+[LED-12 warning lifetime](#led-12-warning-lifetime-decided-2026-12-19). **On 2026-12-27
+the owner replaced the sender's rules with a
+[simple version](#2026-12-27-simple-version); where another part of this record says
+something else, the simple version wins.** Builds on ADR 0017
 (one session-bus connection, godbus, `internal/desktop`), ADR 0015 (the mixer has
 no clock), ADR 0021 point 4, ADR 0024 (screen states), ADR 0051 (§3.1 microphone
 confirmation, LED-12 problem notification, menu) and `docs/requirements.md` MUTE-07;
 `docs/config.md` already reserves `[osd]` and allows `max_volume` up to 150.
+
+## 2026-12-27: simple version
+
+The first design tried to stay perfect while the desktop does not answer: several
+unanswered messages at a time, a table for late replies, a history of closed ids. Three
+full reviews of its code found 2, 9 and 9 blocking problems, each in a rare order of
+events. The owner decided to drop that goal: **while the desktop does not answer, a box
+shows nothing new.** That one limit makes most of the old rules unnecessary.
+
+After the first full review of the new code the owner changed two rules on the same day:
+a false "muted" is only closed, no longer replaced by "live" (rule 10), and Quit closes the
+feedback too (rule 12).
+
+**Owner decision of 2026-12-27: trust the ids of the specification.** Later reviews kept
+finding rare orders of events in which the service gives the id of a closed notification to
+another one at once. Apptrol no longer guards against that. The
+[Desktop Notifications specification](https://specifications.freedesktop.org/notification/latest/protocol.html)
+forbids it: a new id "will not be reused unless a `MAXINT` number of notifications have been
+generated", and a replacement keeps the id that it replaces. So an id belongs to one
+notification for good. The code gets simpler, and a lock always closes the last feedback
+that Apptrol knows (rule 9). The accepted risk: a desktop that breaks the specification
+could, in rare cases, leave an app name on the locked screen or hide a warning.
+
+On the same day the owner decided that the check for app names that look like commands
+stays as it is, and that the documents say it can miss some (see
+[Accepted limits](#accepted-limits)).
+
+**Words.** A *box* is one place on screen: at most one notification of Apptrol. A Notify is
+*open* from the moment it is sent until its answer arrives. The *service* is the program
+that shows notifications, the owner of `org.freedesktop.Notifications`.
+
+### The rules
+
+1. **Three boxes:** feedback (volume, mute, solo, … of all targets together), the audio
+   warning (LED-12) and the LED warning (ADR 0054). In the feedback box the newest result
+   replaces the one before, whatever its target.
+2. **One open Notify per box.** While it is open, only the newest wanted content of that
+   box is remembered: one value, no queue.
+3. **One decision at a time.** When the answer comes, Apptrol compares what is shown with
+   what is wanted, and then replaces, closes or does nothing.
+
+   ```text
+   App 40 %  ── Notify ─────────────► (open)
+   App 45 %, App 50 %, Game 10 %      only "Game 10 %" is remembered
+              ◄──────── answer: 7 ──
+   Game 10 % ── Notify, replaces 7 ─►
+   ```
+
+4. **No answer:** the box sends no further Notify until the answer arrives, the service's
+   owner changes or the session bus reconnects. No second try and no count. The log says
+   so once.
+5. **An error answer:** feedback is dropped. A warning is tried again every 30 s while its
+   problem lasts, or at once when a service appears. When the service disappears, or the
+   session bus does, every warning that is still wanted waits 30 s from then, whether it
+   was visible, had an open Notify or was waiting after an error. Only a service that
+   appears ends this wait early. Example: a service that crashes on the warning, and that
+   the warning's Notify starts, is started every 30 s and not without a pause.
+6. **No service:** Apptrol just sends, and the bus may start one. It does not ask
+   beforehand whether one can be started. The error that says there is none is logged
+   once per outage of the service.
+7. **The user closes a warning, or it expires:** the audio warning stays away until the
+   next outage. After a restart of the service or a bus reconnect, a warning whose problem
+   still lasts and that was not closed is shown again.
+8. **The problem ends:** its warning is closed. If the Notify is still open, it is closed
+   as soon as the answer comes.
+9. **The screen is locked, inactive or unknown:** the feedback box is closed, feedback that
+   still waits is dropped, and an open Notify is closed when its answer comes. This happens
+   at every step into one of these states, also from one of them to the next. Apptrol then
+   closes the last feedback it knows from the present service, also when that one was
+   already reported closed or already closed by Apptrol: one close too many does no harm.
+   New feedback then shows percentages and generic words without any name. Nothing is sent
+   again on lock or unlock. The warnings name nothing and are not touched.
+10. **Microphone "muted" only while confirmed,** checked again right before sending. If a
+    live reading comes while the box shows, or may show, that microphone as muted, the box
+    is closed; with an open Notify, as soon as the answer comes. This holds for any
+    microphone. If the box is known to show something else, nothing is sent. Apptrol never
+    names a microphone as live to correct a message.
+
+    ```text
+    "Mic A: muted" shown,  A is live                     → closed
+    "Mic A: muted" shown,  "App 40 %" sent,  A is live   → wait for the answer:
+                             answer 7 → "App 40 %" is on screen, nothing to do
+                             error    → "Mic A: muted" is still there, closed
+    ```
+11. **`enabled = false`** drops waiting feedback and sends none; the warnings still work.
+    Turning it on again never shows an old value.
+12. **Quit:** nothing new is sent after Quit has returned, and all three boxes are closed.
+    The feedback is closed as in rule 9, also when it seems gone. Quit waits for an open
+    Notify, so that it can be closed too, but takes about 200 ms at most, also with a silent
+    bus, a stalled write or a slow log.
+13. **Audio warning:** due 2 s after the audio is lost, urgency critical, never expires.
+    **LED warning:** normal urgency, the desktop's own expiry. A rejected microphone open
+    shows it again at most once per fault, and only when the earlier one was confirmed
+    shown and is gone.
+14. **KDE's native slots and the `native` key** move to a later release (OSD-02, OSD-03,
+    OSD-04, OSD-16, OSD-29).
+
+Details that follow from these rules:
+
+- An id counts only for the unique bus name that issued it. When the owner changes or the
+  bus reconnects, Apptrol forgets every id and every open Notify, and an answer from a
+  former owner is discarded. A call that was given up can still be answered by the service
+  that is there now: it went to the well-known name, or its own service is back. Then its
+  notification is always closed: the box has started again.
+- Anybody on the bus can send an answer. One from a program that was not asked changes
+  nothing: the call stays open for the real one. A call to a unique name counts as answered
+  only by that name. For a call to the service, the bus itself
+  may only send errors, such as "no answer" or "no such service".
+- When an answer gives a box another id than the last known one, the old notification is
+  closed once more, also if it was already reported closed or already closed by Apptrol. It
+  can still be on screen, because a report can be late and about older content:
+
+  ```text
+  5 is on screen ── Notify "App 45 %", replaces 5 ─►
+                 ◄─ answer: 5 ─            "App 45 %" is on screen as 5
+                 ◄─ late report: 5 closed  this was the content before "App 45 %"
+                 ── Notify "App 50 %", replaces 0 ─►
+                 ◄─ answer: 6 ─
+                 ── close 5 ─►             only "App 50 %" stays
+  ```
+
+  So Apptrol often sends one close too many, for example for each new volume message after
+  the last one has expired. The service ignores it.
+- For the same reason a "muted" that was reported closed counts as "may show" in rule 10,
+  until Apptrol itself has closed it.
+- An id belongs to one notification for good. Only a replacement keeps the id of the one
+  before.
+- When the answer to a feedback Notify that must not stay arrives (locked, Quit, a false
+  "muted"), the id that it names is always closed, whatever was reported or sent before.
+  Apptrol's own close can overtake the replacement, and the service then shows it again:
+
+  ```text
+  5 is on screen ── Notify "App 45 %", replaces 5 ─►  (open)
+  screen locks   ── close 5 ─►  the service handles this one first
+                 ◄─ answer: 5 ─  "App 45 %" is on screen again as 5
+                 ── close 5 ─►  gone
+  ```
+- A close that is reported while a feedback Notify is open can be about the old or the new
+  content. The feedback then counts as visible.
+- A warning is never a replacement, so its id is always new. A close reported for that id is
+  a close of that warning, also when it arrives before the answer. For this, Apptrol
+  remembers the newest 64 closes while a warning's Notify is open. If the warning's close
+  is an older one, the warning counts as visible.
+- A close asks for no answer: the service reports what it closes, and nothing else about it
+  matters.
+- Feedback from a time without a session bus is not kept: it would be old news.
+- Quitting drops feedback that still waits. From then on Apptrol only closes: what must
+  not stay, such as a warning whose answer comes late.
+- The two decisions of 2026-12-26 stay. A late audio warning stays on screen while its
+  outage lasts: with one open Notify there is no second copy it could compete with. And
+  quitting closes the audio warning.
+- The log never holds up the sender. Records wait for a writer of their own, at most 64;
+  what does not fit is counted. When Apptrol ends, the last records can be missing.
+
+### Details settled by the review of 2026-12-27
+
+The first full review of the service's part found places where the screen said more than
+Apptrol knew, or said it too late. These details follow from the rules above:
+
+- **The screen's state goes straight to the display.** The session watcher hands it over
+  first, then logs it, then queues it for the mixer. The display gets it from nowhere else:
+  an older "unlocked" in the queue could undo a newer lock.
+
+  ```text
+  logind: locked ──► display (at once) ──► log ──► event queue ──► mixer
+  ```
+
+- **From a sign to the answer, the screen counts as not unlocked.** When logind reports a
+  change of the session or the connection breaks, the display hears `unknown` at that
+  moment, even while the watcher is still busy. Reading the state takes several calls, and
+  each can take seconds: `locked` goes to the display as soon as `LockedHint` says so,
+  before `Active` is read, and an "unlocked" that a newer sign has overtaken is not passed
+  on. The launchers and the log follow only the finished read, as before (LAUNCH-13).
+
+  ```text
+  sign ──► display: unknown ──► LockedHint=true ──► display: locked ──► Active ──► log, mixer
+  ```
+
+- **Close first, log afterwards.** This also holds for Quit, and for the audio warning when
+  the service handles the end of an outage.
+- **"Muted" needs something that is muted.** An app without a stream, a missing device and
+  a mute that failed show "muting…". A later press that writes nothing new does not change
+  that: the service tells the mixer about a failed mute. Unmuting something that is not
+  there, or whose change failed, shows nothing.
+- **The mixer decides whether an outcome is true, and keeps asking.** It remembers the last
+  outcome that it told. The service first carries out the changes, tells the mixer which
+  ones failed (`ActionFailed`), and then shows the outcome as it is by then. So only
+  failures of what the outcome is about count: an app's failed volume does not hide
+  "Microphone: live". After every later event the mixer checks the outcome again. Once it
+  is not true any more, the display drops it if it still waits. One value is enough, because
+  the feedback box remembers only one (rule 2). A message that was sent expires by itself,
+  except for rule 10. What a launcher did stays true and is never dropped this way.
+
+  ```text
+  M ── "muting…" waits behind an open Notify ── M again: not muted ── dropped, never sent
+  ```
+- **During talk-over** the display shows the lowered percentage, because that is what is
+  heard.
+- **Play and Pause wait for the player's report**, for 2 s at most. The first "playing" or
+  "paused" that the player reports is shown, whichever it is, and ends the wait. It also
+  ends when the command was not sent at all, when the player or the session bus goes, and
+  at a reload. A refusal is only logged. MPRIS does not say which report or refusal belongs
+  to which command, and matching them went wrong in each new order of events. Without
+  matching, the screen shows only what the player really reported. The service keeps the
+  time, and the timer of an older wait never ends a newer one.
+- **A launcher `name` that cannot be shown** gives the generic text, not the default name:
+  the user may have set it to hide that one. A warning at load names the button. The name
+  is checked as it is written, before spaces are trimmed: a line break at the end counts.
+- **An app's `Name` that looks like a path or a command line** gives the generic text too.
+  This check is best effort and can miss some (see [Accepted limits](#accepted-limits)).
+  A desktop file made by a script can hold its command there. Every Unicode space is read
+  as a plain one before that check, so a no-break or an ideographic space hides nothing
+  from it; the name that is shown keeps its own spaces.
+
+  ```text
+  hidden   /home/you/bin/tool --flag   ~/tool   KEY=value   tool -v
+           tool<U+00A0>--flag   ssh user@example.com   echo sample | tool   tool > out
+           first; second
+  shown    TCP/IP Monitor   Audio / Video   LibreOffice - Writer   GIMP 3.0
+           Rock & Roll   AT&T Tool   Mail @ Work   Files (Beta)
+  ```
+
+### What they replace
+
+| Before | Now |
+|---|---|
+| one queue and one id per target, plus a queue cap | one feedback box, one remembered value |
+| a timeout ends the wait; retries; up to four open audio warnings | one open Notify, no retry without an answer (rule 4) |
+| the reply table with marks, own-close entries, outage numbers and timeout counts | one comparison when the answer comes (rule 3) |
+| "activatable" is told apart from "unavailable" beforehand | just send; the error says it (rule 6) |
+| on lock: queued feedback goes out without names, and each closed one is sent again without its name | on lock: closed and dropped, nothing sent again (rule 9) |
+| a rejected microphone open retries an LED warning that was never shown | the 30 s retry of rule 5 does that |
+| KDE native slots as an opt-in now | a later release (rule 14) |
+
+### Accepted limits
+
+- A call that has already started when the screen locks or Apptrol quits still goes out,
+  and may show a name until its answer comes.
+- If the service shows a notification but Apptrol gets an error for it, or never an answer,
+  Apptrol does not learn its id and cannot close it. A name in it can stay, also on a locked
+  screen, until the service or the user closes it.
+- The log is not rebuilt for this. A log that hangs still holds up whoever writes to it,
+  and with it what comes next: the event loop, the session watcher and the audio adapter.
+  So it can delay the closing of the audio warning at the end of an outage, a return to
+  "unlocked", and the start of Quit's work if the event loop hangs at that moment. The same
+  holds for the watcher while the event queue is full. A lock is never delayed: the display
+  hears of it as soon as the signal arrives.
+- After Play or Pause, a change that somebody makes elsewhere within 2 s is shown as well.
+  It is what the player reports, so it is true.
+- Feedback that waits behind an open Notify is dropped at a reload of the configuration,
+  also if it is still true.
+- Apptrol does not follow volume changes that others make on a microphone or an output. A
+  percentage of one that still waits can be out of date by the time it is sent.
+- An app's name that holds a folder-like word, such as "TCP/UDP/ICMP", gives the generic
+  text; the launcher's `name` can show it.
+- The check of a desktop file's `Name`, and that of a program's file name, is best effort.
+  It can miss a command line without any sign of one, such as "ssh example.com" or
+  "tool s3cret". This is accepted, because the desktop's own app menu shows the same `Name`
+  and Apptrol shows it only on an unlocked screen. The launcher's `name` replaces it.
+- While the desktop does not answer, that box shows nothing new. For the audio warning
+  this is one narrow exception to "never withheld": behind a service that left it
+  unanswered, a later outage's warning waits too.
+- After a crash of Apptrol the audio warning stays on screen until the user closes it.
+  When the service answers only after Quit has given up waiting, what it shows stays, too.
+  Quit also waits for a call that was given up after a change of the service, if the
+  present service may have got it. If a former one got it, no answer comes, and Quit takes
+  its whole 200 ms.
+- A service that breaks the specification and gives the id of a closed notification to
+  another one can leave a name on the locked screen or hide a warning.
+- If more than 64 notifications are reported closed while a warning's Notify is open, and
+  the user's own close of it is an older one, the warning counts as visible: it can come
+  back after a restart of the service, and the LED warning is not shown again on a rejected
+  microphone open. Apptrol never guesses that a warning was closed.
+- A program that gives up the name of the service but keeps running keeps what it showed:
+  Apptrol has forgotten those ids (OSD-18).
+- D-Bus says who answered a call: the bus puts the sender into every answer, and Apptrol
+  checks it. It does not say on the way who will get a call to the well-known name. If the
+  service changes meanwhile, Apptrol gives the call up, as it cannot know whether an answer
+  will come. It remembers one such call per box to close its notification later. If the
+  service changes again before that answer, the notification of the older call stays.
+- All writers share one connection (ADR 0017), so a session-bus socket that accepts nothing
+  more blocks each of them. `Quit` still returns after its 200 ms, but `Bus.Run` waits for
+  the display's goroutine, and that one can hang in a write. If the socket never accepts
+  anything again, `Bus.Run` does not return. ADR 0053 accepts the same for the tray icon.
 
 ## Context
 
@@ -75,7 +362,8 @@ is its first `org.freedesktop.Notifications` client.
    value; after `NotificationClosed(id, reason)` (1 expired, 2 dismissed, 3
    `CloseNotification`, 4 undefined) the id is invalid, and after a daemon restart
    (the name's owner changes) it may name a different notification — so the sender
-   forgets the id in both cases and sends `replaces_id = 0` next (rules below). The
+   sends `replaces_id = 0` next in both cases. (Since 2026-12-27 a lock still closes the
+   last id of the present service, rule 9.) The
    hints table has no `value` hint (vendor-prefix rule). In practice mako documents
    `value` 0–100, dunst and swaync draw a bar from an INT32 `value` hint (tags and
    lines under Sources); GNOME Shell's daemon ignores `value`, and stock Plasma's
@@ -87,10 +375,11 @@ is its first `org.freedesktop.Notifications` client.
    critical (`messageTray.js` L943; `bannerBlocked` L855–880). An **unowned** name
    can still be D-Bus activatable — mako ships `fr.emersion.mako.service.in` with
    `Name=org.freedesktop.Notifications` (v1.10.0), so the first `Notify` may activate
-   it; "activatable" (in `ListActivatableNames`, not owned) is not "unavailable" (in
-   no list); only the second is an outage.
+   it. Apptrol does not ask beforehand; the bus's error says when there is none.
 
-4. **Routing and rendering contract** — no call can prove rendering (fact 1), so the
+4. **Routing and rendering contract** *(the native route is planned for a later release,
+   rule 14 of the [simple version](#2026-12-27-simple-version); until then everything
+   uses the default route)* — no call can prove rendering (fact 1), so the
    **notification is the default route** for every event; the native KDE slots are a
    config opt-in (`[osd] native = true`) used per target only where the slot can
    carry the whole event. The output and mic slots take no label, so they carry the
@@ -127,7 +416,7 @@ is its first `org.freedesktop.Notifications` client.
    "<target>: 0 %" with `value` 0; the muted icon/word is reserved for a confirmed
    mute. (The one native call at an unmuted 0 % is the mic correction — a `showText`,
    a text slot, sent when Apptrol's last native call was its own "Microphone Muted",
-   under Rules.) Above 100, app and mic targets use the
+   OSD-16.) Above 100, app and mic targets use the
    notification (their slots cap at 100); only the two-argument output slot can show
    it; the 0 %, 150 % and disabled-OSD trials check the chosen route.
 
@@ -146,7 +435,7 @@ failed audio write. The feedback event carries three separate facts:
 Mapping: v > 0 → the target's route with v; unmuted 0 → "<target>: 0 %" on the
 notification route only — never a native volume slot, never the muted icon (the
 mic correction — a `showText` sent when Apptrol's last native call was its own
-"Microphone Muted" — is the one exception, under Rules); confirmed mute
+"Microphone Muted" — is the one exception, OSD-16); confirmed mute
 → "<target>: muted"; unconfirmed → "<target>: muting…"
 (never "Muted" for a mic before §3.1 confirms). A failed M write shows "muting…" till
 a later write or read confirms.
@@ -184,7 +473,7 @@ mode**, `isMediaButton` in `internal/mixer/mediakeys.go`); OD-1 B's redaction ne
   list is a wrapper for the label too; docs/config.md's examples follow that helper. The unlocked default
   shows this file name; the launcher's `name` is the safe override when even the file
   name says too much (Privacy and safety). The command line and its arguments are
-  never shown: they can hold paths or secrets. For a command, "Started" means only
+  never a source of the text: they can hold paths or secrets. For a command, "Started" means only
   that the program was started, not that the macro did what it should.
 - **Transport and R:** the player's resulting state, "<player>: playing" / "paused";
   Stop / Next / Previous may not change playback, so they show as the command sent.
@@ -203,310 +492,59 @@ mode**, `isMediaButton` in `internal/mixer/mediakeys.go`); OD-1 B's redaction ne
 
 ```text
 mixer outcome (volume, confirmed mute, solo, transport, launcher, menu, problem,
-        or blocked by a gate)  │  coalesced per control (service.Coalesce, CTRL-07)
+        or blocked by a gate)
         ▼
 OSD sender in internal/desktop (shared session bus, ADR 0017)
-        │  bounded per-target queue, one call in flight (rules below)
-        ├─ org.kde.plasmashell, /org/kde/osdService  (KDE; opt-in, signature per owner)
-        └─ org.freedesktop.Notifications.Notify      (default route, and non-KDE)
+        │  three boxes, one open Notify each (simple version, rules 1 to 3)
+        └─ org.freedesktop.Notifications.Notify
+           (later, as an opt-in: org.kde.plasmashell, /org/kde/osdService)
 ```
 
 ## Rules the implementation must meet
 
-- **Microphone "Muted"** is shown only while ADR 0051 §3.1's confirmation holds for
-  the device the column's control owns (default mic or fixed match, INPUT-09) and the
-  current mute request, re-checked right before the call is sent; a read showing that
-  device live withdraws it whatever its age. Withdrawal while "Muted" is visible
-  corrects the screen on the route that showed it: a notification is replaced with
-  its stored `replaces_id`. If the "Muted" `Notify` has not been answered yet, the
-  correction waits as that target's newest queued entry (one call in flight per
-  target) and goes out as soon as the reply arrives, with the id the reply
-  stored. If the "Muted" call passes its timeout first, the correction goes out at
-  once: with the target's stored id when it has one (the "Muted" call updated that
-  id, so its late reply returns the same id and row 2 keeps it, now showing the
-  correction), or with `replaces_id = 0` when it has none (the "Muted" call is then
-  marked, and row 4 closes its copy when its reply comes). Either way, after the
-  reply only the corrected text is on screen. This relies on the daemon applying
-  one connection's calls in the order it receives them, as every daemon named in
-  this record does (it handles calls one at a time); a daemon that reorders them
-  can briefly show the older text — a documented residual limit that never
-  concerns names, because OD-1 entry withdraws every id on lock. A native "Microphone Muted" popup (default mic only,
-  fact 4) is always corrected with **one** `showText` carrying the live text (e.g.
-  "Microphone: live, 40 %" or "Microphone: live, 0 %"), whatever the live level and
-  on every Plasma version: a text slot cannot read 0 as muted and has no 100 % cap.
-  It is sent whenever Apptrol's last native call was its own "Microphone Muted" —
-  with no time limit, because Apptrol cannot know how long the shell keeps the popup
-  up. If that popup had already timed out, the correction simply opens a fresh,
-  correct popup; that costs nothing. `hide()` is not used for this correction: the
-  mic popup names no app, and the corrected text is what the user needs.
-  *Test:* the fake audio server shows the owned device live while a mute update is
-  pending and while "Muted" is visible; what the fake backend shows after the live
-  read is not "Muted". With a native "Microphone Muted" as Apptrol's last native call
-  and a live read at 0 %, at 40 % and at 120 %, the fake (≤ 6.6 and ≥ 6.7 alike)
-  receives `showText` with the live text — never `microphoneVolumeChanged` and never
-  `hide()` for the correction.
-- **An unmuted 0 % never uses a native KDE volume slot.** The output and mic slots read
-  `percent <= 0` as muted and the app slot `percent == 0` as "<player> Muted"
-  (fact 1), so an unmuted 0 % on any target — output, mic or app — is sent only to
-  the notification as "<target>: 0 %" with `value` 0. **One exception:** the
-  correction of a native "Microphone Muted" popup (previous rule) uses `showText` —
-  a text slot, not a volume slot, so it cannot read 0 as muted; the ordinary 0 %
-  feedback for that event still goes to the notification. *Test:* an unmuted mic at 0 %
-  with `[osd] native = true` goes to `Notify`, never to `microphoneVolumeChanged`.
-- **Notification IDs are scoped per target and per daemon owner, and every reply is
-  handled by one table.** A stored `replaces_id` is valid only for the target it was
-  stored for and only for the unique bus name that issued it while that name still
-  owns `org.freedesktop.Notifications`; a non-zero `replaces_id` is sent only to that
-  unique name, never to the well-known name. The sender forgets a stored id when
-  `NotificationClosed(id, reason)` arrives for it from the owning unique name, and
-  forgets **all** stored ids on an owner *replacement* — `NameOwnerChanged` with a
-  non-empty old owner and a different new owner (e.g. a daemon restart) — or a
-  session-bus reconnect; the next send then uses `replaces_id = 0`. An *initial
-  activation* — `NameOwnerChanged` from no owner to a new owner, which the first
-  `Notify` on a D-Bus-activatable daemon produces (fact 3) — is not a replacement
-  and changes nothing for the call in flight. Replies and `NotificationClosed`
-  signals are matched to the unique name that sent them; a signal from a unique name
-  that does not own the well-known name is ignored.
+The sender's rules are those of the [simple version](#2026-12-27-simple-version). The long
+rules that stood here until 2026-12-27 (per-target queues and ids, the reply table, the
+LED-12 delivery check) are gone; the git history has them. What stays beside the simple
+version:
 
-  A `Notify` is **outstanding** from the moment it is sent until its reply arrives,
-  its owner is replaced or the bus reconnects — its call timeout does not end it,
-  because a reply can still come. While a call is outstanding the sender remembers
-  the ids its owner reports closed, each with its close reason. Four events **mark**
-  outstanding calls, and nothing else does:
-  - entering `locked`/`inactive`/`unknown` marks every outstanding call except the
-    LED-12 warning's, named or not (OD-1 B, entry item 3);
-  - the LED-12 warning stopping being due marks every outstanding LED-12 call;
-  - the LED-12 warning becoming **closed** marks every outstanding LED-12 call of
-    the current outage (Rules, LED-12);
-  - sending a newer call for the same target marks that target's older outstanding
-    calls.
+- **Microphone "muted"** means ADR 0051 §3.1's confirmation for the device the column's
+  control owns (default mic or fixed match, INPUT-09) and the current mute request.
+- **An unmuted 0 % is a level,** shown as "<target>: 0 %" with `value` 0, never as muted.
+- **The LED-12 warning is never suppressed:** not by a screen state, not by a missing bar
+  and not by `[osd] enabled = false` (owner decision 2026-12-14: it is a safety warning,
+  not a volume popup). Its text names no app, target or device ("Audio server not
+  reachable"). It is the only notification of this record with **urgency critical** (the
+  `urgency` hint, byte 2) and **`expire_timeout = 0`**: the spec says critical
+  notifications should not expire automatically, Plasma sets their timeout to 0, and GNOME
+  Shell gives a critical banner no timeout and shows it also while the desktop is busy or
+  fullscreen (Sources). Desktop policy still decides what is visible, such as Do Not
+  Disturb. If a rule here were read to conflict with ADR 0051, ADR 0051 wins. The one
+  exception, an unanswered Notify, is an accepted limit above.
+- **The user closing the warning is not suppression** (owner decision 2026-12-19,
+  [LED-12 warning lifetime](#led-12-warning-lifetime-decided-2026-12-19)).
+- **The sender never blocks the event loop:** a report of the service is work in memory
+  only. It never waits for the bus or the log.
 
-  **Every reply** (id N from owner O for target T) is handled by the first matching
-  row — there is no other reply rule in this record:
+**For the later release with KDE's native slots** (OSD-02 to OSD-04, OSD-16, OSD-29):
 
-  | # | when | then |
-  |---|---|---|
-  | 1 | O no longer owns the name, or the bus reconnected | discard |
-  | 2 | N is an id currently stored by O for any target | nothing — N already names a live, wanted notification; a stale reply never closes it |
-  | 3 | O reported N closed while this call was outstanding | nothing is stored or closed; for an LED-12 call of the current outage this sets **closed** (unless Apptrol closed N itself) before the LED-12 check runs |
-  | 4 | the call is marked | `CloseNotification(N)` once, sent to O; then forgotten |
-  | 5 | otherwise | store N for T |
-
-  *Test:* one fake-daemon case per row; a daemon that shows the notification before
-  returning its ID; the first `Notify(0)` activating an activatable daemon with
-  `NameOwnerChanged` (no owner → owner) arriving before the reply — stored (row 5),
-  the next `replaces_id` goes to that unique owner; `NotificationClosed` for a stored
-  id (the next `Notify` sends 0); two updates sent with the same live id, the first
-  timing out and replying after the second — the late first reply closes nothing
-  (row 2); a reply after its call timed out with nothing newer sent — stored (row 5);
-  a named call that timed out, then a lock, then its reply — closed (row 4); a
-  name-free `Notify(0)` unanswered at lock — marked too, its late reply closed (row
-  4) and one fresh redacted copy sent if still relevant (item 5); a
-  named update re-using a stored redacted id, then a lock before its reply — the id
-  is withdrawn on entry (OD-1 entry item 2), so the reply is not kept by row 2; a
-  named launcher result, then a name-free update to the same id that fails, then a
-  lock — the id is withdrawn (item 2 withdraws every stored id); a still-relevant named
-  `Notify(0)` shown by the daemon but unanswered at lock — one redacted copy is sent
-  (item 5) and the named one closed when its reply comes (row 4); LED-12 call A
-  timed out, retry B stored, B dismissed, then A's reply — row 4 closes A and the
-  warning is not sent again (B's dismissal **closed** it for this outage); LED-12
-  call A timed out, retry B stored, B dismissed while A has not replied — nothing
-  is sent, and A's late reply is closed by row 4; A timed out, retry B errors, then
-  A's reply after its own `NotificationClosed` during the error delay — closed:
-  nothing is sent, also after the 30 s delay ends; a named update to stored id N times out, a newer name-free update to
-  N is answered, the screen locks, then the named reply comes — N is withdrawn on
-  entry, one redacted copy is sent, the named reply is closed (row 3 or 4) and only
-  the redacted copy remains; a lock during an outage leaves the LED-12 warning and
-  its calls untouched; LED-12: timeout, error, 30 s delay,
-  timeout — the check sends again (the error reset the count); a "Muted"
-  notification shown before its reply, then a live read — after the reply only the
-  corrected text is shown, in three cases: the reply comes within the timeout; it
-  comes after the timeout and the target had **no** stored id ("Muted" was a
-  `Notify(0)`: the correction is a new notification and row 4 closes the old copy);
-  it comes after the timeout and the target **had** stored id N ("Muted" updated
-  N: the correction re-uses N and row 2 keeps N); an
-  LED-12 retry stored, then the earlier call's reply after its own
-  `NotificationClosed` — row 3 sets **closed**, and the stored retry is closed too; two timeouts, then an
-  owner replacement in the same outage — the warning is sent to the new owner; a
-  `NotificationClosed` from a non-owner unique name ignored; a reply racing an owner
-  replacement (owner A → owner B) discarded (row 1), all stored ids forgotten and the
-  next `Notify` uses 0; a new owner that would reuse a stored id's value (never sent
-  to it).
-- **The LED-12 outage notification is never suppressed.** No rule in this record may
-  drop, withhold or silence it: not a screen state, not a missing bar or daemon
-  route, and not `[osd] enabled = false`
-  (owner decision 2026-12-14: it is a safety warning, not a volume popup). ADR 0051's LED-12 requires this notification; if any rule here were read to
-  conflict with ADR 0051, ADR 0051 wins — this record says so explicitly and does not
-  amend ADR 0051. The bounded queue never drops it: the warning has its own slot
-  outside the per-target cap and is delivered ahead of queued volume entries. If no
-  daemon owns or can be activated under `org.freedesktop.Notifications` when it is
-  due, the `no notification daemon` warning is logged once per outage. Its text names
-  no app, target or device (e.g. "Audio server not reachable"), so OD-1 B has nothing
-  to redact: it is the same while `locked`/`inactive`/`unknown` and `unlocked`, and a
-  screen-state change neither withdraws, replaces nor re-sends it. It is the only
-  notification of this record sent with **urgency critical** (the `urgency` hint,
-  byte 2) and **`expire_timeout = 0`** (never expire): the spec says critical
-  notifications should not expire automatically, Plasma sets a critical
-  notification's timeout to 0, and GNOME Shell gives a critical banner no timeout,
-  and shows it even with the banner setting off or while the desktop is busy or
-  fullscreen (Sources). Desktop policy still decides what is visible: Plasma's Do
-  Not Disturb can hold critical popups back, and GNOME hides banners while its
-  banner area is blocked. Volume, mute and launcher
-  feedback keep the default urgency. **The user closing it is not suppression**
-  (owner decision 2026-12-19, [LED-12 warning lifetime](#led-12-warning-lifetime-decided-2026-12-19)):
-  no Apptrol rule drops it, but once the user has closed it — or the daemon expired
-  it anyway — it stays away until the next outage. The warning follows ADR 0051's
-  outage lifecycle as one state, **due** or not, plus one flag, **closed**; every
-  reply to one of its calls is handled by the reply table above:
-  - **Outage numbers.** Each outage that becomes due gets a new number, and every
-    LED-12 call remembers the number it was sent in. Calls and copies of an earlier
-    outage are only cleaned up (rows 1–4, the withdrawal): nothing about them — a
-    reply, a `NotificationClosed`, an error or a timeout — changes **closed**, the
-    error delay or the timeout count of the current outage;
-  - it becomes **due** after the first `AudioLost` and 2 s without an `AudioSnapshot`,
-    and is sent then with `replaces_id = 0`; **closed** starts false, no error delay
-    runs and the timeout count is 0 — the first send of a new outage ignores the
-    gates of an earlier one;
-  - **closed** becomes true when the owning unique name reports a copy of the
-    current outage closed and Apptrol did not close that id itself, whatever the
-    reason (1 expired, 2 dismissed, 3 closed by another caller, 4 undefined): either
-    a `NotificationClosed` for a stored id; row 3 of the reply table — a close
-    reported before its call's reply; or a `NotificationClosed` with reason 1, 2 or
-    4 for an own-close entry of the current outage — a dismissal that won the race
-    against Apptrol's close. It is set before the check below runs. The ids Apptrol
-    closes itself (row 4, the sibling close below and the withdrawal) are remembered
-    as own-close entries with their owner and outage number until their
-    `NotificationClosed` arrives; an owner
-    replacement or a session-bus reconnect forgets them, with every stored id; an
-    entry is also dropped when `CloseNotification` for it returns an error (the
-    copy was already gone, so no signal will come) and when row 5 stores that id
-    again for that owner. A close remembered by an outstanding call records whether
-    it was Apptrol's own at the moment it arrived, so row 3 can still tell after the
-    entry is dropped. For such an id only reason 3 (closed by a `CloseNotification` call) counts as
-    Apptrol's own close: a dismissal that wins the race against Apptrol's close
-    arrives with reason 2 (or 1, 4) and is a real close. Once
-    true, **closed** stays true for the rest of the outage — an owner replacement, a
-    daemon appearing, a lock or a session-bus reconnect does not clear it;
-  - when **closed** becomes true, Apptrol also closes the warning's other copies: a
-    stored copy gets `CloseNotification` and its id is forgotten at once, and every
-    outstanding call of the outage
-    is marked, so its late reply closes its copy (row 4). A retry shown next to the
-    dismissed copy does not stay on screen;
-  - a copy whose id never arrives (its daemon never replies) cannot be matched:
-    `NotificationClosed` carries only an id and a reason, so closing that copy
-    cannot set **closed**, and a `NotificationClosed` for an id Apptrol does not
-    know resets nothing;
-  - while due and not closed, it must be **delivered**: a copy stored with, or a
-    call in flight to, the current daemon. Whether the daemon shows it is desktop
-    policy (Do Not Disturb, banner rules), which Apptrol cannot see. **One check**
-    enforces delivery, and
-    it is the only place that re-sends the warning. It runs after every event that
-    touches the warning — a reply (any row of the table), a `NotificationClosed` for
-    it, a call error, a call timeout, an owner change, a daemon appearing, the
-    daemon's owner read after a session-bus reconnect, or the error delay ending —
-    and sends it with `replaces_id = 0` when **all** of these
-    hold:
-    1. it is due;
-    2. it is not **closed**;
-    3. it has no stored id;
-    4. no call for it is **in flight** — a call past its timeout no longer counts
-       here (its reply is still handled by the table when it comes, and row 4 closes
-       that copy if a newer one was sent);
-    5. no **error delay** is running — after a call error the daemon showed
-       nothing, and the next send waits 30 s;
-    6. fewer than two calls to the current owner have **timed out in a row** — the
-       count is reset by any reply from that owner to a call of this outage —
-       success **or error**, since both prove it answers — by a
-       `NotificationClosed` from it for an id of this outage (stored, or an
-       own-close entry of this outage), and by a new owner;
-       when the limit is reached the `notification not sent` line is logged.
-    This covers a copy closed by row 4, an owner replacement (a daemon restart
-    loses its copy: the warning is sent to the new owner, unless it was closed), a
-    daemon that appears when none was reachable, and a session-bus reconnect: once
-    the daemon's owner is read on the new connection, the check runs — an
-    already-owned daemon sends no `NameOwnerChanged`. Its own initial activation is
-    not a reason to send: its call is still in flight. Residual limits, documented:
-    a daemon that shows the warning but never replies leaves at most two copies on
-    screen, which Apptrol cannot close or match — the user closes them, and that
-    does not set **closed**, so an owner replacement still sends one; a new owner
-    does not prove the old copy is gone — GNOME Shell keeps its notifications in the
-    shell while its D-Bus side is a separate process, so a restart of that process
-    can leave the old copy on screen next to the new one, and Apptrol, having
-    forgotten its id, cannot withdraw it; a daemon that accepts the call but shows
-    nothing (fact 3) cannot be detected;
-  - it stops being due only when an `AudioSnapshot` ends the outage; then it is
-    withdrawn: `CloseNotification` with its stored id, owner-scoped, the id forgotten
-    at once, and its
-    outstanding calls are marked, so a reply that comes later closes its copy
-    (row 4). This is the only withdrawal. **closed** is reset, so the next outage
-    sends a new warning.
-  The lasting signal for the rest of a closed outage is the status tray icon
-  (ADR 0053). This rule does not depend on it: Apptrol cannot tell whether a tray
-  icon is visible (plain GNOME has none), so the warning behaves the same with or
-  without one.
-  *Test:* while `locked`, an audio outage on an all-microphone layout still opens the
-  notification, with the same text as unlocked; locking and unlocking during an
-  outage send nothing for it; with `[osd] enabled = false` and a daemon available it
-  still opens; it is sent with the `urgency` hint 2 and `expire_timeout` 0, and no
-  other notification of this record is; under queue pressure (slow daemon, full
-  queue) it is still delivered; with no daemon at all it is logged once per outage
-  and sent when one appears; its own `Notify(0)` activating the daemon yields exactly
-  one notification, not two; delivered, then the daemon restarts during the same
-  outage: it is re-sent to the new owner; delivered, dismissed (reason 2), then the
-  daemon restarts during the same outage: nothing is sent; delivered and expired
-  (reason 1): nothing is sent for the rest of the outage; a copy Apptrol closed by
-  row 4 sets nothing, and the warning is still shown; closed, then the outage ends
-  and a new one starts: a new warning is sent; an `AudioSnapshot` withdraws it; an
-  `AudioSnapshot` arriving before the first reply closes that notification once the
-  reply arrives, also when that first call activated the daemon; a daemon that shows
-  it and sends `NotificationClosed` before its reply: closed, no re-send (row 3); a
-  daemon that answers with an error gets a re-send every 30 s and ends with one
-  notification once it accepts; a daemon that shows nothing and never answers gets
-  exactly one re-send, then the log line; a daemon that shows it and never answers
-  ends with at most two copies; outage 1's copy closed before its reply, outage 1
-  ends, outage 2 becomes due, then the old reply arrives — row 3 matches but outage 2
-  stays not closed, and the old copy is not stored; a `NotificationClosed` for a
-  withdrawn copy of outage 1 arriving during outage 2 sets nothing; call A times out,
-  retry B is stored, A's late reply matches row 3 — **closed**, and B is closed with
-  `CloseNotification`; closed while a retry is outstanding — its late reply is closed
-  (row 4), not stored; an error in outage 1 leaves the 30 s delay running when
-  outage 2 becomes due — outage 2's first send goes out at once; a session-bus
-  reconnect during an outage with the daemon already owned — the check runs once the
-  owner is read, and the warning is sent unless closed; call A times out, retry B is
-  stored, A's late reply makes row 4 close A, and the user dismissed A first — reason
-  2 for A's own-close entry sets **closed** and B is closed too (reason 3 would set
-  nothing); an earlier outage's withdrawal losing the same race during a new outage
-  sets nothing; outage 2 has two timeouts, then outage 1's
-  withdrawal acknowledgement arrives — the count stays at two; a
-  `NotificationClosed` for an id Apptrol never learned (a copy whose call never
-  replied) leaves **closed** false and the count unchanged; `CloseNotification` for
-  a copy already gone returns an error and its own-close entry is dropped, so a
-  later copy that reuses the id is not mistaken for Apptrol's own close.
-- **Session-bus reconnect resets the sender:** on reconnect every stored notification
-  ID and pending reply is invalidated — a new bus can hand out the same textual
-  unique name. *Test:* a fake daemon on a new bus handed the same unique name; the
-  first `Notify` after the reconnect sends `replaces_id` 0.
-- **Daemon detection:** an unowned `org.freedesktop.Notifications` may be D-Bus
-  activatable (fact 3); the first ID-0 send may activate it — one call with the usual
-  timeout. "Activatable" is told apart from "unavailable" before an outage is logged,
-  once per outage. *Test:* a bus that lists the name as activatable but owns nothing,
-  then a bus that lists nothing.
-- **Bounded per-target queue:** at most one pending volume entry per target (latest
-  wins, the trailing edge delivers the final value) plus discrete results in order up
-  to a small fixed cap; on overflow the newest per target is kept. *Test:* two button
-  results and two faders behind one slow call, incl. volume notification then native
-  mute feedback under the opt-in.
-- **The sender never blocks the event loop:** calls go out asynchronously with the
-  MPRIS `callTimeout`; shutdown waits at most ~200 ms for the last update, as the
-  Status-line sender does (SVC-13). *Test:* a fast drag against a slow fake daemon
-  while the loop keeps answering.
+- An unmuted 0 % never uses a native volume slot: the output and mic slots read
+  `percent <= 0` as muted and the app slot `percent == 0` as "<player> Muted" (fact 1).
+- A native "Microphone Muted" popup (default mic only, fact 4) is corrected with one
+  `showText` carrying the live text (e.g. "Microphone: live, 40 %"), whatever the live
+  level and on every Plasma version, never with `microphoneVolumeChanged` or `hide()`. A
+  text slot cannot read 0 as muted and has no 100 % cap.
+- On lock, Plasma 6.7 and later can hide the popup with `hide()`; through 6.6 no slot can,
+  and it hides by itself after its timeout. `hide()` acts on the one shared shell OSD, so
+  it may hide another program's popup early.
+- These rules need a fresh look then: they were written for the old sender.
 
 ## Route: options and the owner's decision
 
 **Decided (owner, 2026-12-14): option A** — the desktop notification is the default
 route on every desktop (target name and actual percentage in the summary, `value`
 hint, scoped `replaces_id`), with the KDE native slots as an opt-in
-(`[osd] native = true`) routed per target as in fact 4. It reverses the order #31 and
+(`[osd] native = true`) routed per target as in fact 4 (moved to a later release on
+2026-12-27). It reverses the order #31 and
 the roadmap described ("KDE's native volume OSD when available, a desktop
 notification elsewhere"); the roadmap was updated on acceptance (2026-12-19) and #31
 gets a comment. It needs no new dependency (godbus only, ADR 0017), and keeps every
@@ -536,54 +574,12 @@ and the bar where the route supports one** (the native slot's bar, the `value` h
 where the daemon draws one); actions show as generic text ("muted", "volume",
 "solo") with **no app or target names**.
 
-**Entry behaviour into `locked`/`inactive`/`unknown` (exactly):**
-
-1. queued feedback is not dropped — it is sent redacted (the percentage and any
-   supported bar kept, names stripped);
-2. **every** stored id — named or not, except the LED-12 warning's (which names
-   nothing, Rules) — is withdrawn: `CloseNotification` to its owner, then
-   forgotten. Apptrol does not try to work out which notification may show a name:
-   closing all of them is simpler and safe, and costs at most a brief flicker when
-   item 5 re-sends a name-free one;
-3. every outstanding call except LED-12's — in flight, or past its timeout with its
-   reply still possible — is not cancelled (D-Bus has no cancel); entry marks it.
-   Since item 2 forgot every stored id, row 2 of the reply table cannot keep its
-   id (item 5's copies are new notifications with new ids): its reply is
-   discarded if its owner was replaced (row 1), stores nothing if its id is
-   already closed (row 3), and is otherwise closed once (row 4) — a harmless
-   second close when item 2 already closed the same id. Residual exposure,
-   documented: if no reply ever arrives and the call was a new notification
-   (`replaces_id = 0`), Apptrol never learns its id and cannot withdraw it; it
-   stays visible until it expires (on GNOME 47 the lock screen shows it,
-   `unlockDialog.js` L131–158);
-4. KDE native OSD withdrawal follows its version limits: through Plasma 6.6 no slot
-   can hide the OSD (`hideOsd` private, v6.6.0 `osd.h` L55–56) and it hides by itself
-   after its timeout (v6.2.0 `osd.cpp` L304–322); from Plasma 6.7 `hide()` is public
-   (v6.7.0 `osd.h` L50). `hide()` takes no caller or popup ID and acts on the one
-   shared shell OSD, so Apptrol can never prove the visible OSD is its own: another
-   program may have replaced it since, and the OSD's timeout is a shell setting
-   Apptrol cannot read. The rule therefore uses no time window and no notion of
-   which popup carries a name: on entry on ≥ 6.7, `hide()` is called once if
-   Apptrol sent **any** native call since the screen was last `unlocked` — it may
-   then hide another program's OSD early, an accepted, harmless cost — and not
-   otherwise. A native call still in flight on entry cannot be recalled (D-Bus has
-   no cancel): on ≥ 6.7 `hide()` is called once more when its reply or its timeout
-   comes; on ≤ 6.6 it stays visible until its timeout. While the screen is not
-   `unlocked`, native calls carry only redacted text (OD-1 B), so nothing later
-   needs hiding.
-   Residual exposure, documented: on Plasma ≤ 6.6 a named native OSD shown just
-   before locking stays up for its timeout (a few seconds) — users who want none
-   keep the default notification route (`native = false`).
-
-5. then, for every target touched by item 2 or item 3 — a withdrawn id or a
-   marked call — whose feedback is still relevant, **one** redacted copy is sent
-   with `replaces_id = 0`, whether or not the daemon had shown the named version
-   or the feedback already was name-free; its reply is stored by row 5 as usual.
-
-**On the way back to `unlocked`: nothing is re-sent retroactively** — a withdrawn
-notification stays withdrawn until a new event arrives. The LED-12 warning is not an
-exception: it names nothing, so locking never changed it and unlocking has nothing
-to restore (Rules).
+**Entry into `locked`/`inactive`/`unknown`, and the way back:** rule 9 of the
+[simple version](#2026-12-27-simple-version). The feedback box is closed, waiting feedback
+is dropped, and nothing is sent again on lock or unlock. (Until 2026-12-27 a copy without
+names was sent again on lock.) Residual exposure: a named notification whose answer never
+arrives stays visible until it expires (on GNOME 47 the lock screen shows it,
+`unlockDialog.js` L131–158).
 
 - **A. Suppress (rejected).** Cost: no feedback at all at the lock screen, though the
   audio controls still work there (ADR 0024).
@@ -591,8 +587,8 @@ to restore (Rules).
   notification's title and body on the lock screen (`unlockDialog.js` L131–158), so
   anyone at the desk could read app names.
 
-*Trial:* lock the screen with a named notification visible and another call in
-flight, on KDE and in the GNOME VM; unlock again and check that nothing is re-sent.
+*Trial:* lock the screen with a named notification visible, on KDE and in the GNOME VM: it
+goes away, and neither locking nor unlocking sends anything.
 
 **The LED-12 problem notification is kept, and never suppressed.** Accepted ADR 0051
 already requires a desktop notification for an audio outage when all eight columns
@@ -648,8 +644,8 @@ swaync) get the `value` hint.
   (ADR 0021).
 
 Qualification: the default route works wherever a daemon exists or can be activated;
-with none owning or activatable under `org.freedesktop.Notifications`, nothing is
-shown and the absence is logged **once** per outage.
+with none, nothing is shown, and the bus's error is logged **once** per outage of the
+service.
 
 ## LED-12 warning lifetime (decided 2026-12-19)
 
@@ -680,7 +676,8 @@ outage starts ──2 s──▶ warning shown (critical, never expires)
           stays away until     sent again to
           the outage ends      the new daemon
                           │
-     AudioSnapshot ───────┴──▶ withdrawn; the next outage shows a new one
+     AudioSnapshot ───────┴──▶ closed; the next outage shows a new one
+     or Apptrol quits
 ```
 
 - **Re-send after every dismissal (the previous rule, rejected).** Cost: a warning the
@@ -690,7 +687,8 @@ outage starts ──2 s──▶ warning shown (critical, never expires)
 
 ## Logging
 
-Following ADR 0016 and the ADR template; all records carry `apptrol.component=desktop`,
+Following ADR 0016 and the ADR template; all records but the one about a launcher's `name`
+carry `apptrol.component=desktop`,
 new attributes get a constant in `internal/logattr` and a row in
 `docs/log-attributes.md`. Under LOG-12 every error record carries a fixed
 `error.type` and `exception.message` with a **fixed local value**: D-Bus error names
@@ -700,19 +698,29 @@ to fixed text, everything else to one fixed `other D-Bus error`.
 
 | Level | Message | Attributes (besides layout, control, app id/name/type, `apptrol.button` where a button caused it, LOG-14) |
 |---|---|---|
-| info | `on-screen display route changed` | `apptrol.osd.route` (`kde_osd`, `notification`), `apptrol.osd.reason` |
-| debug | `on-screen event sent` (an acknowledged send; neither backend confirms visibility) | `apptrol.osd.event` (`volume`, `mute`, `solo`, `transport`, `launcher`, `menu`, `problem`), `apptrol.osd.route`, `apptrol.osd.value` |
-| debug | `osd call failed` | target, `error.type=osd_call_failed`, `exception.message` (fixed local value); the notification route is then tried |
-| debug | `notification not sent` | `error.type=notification_send_failed`, `exception.message` (fixed local value) |
-| warn | `no notification daemon` | `error.type=notification_daemon_missing`; once per outage, only when neither owned nor activatable |
+| debug | `on-screen event sent` (an acknowledged send; it does not confirm visibility) | `apptrol.osd.event` (`volume`, `mute`, `solo`, `transport`, `launcher`, `menu`, `problem`), `apptrol.osd.value` for a volume |
+| debug | `notification not sent` | `apptrol.osd.event`, `error.type=notification_send_failed`, `exception.message` (fixed local value); an error, or once for a Notify without an answer after 2 s |
+| debug | `notification service not known` | `error.type=notification_send_failed`; the bus refused to say who shows notifications, asked again after 30 s |
+| warn | `no notification daemon` | `error.type=notification_daemon_missing`, `exception.message` (fixed local value); once per outage of the service, when the bus answers that there is none and that it cannot start one |
 | debug | `notification closed; replaces id forgotten` | `apptrol.osd.notification_id`, `apptrol.osd.close_reason` |
-| info | `problem notification closed; not sent again this outage` | `apptrol.osd.close_reason`; once per outage, when **closed** becomes true |
+| warn | `on-screen log records dropped` | `apptrol.osd.dropped`; writing the log took too long, so this many of the records above are missing |
+| warn | `the launcher's name cannot be shown on screen; a text without a name is shown instead` | `apptrol.layout`, `apptrol.button`; at load, once per button, with `apptrol.component=config`; never the name |
+| info | `problem notification closed; not sent again this outage` | `apptrol.osd.close_reason`; the audio warning, when the user closed it or it expired |
+
+The first, second and fourth record are about one Notify. They name the layout, control,
+app and button of what that Notify carried, also when something newer was reported since.
+The two warnings belong to no control, so their records name none. The other records are
+about a notification's id or the service, not about a control.
+
+With the native slots, in a later release: `on-screen display route changed` (info),
+`osd call failed` (debug), `apptrol.osd.route` and `apptrol.osd.reason`.
 
 ## Configuration impact
 
-`docs/config.md` reserves `[osd]` for Phase 1.7. Two keys — `enabled` (bool, default
-`true`; #31 asks for a switch to turn the feedback *off*) and `native` (bool, default
-`false`; the decided opt-in of route A for the KDE native slots of fact 4).
+`docs/config.md` reserves `[osd]` for Phase 1.7. One key: `enabled` (bool, default
+`true`; #31 asks for a switch to turn the feedback *off*). The second one, `native` (bool,
+default `false`; the opt-in of route A for the KDE native slots of fact 4), comes with
+those slots in a later release.
 `enabled = false` switches off ordinary feedback only, never a problem notification
 (LED-12, ADR 0021 point 4, ADR 0051 §4; Owner decisions).
 One key outside `[osd]`: an optional `name` (string) on launcher buttons in
@@ -727,15 +735,17 @@ action ("muted", "solo", …):
 - a name configured in `config.toml` (an app, target or launcher `name`, chosen by
   the user);
 - unlocked only, for an `app` launcher without `name`: the app's name from its
-  desktop file (the `Name` key, e.g. "Discord");
+  desktop file (the `Name` key, e.g. "Discord"), unless it looks like a path or a
+  command line (best effort, see [Accepted limits](#accepted-limits));
 - unlocked only, for a `command` launcher without `name`: the program's file name
   (the last part of `command[0]`, never the folder or the arguments), or "Command
   started" for a wrapper.
 
-Never media titles, the player-supplied MPRIS `Identity`, command lines, file paths,
-hostnames or any secret — media titles are personal data (AGENTS.md §1). A desktop
-file's name or a script's file name can itself reveal something, so the launcher's
-`name` is the safe override for both defaults. While the screen is locked, inactive or unknown, OD-1 B decides what
+Never a source of the text: media titles, the player-supplied MPRIS `Identity`, and a
+launcher's configured command line, folders and arguments. Media titles are personal data
+(AGENTS.md §1). A desktop file's `Name` or a script's file name can itself reveal
+something, even a command line that the check misses, so the launcher's `name` is the safe
+override for both defaults. While the screen is locked, inactive or unknown, OD-1 B decides what
 may be shown: the percentage and any supported bar, never app, target or launcher
 names.
 
@@ -750,6 +760,9 @@ check (AGENTS.md §6) first — not proposed here.
 
 The private-bus fakes automate routing, signatures, races and the fallback — not real
 rendering; what a real look-and-feel draws is the desktop trials.
+
+*Everything about native slots, `native = true`, `showText` and `hide()` below belongs to the
+later release (simple version, rule 14).*
 
 **KDE hardware:**
 
@@ -768,15 +781,15 @@ rendering; what a real look-and-feel draws is the desktop trials.
    one), never "Muted" — it never uses a native volume slot (`<= 0` in the
    output/mic slots, `== 0` in the app slot, reads as muted there).
 5. Mic, failed write: "muting…", never "Muted" before §3.1 confirms for the owned
-   device; a lost confirmation (a fresh read shows it live) corrects or withdraws it;
+   device; a lost confirmation (a fresh read shows it live) closes it;
    with the opt-in, a "Microphone Muted" popup corrected by a live read (0 % and
    above 0 %) shows the `showText` live text.
 6. With the opt-in: a column on the default output → output slot; a column on the
    default mic → mic slot; a column with a fixed device match (e.g. a second, named
    microphone) → notification naming it, for its volume and its mute text alike
    (checks the route per target).
-7. `dbus-monitor` during a fast fader move: bounded coalescing, trailing edge
-   delivers the final value, no stacking.
+7. `dbus-monitor` during a fast fader move: one Notify at a time, the last one carries
+   the final value, no stacking.
 8. Vary ownership of the **bus name** `org.kde.plasmashell` (the interface name is
    `org.kde.osdService`): signature re-probed, fallback notification (text-only on
    stock Plasma — expected, unverified), one debug line.
@@ -787,60 +800,36 @@ rendering; what a real look-and-feel draws is the desktop trials.
    and the 2 s wait, withdrawn by an `AudioSnapshot`; LEDs and audio work.
 10. OSD disabled in the Plasma shell settings: the default route is unaffected; with
     `[osd] native = true` the native calls render nothing — the opt-in's trade-off.
-11. No daemon owning `org.freedesktop.Notifications`: if activatable, one ID-0 call
-    activates it; if neither owned nor activatable, no crash, absence logged once;
+11. No daemon owning `org.freedesktop.Notifications`: if the bus can start one, the first
+    Notify does; if it cannot, no crash, absence logged once;
     audio unaffected (ADR 0017).
 12. A track with a distinctive title: the OSD shows the configured app name only,
     never the title or the player's `Identity`.
-13. Lock with a named notification visible and another call in flight: OD-1 B entry —
-    the named notification is withdrawn and re-sent redacted if still relevant,
-    queued feedback goes out redacted, the in-flight reply (also one arriving after
-    the call timeout) only closes that one notification, unless already closed or
-    its daemon owner replaced; a redacted notification updated with a name after
-    unlock (same `replaces_id`) and locked again before the reply: the shared id is
-    withdrawn on entry and a redacted copy sent, and the late reply leaves nothing
-    named on screen; with the opt-in, lock after a native `showText`
-    launcher result ("Started: <name>"): on KDE ≥ 6.7 `hide()` is called (Apptrol
-    sent a native call since the last unlock), on ≤ 6.6 the OSD times out by itself
-    — record the OSD's real timeout; an LED-12 outage notification shows while locked with the same text as
-    unlocked and is not touched by locking or unlocking, and with
-    `[osd] enabled = false` it still opens while a daemon is available (ADR 0051's
-    outage lifecycle); unlocking re-sends nothing; gates unchanged (LAUNCH-13/14).
+13. Lock with a named notification visible: it is closed; moving a slider then shows the
+    percentage without a name; unlocking sends nothing. An LED-12 outage notification
+    shows while locked with the same text as unlocked and is not touched by locking or
+    unlocking; gates unchanged (LAUNCH-13/14).
 14. LED-12 lifetime: stop the audio server on an all-microphone layout — the warning
     stays on screen (critical) until closed; close it — nothing more during this
-    outage; restart the audio server and stop it again — a new warning. Note whether
+    outage, also not after a restart of the notification service; restart the audio
+    server and stop it again — a new warning. Note whether
     Do Not Disturb holds it back.
 
 **Private bus, fake daemons** (`dbus-run-session`, ADR 0017; QA-13's
 `APPTROL_DBUS_TEST=1`):
 
-1. Fake `org.kde.plasmashell` with an introspectable `/org/kde/osdService` plus a
-   fake Notifications daemon: with the default, every event goes to the
-   notification; with the opt-in, routing per target as in fact 4, signature per
-   owner, re-probe on owner change, fallback when a KDE call errors; a control with
-   a fixed device match goes to `Notify` even with the opt-in; the ordinary feedback
-   for an unmuted 0 % on any target goes to `Notify`, never to a native volume slot
-   (the mic-popup correction's `showText` is fake 4).
-2. replaces_id races, closed ids and the LED-12 lifecycle: every case listed under
-   *Test:* in the reply-table rule and in the LED-12 rule (Rules) — those two lists
-   are the test list; they are not repeated here. Plus, with the opt-in on the
-   ≥ 6.7 fake, entering `locked` after any native call since the last unlock calls
-   `hide()` once, and after none calls nothing.
-3. Session-bus reconnect with the same textual unique name handed out: all stored ids
-   and pending replies invalidated; the first `Notify` after the reconnect sends
-   `replaces_id` 0.
-4. Fake audio server: the owned mic's confirmation is withdrawn while a mute update
-   is pending and while "Muted" is visible; what the fake backend shows after the
-   live read is not "Muted". With a native "Microphone Muted" as Apptrol's last
-   native call, a live read at 0 %, 40 % and 120 % each sends `showText` with the
-   live text on the ≤ 6.6 and ≥ 6.7 fakes alike — never `microphoneVolumeChanged`,
-   never `hide()` for the correction.
-5. Slow fake daemon: two button results and two faders behind one slow call (queue
-   rule holds); a fast drag ending in a mute press shows the mute last.
-6. A Set press swallowed by a held Cycle sends no "Starting <app>".
-7. `ListActivatableNames` lists `org.freedesktop.Notifications` but nothing owns it:
-   the first ID-0 `Notify` activates it (one call with the timeout); a bus that lists
-   nothing gets the once-per-outage warning.
+1. Every rule of the simple version, with answers that come late, fail or never come, and
+   the service, the user and the screen acting in between.
+2. Session-bus reconnect with the same textual unique name handed out: no id of the old
+   bus is used on the new one.
+3. A bus that can start a service: the first Notify starts it. A bus that cannot: one
+   `no notification daemon` warning per outage.
+4. With the next parts of #31: a microphone's confirmation is withdrawn while "muted" is
+   shown or on its way (fake audio server), and a Set press swallowed by a held Cycle sends
+   no "Starting <app>".
+5. With the native slots, in a later release: fake `org.kde.plasmashell` with an
+   introspectable `/org/kde/osdService`, routing per target as in fact 4, signature per
+   owner, fallback to the notification.
 
 **GNOME VM (#116):**
 
@@ -854,13 +843,12 @@ rendering; what a real look-and-feel draws is the desktop trials.
 3. Mute: "muted" text; `[osd] enabled = false`: no volume popup, but the LED-12
    outage notification still opens while a daemon is available (never silenced),
    following ADR 0051's outage lifecycle.
-4. `dbus-monitor` during a fader move: coalescing as on KDE.
+4. `dbus-monitor` during a fader move: one Notify at a time, as on KDE.
 5. With mako, dunst or swaync running instead of the stock daemon (on GNOME or KDE):
    confirm the `value` bar; on stock Plasma the popup is expected to draw none
    (unverified).
-6. Lock with a named notification visible and another call in flight: OD-1 B entry
-   behaviour (withdraw, re-send redacted if still relevant; nothing re-sent on
-   unlock); an LED-12 outage notification shows while locked with the same text as
+6. Lock with a named notification visible: it is closed, and nothing is sent again on lock
+   or unlock; an LED-12 outage notification shows while locked with the same text as
    unlocked, untouched by locking or unlocking, and with
    `[osd] enabled = false` a warning still opens while a daemon is available
    (ADR 0051's outage lifecycle); gates unchanged (ADR 0024, ADR 0030).
@@ -873,15 +861,13 @@ rendering; what a real look-and-feel draws is the desktop trials.
    owner-approved IDs — the review of this ADR requires the IDs to exist before
    implementation. No code step before this lands.
 1. `internal/desktop`: an OSD sender behind a small interface (the mixer stays pure,
-   ADR 0015/0017) — bus-name detection plus per-owner introspection, routed outcomes,
-   the rules above, notification route by default.
-2. Config: `[osd] enabled` (default `true`) and `[osd] native` (default `false`) in
-   `internal/config`, the optional launcher `name` (string) on buttons in
+   ADR 0015/0017), with the rules of the simple version.
+2. Config: `[osd] enabled` (default `true`) in `internal/config`, the optional launcher `name` (string) on buttons in
    `[layouts.<name>.buttons]`, and the `docs/config.md` rows.
 3. Service: forward interpreted outcomes, gate decisions and adapter results (not raw
    input or actions) to the sender, asynchronously, never blocking the loop.
 4. Tests: unit tests with a fake behind the interface (QA-06); integration on a
-   private bus via `dbus-run-session` with a fake osdService and Notifications daemon
+   private bus via `dbus-run-session` with a fake Notifications daemon
    (ADR 0017; the D-Bus row is QA-13 — QA-09 is the headless PipeWire integration).
 5. The trials above, before the `0.4.0` release; what they find changes this record
    by a dated note.
@@ -893,11 +879,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
   result, so the screen agrees with the LEDs (ADR 0051) and the audio; the same
   sender carries ADR 0021's and ADR 0051's LED-12 notifications, and this record
   never suppresses LED-12.
-- **Harder:** two display paths to keep honest (the notification default and the KDE
-  native opt-in); both routes get the automated tests.
+- **Harder:** with the native slots, in a later release, there will be two display paths
+  to keep honest.
 - **Decided on 2026-12-14:** the route (option A — notification default, KDE native
-  opt-in via `[osd] native = true`), OD-1 (B, redact, with the entry behaviour
-  above) and OD-2 (A — text-only where no daemon draws a bar, percentage always in
+  opt-in via `[osd] native = true`), OD-1 (B, redact) and OD-2 (A — text-only where no daemon draws a bar, percentage always in
   the summary).
 - **Also decided on 2026-12-14:** `enabled = false` never silences the LED-12
   notification; launcher buttons get an optional `name` for their feedback, with the
@@ -905,6 +890,10 @@ rendering; what a real look-and-feel draws is the desktop trials.
 - **Decided on 2026-12-19:** the LED-12 warning is critical and shown once per outage;
   closed or expired means gone until the next outage, independent of the status tray
   icon (ADR 0053). The record was accepted the same day, before the trials.
+- **Decided on 2026-12-26:** a late audio warning stays while its outage lasts, and
+  quitting closes it.
+- **Decided on 2026-12-27:** the [simple version](#2026-12-27-simple-version) of the
+  sender's rules, and the native slots in a later release.
 - **Left open:** the exact wording per event, settled in the implementation PR.
 - **On acceptance (done 2026-12-19):** `docs/roadmap.md` names the decided route A
   (notification default, KDE native opt-in); #31's native-first wording is updated
@@ -928,26 +917,40 @@ GNOME lock-screen behaviour on versions other than 47.0.
 
 ## Notes
 
+- 2026-12-27: the service is connected to the sender. Three things are left out.
+  - A microphone always shows "muting…", because the confirmation of ADR 0051 §3.1 comes
+    in a later version (OSD-15).
+  - The LED warning waits for the detection of ADR 0054 (#371).
+  - A rejected reload, an invalid configuration and an unplugged controller are not shown
+    yet (OSD-20). The three boxes of rule 1 have no place for them. Decided: they share one
+    extra notification, which comes in a later change.
+- 2026-12-27: tests found two mistakes in the code that all boxes share, both with a
+  service that soon gives out an id again. A late report of Apptrol's own close was taken
+  for a close of the notification that has the id now, so a name could stay on a locked
+  screen. And a warning that the user had closed could come back after a restart of the
+  service. No rule changed (OSD-17, OSD-23).
+- 2026-12-27: a review found more of these orders. Apptrol now tells its own closes from
+  the user's by the reason in the report, and remembers which call a notification that it
+  still has to close belongs to. A seat that puts another session in front makes the screen
+  "unknown" at once, and a reload drops all feedback that waits, also a launcher's. No rule
+  changed (OSD-05, OSD-09, OSD-17, OSD-23).
+- 2026-12-27: the owner dropped the guard against ids that are given out again, which the
+  two notes above describe (see
+  [simple version](#2026-12-27-simple-version)). Apptrol trusts the specification: an id
+  belongs to one notification for good. A lock always closes the last known feedback
+  (OSD-17, OSD-18, OSD-19, OSD-23, OSD-26).
+- 2026-12-27: the [simple version](#2026-12-27-simple-version) replaced the sender's rules.
 - 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
   2026-12-25) adds the detected LED write-fault warning
   (`Controller LED output is failing`) to this record's problem notifications (always
   the desktop-notification route, never a native KDE slot, never switched off by
-  `[osd] enabled = false`, own slot outside the per-target volume queue cap,
-  `no notification daemon` logged once per due fault). Unlike LED-12, it uses **normal
-  (default) urgency** and the **daemon's default `expire_timeout`**, dismissible
-  (LED-12 remains the only critical / `expire_timeout = 0` notification). Like LED-12,
-  it becomes due after **2 s** without a complete active LED frame delivered, carries
-  no app/target/device name and therefore stays **unchanged across
-  `locked`/`inactive`/`unknown`** (amending OD-1 B entry items 2–3 and the reply-table
-  marking rules to exempt it alongside LED-12), and is withdrawn via
-  `CloseNotification` (with outstanding calls marked for reply-table row 4) when the
-  fault clears or is superseded. If the fault is due and the first notification could
-  not be shown (no daemon yet or error reply), rejected opens keep trying whenever no
-  copy is visible or still outstanding (including a call past its timeout under the
-  reply table) until one is confirmed shown, without spending the repeat. Once
-  confirmed shown and gone (closed or expired) while the fault still lasts, the first
-  rejected microphone open (ADR 0054 §4) shows it once more — at most one repeat per
-  fault; while still visible or outstanding (or before 2 s), nothing is sent again.
+  `[osd] enabled = false`, a box of its own). Unlike LED-12, it uses **normal (default)
+  urgency** and the **daemon's default `expire_timeout`**, dismissible (LED-12 remains the
+  only critical / `expire_timeout = 0` notification). Like LED-12, it becomes due after
+  **2 s** without a complete active LED frame delivered, carries no app/target/device name
+  and therefore stays **unchanged across `locked`/`inactive`/`unknown`**, and is closed
+  when the fault clears or is superseded. Since 2026-12-27, rules 3 to 8 and 13 of the
+  simple version say when it is sent, tried again and shown once more.
   Possible limit (unverified, checked in the
   GNOME trial): detecting "gone" relies on `NotificationClosed`, so if GNOME Shell
   moves an expired banner to its message list without that signal, the repeat will not

@@ -106,9 +106,9 @@ Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spoti
 | 4 | [TC-MEDIA-006](cases/media.md#tc-media-006--marker-set-identifies-the-media-key-player-with-three-blinks) | `browser-player` |
 | 5 | [TC-LED-002](cases/led.md#tc-led-002--without-a-valid-configuration-a-running-light-crosses-s-m-and-r) | `broken` (reloaded in place with `two-apps.toml`) |
 | 6 | [TC-LED-003](cases/led.md#tc-led-003--two-seconds-without-the-audio-server-run-a-light-on-m-and-r-never-on-the-microphone) | `full-layout` |
-
-> **Planned 0.4.0 slots** — reserved, not yet cases (no `TC-` ids until the features land):
-> #31 the on-screen display on KDE & GNOME.
+| 7 | [TC-OSD-001](cases/osd.md#tc-osd-001--each-press-and-move-shows-one-notification-that-the-next-one-replaces) | `full-layout`, once on KDE and once on GNOME |
+| 8 | [TC-OSD-002](cases/osd.md#tc-osd-002--a-locked-screen-shows-no-name) | `full-layout`, lock screen, once on KDE and once on GNOME |
+| 9 | [TC-OSD-003](cases/osd.md#tc-osd-003--the-audio-warning-stays-until-the-audio-server-is-back-also-with-enabled--false) | `two-apps` |
 
 ## Pass 4 — One combined session pass (Status, launchers, lock screen, suspend & Switch User)
 

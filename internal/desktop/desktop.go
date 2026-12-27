@@ -135,10 +135,16 @@ type Bus struct {
 	// with each new connection, and players found on it carry it (DESK-02,
 	// MEDIA-04, ADR 0018, #278).
 	sessionNum uint64
+	osd        *OSD // nil until OSD is called
 }
 
 // ErrNotConnected is returned by Apply while there is no session bus.
 var ErrNotConnected = errors.New("not connected to the session bus")
+
+// ErrCommandDropped is returned by Apply for a command that it did not send, because
+// its player was found on an earlier connection. Apply has logged it: the caller only
+// must not call it sent (OSD-12).
+var ErrCommandDropped = errors.New("the player was found before the session bus reconnected")
 
 // startSession makes c the current connection, with the next session number.
 func (b *Bus) startSession(c *dbus.Conn) {
@@ -178,12 +184,14 @@ func commandDest(cmd mixer.PlayerCommand) string {
 
 // Apply carries out a mixer action: a PlayerCommand is sent to its player
 // without waiting for the answer, so a slow or hanging player cannot hold up
-// the controller. A player that refuses is logged when its answer arrives.
+// the controller. A player that refuses is logged when its answer arrives. A command
+// that could not be sent returns its error instead (OSD-12).
 //
 // A command for a player found on an earlier connection is dropped, with a
-// debug log. After a bus restart, Run installs the new connection while the
-// service may still handle a button press from before its DesktopDisconnected,
-// and the new bus can have given the command's unique name to another program
+// debug log and ErrCommandDropped. After a bus restart, Run installs the new
+// connection while the service may still handle a button press from before its
+// DesktopDisconnected, and the new bus can have given the command's unique name to
+// another program
 // (DESK-02, MEDIA-04, MEDIA-07, ADR 0018, #278).
 //
 //	bus 1: player P is :1.5  ── restart ──  bus 2: another program is :1.5
@@ -200,19 +208,43 @@ func (b *Bus) Apply(a mixer.Action) error {
 	if cmd.BusSession != session {
 		b.log.Debug("media player command dropped; the player was found before the session bus reconnected",
 			logattr.KeyPlayerBusName, cmd.BusName, logattr.KeyPlayerCommand, cmd.Command)
-		return nil
+		return ErrCommandDropped
 	}
 	ctx, cancel := context.WithTimeout(conn.Context(), callTimeout)
 	done := make(chan *dbus.Call, 1)
 	// FlagNoAutoStart: a player that has just gone is not started (DESK-03).
 	conn.Object(commandDest(cmd), mprisPath).GoWithContext(ctx, ifacePlayer+"."+cmd.Command, dbus.FlagNoAutoStart, done)
-	go func() {
-		defer cancel()
-		if call := <-done; call.Err != nil {
+	return b.followCommand(cmd, done, cancel)
+}
+
+// followCommand returns the error of a command that could not be sent, which is
+// known by now, and nil for one that was sent. The player's answer is only logged,
+// also when it is so fast that it is here already: a refusal is an answer, so that
+// command was sent (OSD-12, MEDIA-04, ADR 0052).
+//
+//	done: connection closed      → returned, the screen shows nothing
+//	done: error from the bus     → logged, "Spotify: next" stays
+//	nothing yet                  → logged when the answer arrives
+func (b *Bus) followCommand(cmd mixer.PlayerCommand, done <-chan *dbus.Call, cancel context.CancelFunc) error {
+	answered := func(err error) {
+		if err != nil {
 			b.log.Error("media player command failed", logattr.KeyPlayerBusName, cmd.BusName,
-				logattr.KeyPlayerCommand, cmd.Command, logattr.Error(logattr.ErrMediaCommand, call.Err))
+				logattr.KeyPlayerCommand, cmd.Command, logattr.Error(logattr.ErrMediaCommand, err))
 		}
-	}()
+	}
+	select {
+	case call := <-done:
+		cancel()
+		if call.Err != nil && errorName(call.Err) == "" {
+			return call.Err
+		}
+		answered(call.Err)
+	default:
+		go func() {
+			defer cancel()
+			answered((<-done).Err)
+		}()
+	}
 	return nil
 }
 
@@ -269,6 +301,7 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 		addr, err := b.busAddress()
 		var conn *dbus.Conn
 		var signals *signalQueue
+		var osd *osdSession // the on-screen display on this connection, if it is used
 		if err == nil {
 			if b.connect != nil {
 				conn, err = b.connect(ctx, addr)
@@ -278,7 +311,11 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 				// between a signal and a later call reply (MEDIA-01, MEDIA-07,
 				// ADR 0018, #254, #277, #278).
 				signals = newSignalQueue()
-				conn, err = dbus.Connect(addr, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
+				options := []dbus.ConnOption{dbus.WithContext(ctx), dbus.WithSignalHandler(signals)}
+				if osd = b.osdSession(signals); osd != nil {
+					options = append(options, osd.options()...)
+				}
+				conn, err = dbus.Connect(addr, options...)
 			}
 		}
 		if err != nil {
@@ -295,6 +332,11 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			b.startSession(conn)
+			osdCtx, stopOSD := context.WithCancel(ctx)
+			var osdStopped <-chan struct{}
+			if osd != nil {
+				osdStopped = osd.start(osdCtx, conn)
+			}
 			stopTray, trayStopped := b.startTray(ctx, conn, signals)
 			established := false
 			var establishedAt time.Time
@@ -309,10 +351,14 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 			} else {
 				err = b.session(ctx, conn, addr, signals, out, markEstablished)
 			}
+			stopOSD()
 			b.endSession()
 			stopTray()
 			if conn != nil {
 				_ = conn.Close()
+			}
+			if osdStopped != nil {
+				<-osdStopped
 			}
 			// A write that hangs is not ended by Close: in godbus it
 			// holds the connection's read lock, which Close needs, so
@@ -362,9 +408,8 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 //
 // It does not implement dbus.SignalRegistrar, so conn.Signal and
 // conn.RemoveSignal must not be used on this connection: any other reader of
-// its signals, such as the on-screen display's NotificationClosed and
-// notification-daemon owner changes (ADR 0052), takes them from this queue
-// instead.
+// its signals must be a handler in front of this queue, as the on-screen
+// display's osdSession is (ADR 0052), or take them from this queue instead.
 //
 // The tray's owner changes do not wait in buf, whose reader can be busy with a
 // hanging player for seconds: they go to a slot of their own, which the tray
@@ -1306,12 +1351,24 @@ func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool 
 		// Every name of the sender shares the object that sent the change
 		// (MEDIA-01, ADR 0018, #254); sorted, so the events keep one order.
 		var evs []mixer.Event
+		repeated := false
 		for _, name := range slices.Sorted(maps.Keys(owned)) {
 			p := t.players[name]
 			if p.Connection != sig.Sender { // not this sender's name any more (#278)
 				continue
 			}
 			if status == p.Status {
+				// A report that repeats the known status can still be the
+				// player's first report after Apptrol's own Play or Pause,
+				// which is the answer the screen waits for (OSD-12,
+				// ADR 0052). One event per connection carries it: every
+				// name of the sender shares one player state (MEDIA-01,
+				// ADR 0018).
+				if repeated {
+					continue
+				}
+				repeated = true
+				evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status})
 				continue
 			}
 			p.Status = status

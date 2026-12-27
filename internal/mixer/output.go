@@ -74,7 +74,7 @@ func (m *Mixer) outputsSnapshot(a *actions, outputs []Device, defaultOutput stri
 	for _, d := range outputs {
 		m.outputs[d.Name] = d
 	}
-	m.outputMuteSent = map[string]bool{}
+	m.outputMuteSent, m.outputMuteFailed = map[string]bool{}, map[string]bool{}
 	from := len(*a)
 	m.chooseOutputs(a, chooseConnect)
 	for _, n := range sortedDeviceNames(m.outputs) {
@@ -118,6 +118,7 @@ func (m *Mixer) answerOutput(a *actions, d Device, from int) {
 func (m *Mixer) outputRemoved(a *actions, name string) {
 	delete(m.outputs, name)
 	delete(m.outputMuteSent, name)
+	delete(m.outputMuteFailed, name)
 	m.chooseOutputs(a, chooseChange)
 	m.syncLEDs(a, false) // as in outputAdded (OUT-10, ADR 0035)
 }
@@ -291,6 +292,7 @@ func (m *Mixer) applyOutputMute(a *actions, dev string, want bool) {
 		return
 	}
 	m.outputMuteSent[dev] = want
+	delete(m.outputMuteFailed, dev)
 	a.add(SetOutputMute{Device: dev, Muted: want})
 }
 
@@ -301,6 +303,7 @@ func (m *Mixer) outputMuteChanged(a *actions, e OutputMuteChanged) {
 		if m.outputFor[id] != e.Name {
 			continue
 		}
+		delete(m.outputMuteFailed, e.Name)
 		if sent, ok := m.outputMuteSent[e.Name]; ok && sent == e.Muted {
 			return
 		}

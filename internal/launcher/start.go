@@ -58,55 +58,97 @@ func NewStarter(log *slog.Logger) *Starter {
 		connect: connectSystemd, activate: activateDBus, procDir: "/proc"}
 }
 
+// Result is what became of a launcher press (OSD-07).
+type Result uint8
+
+const (
+	// Started says that systemd or the app's D-Bus service took the start.
+	Started Result = iota + 1
+	// AlreadyRunning says that the app was found running and is skipped (LAUNCH-07).
+	AlreadyRunning
+	// Inconclusive says that it is not known whether the app runs, so it is not started
+	// (LAUNCH-07).
+	Inconclusive
+	// Failed says that the app could not be started (LAUNCH-11).
+	Failed
+)
+
+// Outcome is the result of a launcher press with the name that the screen may show
+// for it (OSD-07, OSD-08).
+type Outcome struct {
+	Result  Result
+	Name    ShownName
+	Command bool // a command launcher, not an app
+}
+
 // Launch starts the app of a launcher button without waiting for it; what
-// happens is logged (LAUNCH-01, LAUNCH-11).
-func (s *Starter) Launch(l mixer.LaunchApp) {
-	go s.start(l)
+// happens is logged (LAUNCH-01, LAUNCH-11). report, if not nil, gets the one
+// outcome of the press, on another goroutine (OSD-07).
+func (s *Starter) Launch(l mixer.LaunchApp, report func(Outcome)) {
+	go func() {
+		o := s.start(l)
+		if report != nil {
+			report(o)
+		}
+	}()
 }
 
 // start does the work of Launch; tests call it directly.
-func (s *Starter) start(l mixer.LaunchApp) {
+func (s *Starter) start(l mixer.LaunchApp) Outcome {
+	// The limit covers finding the desktop file too (LAUNCH-11).
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
+	var apps Apps // read once per press: also for the name (LAUNCH-02)
+	if l.Launch.DesktopID != "" {
+		apps = s.apps(l.Launch.DesktopID)
+	}
+	return Outcome{Result: s.run(ctx, l, apps), Name: DisplayName(l.Launch, l.Launch.Name, apps),
+		Command: l.Launch.DesktopID == ""}
+}
+
+func (s *Starter) run(ctx context.Context, l mixer.LaunchApp, apps Apps) Result {
 	attrs := []any{logattr.KeyButton, l.Button.String()}
 	if l.Launch.DesktopID != "" {
 		attrs = append(attrs, logattr.KeyLauncherDesktopID, l.Launch.DesktopID)
 	} else {
 		attrs = append(attrs, logattr.KeyLauncherCommand, strings.Join(l.Launch.Command, " "))
 	}
-	fail := func(err error) {
+	fail := func(err error) Result {
 		s.log.Error("app could not be started", append(attrs, logattr.Error(logattr.ErrAppStart, err))...)
+		return Failed
 	}
 
-	argv, name, err := s.command(l.Launch)
-	if (err == nil || errors.Is(err, errActivate)) && l.Launch.SkipIfRunning && s.alreadyRunning(ctx, name, argv, attrs) {
-		return
+	argv, name, err := command(l.Launch, apps)
+	if (err == nil || errors.Is(err, errActivate)) && l.Launch.SkipIfRunning {
+		if r := s.alreadyRunning(ctx, name, argv, attrs); r != 0 {
+			return r
+		}
 	}
 	if errors.Is(err, errActivate) {
 		s.log.Info("starting app", append(attrs, logattr.KeyLauncherUnit, "dbus-activation")...)
 		if err := s.activate(ctx, l.Launch.DesktopID); err != nil {
-			fail(err)
+			return fail(err)
 		}
-		return
+		return Started
 	}
 	if err != nil {
-		fail(err)
-		return
+		return fail(err)
 	}
 	unitName := UnitName(name)
 	s.log.Info("starting app", append(attrs, logattr.KeyLauncherUnit, unitName)...)
 	if err := s.startUnit(ctx, unitName, name, argv); err != nil {
-		fail(err)
+		return fail(err)
 	}
+	return Started
 }
 
 // alreadyRunning checks whether the app runs, for if_running = "skip", and
 // logs the outcome with how it was found or what was checked (LAUNCH-07). It
-// returns true when the app is not to be started: because it runs, or because
-// a failed check leaves it unknown whether it runs (see running.go for why
-// unknown means "do not start"). A failed check is logged with error.type and
+// returns 0 when the app is to be started, AlreadyRunning when it runs, and
+// Inconclusive when a failed check leaves it unknown whether it runs (see
+// running.go for why unknown means "do not start"). A failed check is logged with error.type and
 // exception.message even when another check found the app (LOG-12).
-func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string, attrs []any) bool {
+func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string, attrs []any) Result {
 	c := s.checkRunning(ctx, name, argv)
 	for _, err := range c.failed {
 		// One record per failed check (LOG-13). If another check found the
@@ -117,14 +159,14 @@ func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string
 	switch {
 	case c.steam:
 		s.log.Debug("not checked whether the app runs: Steam itself does not start a running game twice", attrs...)
-		return false
+		return 0
 	case c.inconclusive():
 		s.log.Warn("could not tell whether the app runs; not started (if_running = \"start\" always starts it)",
 			append(attrs, logattr.KeyLauncherChecked, c.checked)...)
-		return true
+		return Inconclusive
 	case !c.running:
 		s.log.Debug("app not running", append(attrs, logattr.KeyLauncherChecked, c.checked)...)
-		return false
+		return 0
 	case c.foundBy == foundByUnit:
 		s.log.Info("app already running; not started", append(attrs,
 			logattr.KeyLauncherRunningFoundBy, c.foundBy, logattr.KeyLauncherRunningUnit, c.what)...)
@@ -132,7 +174,7 @@ func (s *Starter) alreadyRunning(ctx context.Context, name string, argv []string
 		s.log.Info("app already running; not started", append(attrs,
 			logattr.KeyLauncherRunningFoundBy, c.foundBy, logattr.KeyExecutableName, c.what)...)
 	}
-	return true
+	return AlreadyRunning
 }
 
 // errActivate says that the app is started over D-Bus, not by a command.
@@ -140,7 +182,7 @@ var errActivate = errors.New("start by D-Bus activation")
 
 // command returns the program and arguments to run and the name for the
 // unit: the desktop ID, or a command's program name.
-func (s *Starter) command(l mixer.Launch) (argv []string, name string, err error) {
+func command(l mixer.Launch, apps Apps) (argv []string, name string, err error) {
 	if l.DesktopID == "" {
 		if len(l.Command) == 0 {
 			return nil, "", errors.New("the launcher has neither app nor command")
@@ -151,7 +193,7 @@ func (s *Starter) command(l mixer.Launch) (argv []string, name string, err error
 		}
 		return argv, filepath.Base(argv[0]), nil
 	}
-	app, ok := s.apps(l.DesktopID)[l.DesktopID]
+	app, ok := apps[l.DesktopID]
 	if !ok {
 		return nil, "", fmt.Errorf("desktop ID %q is not installed (`apptrol list apps` shows the installed ones)", l.DesktopID)
 	}

@@ -1,0 +1,586 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jfreymuth/pulse/proto"
+
+	"github.com/Dzobash/apptrol/internal/audio/pulse"
+	"github.com/Dzobash/apptrol/internal/desktop"
+	"github.com/Dzobash/apptrol/internal/launcher"
+	"github.com/Dzobash/apptrol/internal/mixer"
+)
+
+func TestOSD12_TextOfEachOutcome(t *testing.T) {
+	mute := func(kind mixer.FeedbackKind, typ mixer.TargetKind, muted, confirmed bool) mixer.Feedback {
+		return mixer.Feedback{Kind: kind, Name: "X", Type: typ.String(), Muted: muted, Confirmed: confirmed}
+	}
+	for _, tc := range []struct {
+		name           string
+		f              mixer.Feedback
+		event          desktop.OSDEvent
+		named, generic string
+	}{
+		{"volume", mixer.Feedback{Kind: mixer.FeedbackVolume, Name: "X", Percent: 150}, desktop.OSDVolume, "X: 150 %", "Volume: 150 %"},
+		{"unmuted 0 % (OSD-14)", mixer.Feedback{Kind: mixer.FeedbackVolume, Name: "X"}, desktop.OSDVolume, "X: 0 %", "Volume: 0 %"},
+		{"muted", mute(mixer.FeedbackMute, mixer.App, true, true), desktop.OSDMute, "X: muted", "Muted"},
+		{"mute not confirmed", mute(mixer.FeedbackMute, mixer.Input, true, false), desktop.OSDMute, "X: muting…", "Muting…"},
+		{"unmuted", mute(mixer.FeedbackMute, mixer.Output, false, true), desktop.OSDMute, "X: unmuted", "Unmuted"},
+		{"held live", mute(mixer.FeedbackHeld, mixer.Input, false, false), desktop.OSDMute, "X: live", "Live"},
+		{"held muted, confirmed", mute(mixer.FeedbackHeld, mixer.Input, true, true), desktop.OSDMute, "X: muted (hold)", "Muted (hold)"},
+		{"held muted, not confirmed", mute(mixer.FeedbackHeld, mixer.Input, true, false), desktop.OSDMute, "X: muting…", "Muting…"},
+		{"talk-over", mixer.Feedback{Kind: mixer.FeedbackTalkOver, Name: "X", On: true}, desktop.OSDMute, "Talk-over on", "Talk-over on"},
+		{"solo", mixer.Feedback{Kind: mixer.FeedbackSolo, Name: "X", On: true}, desktop.OSDSolo, "Solo: X", "Solo on"},
+		{"solo off", mixer.Feedback{Kind: mixer.FeedbackSolo, Name: "X"}, desktop.OSDSolo, "Solo off", "Solo off"},
+		{"playing", mixer.Feedback{Kind: mixer.FeedbackPlayer, Name: "X", On: true}, desktop.OSDTransport, "X: playing", "Player: playing"},
+		{"paused, no target", mixer.Feedback{Kind: mixer.FeedbackPlayer}, desktop.OSDTransport, "Player: paused", "Player: paused"},
+		{"next", mixer.Feedback{Kind: mixer.FeedbackCommand, Name: "X", Command: mixer.CommandNext}, desktop.OSDTransport, "X: next", "Player: next"},
+		{"launcher blocked", mixer.Feedback{Kind: mixer.FeedbackLauncherBlocked, Name: "X"}, desktop.OSDLauncher, "Launcher blocked", "Launcher blocked"},
+		{"media blocked", mixer.Feedback{Kind: mixer.FeedbackMediaBlocked, Name: "X"}, desktop.OSDTransport, "Media button blocked", "Media button blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := feedbackMessage(tc.f)
+			if got.Event != tc.event || got.Named != tc.named || got.Generic != tc.generic || got.Percent != tc.f.Percent {
+				t.Errorf("message = %+v, want %s %q, generic %q", got, tc.event, tc.named, tc.generic)
+			}
+			// OSD-15: exactly a text that calls a microphone muted can be withdrawn.
+			claims := tc.f.Type == mixer.Input.String() && strings.Contains(got.Named, "muted")
+			if got.Muted != claims {
+				t.Errorf("%q: Muted = %v, want %v", got.Named, got.Muted, claims)
+			}
+		})
+	}
+}
+
+func TestOSD07_TextOfEachLauncherOutcome(t *testing.T) {
+	desktopName := launcher.ShownName{Text: "X", Source: launcher.NameFromDesktopFile}
+	program := launcher.ShownName{Text: "X", Source: launcher.NameFromProgram}
+	wrapper := launcher.ShownName{Text: launcher.CommandStarted, Source: launcher.NameFromGeneric}
+	for _, tc := range []struct {
+		o              launcher.Outcome
+		named, generic string
+	}{
+		{launcher.Outcome{Result: launcher.Started, Name: desktopName}, "Starting X", "Launcher started"},
+		{launcher.Outcome{Result: launcher.Started, Name: program, Command: true}, "Started: X", "Launcher started"},
+		{launcher.Outcome{Result: launcher.Started, Name: wrapper, Command: true}, "Command started", "Launcher started"},
+		{launcher.Outcome{Result: launcher.Started}, "Launcher started", "Launcher started"},
+		{launcher.Outcome{Result: launcher.AlreadyRunning, Name: desktopName}, "X: already running; skipped", "Launcher skipped"},
+		{launcher.Outcome{Result: launcher.AlreadyRunning, Name: wrapper, Command: true}, "Launcher skipped", "Launcher skipped"},
+		{launcher.Outcome{Result: launcher.Inconclusive, Name: desktopName}, "Could not tell whether X runs; not started", "Launcher not started"},
+		{launcher.Outcome{Result: launcher.Failed, Name: desktopName}, "X: not started", "Launcher not started"},
+		{launcher.Outcome{Result: launcher.Failed, Name: wrapper, Command: true}, "Launcher not started", "Launcher not started"},
+	} {
+		got := launchMessage(desktop.OSDAbout{}, tc.o)
+		if got.Event != desktop.OSDLauncher || got.Named != tc.named || got.Generic != tc.generic {
+			t.Errorf("%+v: message = %+v, want %q, generic %q", tc.o, got, tc.named, tc.generic)
+		}
+	}
+}
+
+// fakeDisplay records the calls in order.
+type fakeDisplay struct {
+	mu    sync.Mutex
+	calls []string
+	about []desktop.OSDAbout // of each message
+	quit  func()             // called in Quit
+}
+
+func (f *fakeDisplay) add(format string, args ...any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprintf(format, args...))
+}
+
+func (f *fakeDisplay) SetEnabled(on bool) { f.add("enabled %v", on) }
+func (f *fakeDisplay) Show(m desktop.OSDFeedback) {
+	f.mu.Lock()
+	f.about = append(f.about, m.About)
+	f.mu.Unlock()
+	f.add("%s", m.Named)
+}
+func (f *fakeDisplay) WithdrawQueued()            { f.add("withdraw") }
+func (f *fakeDisplay) WithdrawMute(target string) { f.add("live %s", target) }
+func (f *fakeDisplay) AudioOutage(due bool)       { f.add("outage %v", due) }
+func (f *fakeDisplay) Quit()                      { f.add("quit"); f.quit() }
+
+// take returns the calls since the last one.
+func (f *fakeDisplay) take() []string {
+	synctest.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	got := f.calls
+	f.calls = nil
+	return got
+}
+
+// want leaves the withdrawals out: they go before most changes, and change nothing when
+// the queue is empty.
+func (f *fakeDisplay) want(t *testing.T, what string, want ...string) {
+	t.Helper()
+	got := slices.DeleteFunc(f.take(), func(c string) bool { return c == "withdraw" })
+	if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: display calls = %q, want %q", what, got, want)
+	}
+}
+
+// aliveDesktop is a session bus that knows whether it still runs.
+type aliveDesktop struct {
+	fakeDesktop
+	ctx context.Context
+	err error // what Apply returns
+}
+
+func (d *aliveDesktop) Apply(mixer.Action) error { return d.err }
+
+func (d *aliveDesktop) Run(ctx context.Context, out chan<- mixer.Event) error {
+	d.ctx = ctx
+	return d.fakeDesktop.Run(ctx, out)
+}
+
+// displayTest runs the service with a display on a fake clock.
+func displayTest(t *testing.T, cfg string, prepare func(*env), test func(*env, *fakeDisplay)) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, cfg)
+		bus := &aliveDesktop{fakeDesktop: fakeDesktop{in: make(chan mixer.Event, 4)}}
+		d := &fakeDisplay{quit: func() {
+			if bus.ctx.Err() != nil {
+				t.Error("Quit came after the end of the session bus (OSD-28)")
+			}
+		}}
+		e.display, e.bus = d, bus
+		if prepare != nil {
+			prepare(e)
+		}
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(20 * time.Millisecond) // the LEDs' second send after the start
+		test(e, d)
+	})
+}
+
+func TestOSD28_QuitComesOnceAndBeforeTheBusEnds(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1}) // stopping ends solo
+		d.want(e.t, "start", "enabled true", "Solo: Spotify")
+		e.stop()
+		d.want(e.t, "stop", "quit")
+	})
+}
+
+// hangingLog is a log that waits on every record once stuck is set, until free is
+// closed: a pipe that nobody reads.
+type hangingLog struct {
+	slog.Handler
+	stuck, hit *atomic.Bool
+	free       <-chan struct{}
+}
+
+func (h hangingLog) Handle(ctx context.Context, r slog.Record) error {
+	if h.stuck.Load() {
+		h.hit.Store(true)
+		<-h.free
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h hangingLog) WithAttrs(as []slog.Attr) slog.Handler {
+	h.Handler = h.Handler.WithAttrs(as)
+	return h
+}
+
+func TestOSD28_AHangingLogDelaysNoClose(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		act  func(*env)
+		want string
+	}{
+		{"stopping", func(e *env) { e.cancel() }, "quit"},
+		{"the outage is over", func(e *env) { e.send(e.audio.snapshot) }, "outage false"},
+		{"switched off", func(e *env) {
+			e.write(testConfig + "\n[osd]\nenabled = false\n")
+			<-time.After(time.Second)
+		}, "enabled false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var free chan struct{}
+			var stuck, hit atomic.Bool
+			prepare := func(e *env) {
+				free = make(chan struct{}) // in the test's bubble
+				e.wrapLog = func(h slog.Handler) slog.Handler { return hangingLog{h, &stuck, &hit, free} }
+			}
+			displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+				defer close(free)
+				e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 1}) // stopping ends solo
+				e.send(mixer.AudioLost{})
+				<-time.After(3 * time.Second)
+				d.take()
+				stuck.Store(true)
+				tc.act(e)
+				d.want(t, "while the log hangs", tc.want)
+				if !hit.Load() {
+					t.Error("nothing was logged: the log did not hang")
+				}
+			})
+		})
+	}
+}
+
+func TestOSD05_EnabledAtStartAndOnAValidReload(t *testing.T) {
+	const off = testConfig + "\n[osd]\nenabled = false\n"
+	displayTest(t, off, nil, func(e *env, d *fakeDisplay) {
+		d.want(e.t, "start", "enabled false")
+		e.write(testConfig + "\n[osd]\nenabled = 3\n")
+		<-time.After(time.Second)
+		d.want(e.t, "a rejected reload")
+		e.write(testConfig)
+		<-time.After(time.Second)
+		d.want(e.t, "a valid reload", "enabled true")
+		e.write(off)
+		<-time.After(time.Second)
+		d.want(e.t, "switched off", "enabled false")
+	})
+}
+
+func TestOSD17_ABlockedPressIsShown(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.session.in <- mixer.ScreenChanged{State: mixer.ScreenInactive}
+		synctest.Wait()
+		e.send(mixer.TransportPressed{Button: mixer.Stop})
+		d.want(e.t, "a blocked press", "Media button blocked")
+	})
+}
+
+func TestOSD12_WhatTheAudioServerRefusesIsNotShownAsDone(t *testing.T) {
+	var fails error
+	prepare := func(e *env) {
+		e.audio.err = func(a mixer.Action) error {
+			if a, ok := a.(mixer.SetStreamVolume); ok && a.StreamID == firefox.ID {
+				return pulse.ErrNotConnected
+			}
+			return fails
+		}
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		press := func(b mixer.ButtonKind, col int) {
+			e.send(mixer.ButtonPressed{Button: b, Column: col})
+			synctest.Wait()
+		}
+		d.take()
+		e.send(slider(1, 127))
+		d.want(e.t, "taken", "Spotify: 100 %")
+		e.send(slider(2, 127))
+		d.want(e.t, "refused")
+		press(mixer.ButtonM, 1)
+		d.want(e.t, "one refusal does not stick to the next change", "Spotify: muted")
+		press(mixer.ButtonM, 1)
+		press(mixer.ButtonM, 8)
+		d.want(e.t, "a microphone's mute is never called done (OSD-15)", "Spotify: unmuted", "Microphone: muting…")
+		fails = errors.New("refused")
+		press(mixer.ButtonM, 1)
+		d.want(e.t, "a refused mute", "Spotify: muting…")
+	})
+}
+
+// An app that ends just as its volume is set is no refusal: its other streams and its
+// next one get the level.
+func TestOSD12_AnEndedStreamIsNoRefusal(t *testing.T) {
+	prepare := func(e *env) { e.audio.err = func(mixer.Action) error { return proto.ErrNoSuchEntity } }
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(slider(1, 127))
+		d.want(e.t, "a stream that is gone", "Spotify: 100 %")
+		e.send(slider(8, 127))
+		d.want(e.t, "a microphone that is gone")
+	})
+}
+
+func TestOSD12_ACommandThatWasNotSentIsNotShown(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		bus := e.bus.(*aliveDesktop)
+		bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: "org.mpris.MediaPlayer2.spotify",
+			Identity: "Spotify", Status: mixer.StatusPlaying}}}
+		d.take()
+		e.send(mixer.TransportPressed{Button: mixer.Stop})
+		d.want(e.t, "sent", "Spotify: stop")
+		bus.err = desktop.ErrNotConnected
+		e.send(mixer.TransportPressed{Button: mixer.Stop})
+		d.want(e.t, "not sent")
+	})
+}
+
+// The adapter drops a command for a player of an earlier connection. That is no error
+// in the log, and nothing was sent.
+func TestOSD12_ADroppedCommandIsNotShown(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		bus := e.bus.(*aliveDesktop)
+		status := func(s string) {
+			bus.in <- mixer.PlayerStatusChanged{BusName: "org.mpris.MediaPlayer2.spotify", Status: s}
+		}
+		bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: "org.mpris.MediaPlayer2.spotify",
+			Identity: "Spotify", Status: mixer.StatusPlaying}}}
+		synctest.Wait()
+		d.take()
+		bus.err = desktop.ErrCommandDropped
+		e.send(mixer.TransportPressed{Button: mixer.Stop})
+		d.want(e.t, "stop dropped")
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: 1})
+		synctest.Wait()
+		status(mixer.StatusPaused)
+		d.want(e.t, "a pause that Apptrol did not send")
+		if log := e.out.String(); strings.Contains(log, "media player command not sent") || strings.Contains(log, "level=ERROR") {
+			t.Errorf("the drop is logged again:\n%s", log)
+		}
+	})
+}
+
+// The answer counts for two seconds. The timer of an older press ends no newer wait.
+func TestOSD12_ALateAnswerIsNotShown(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		bus := e.bus.(*aliveDesktop)
+		status := func(s string) {
+			bus.in <- mixer.PlayerStatusChanged{BusName: "org.mpris.MediaPlayer2.spotify", Status: s}
+			synctest.Wait()
+		}
+		press := func() {
+			e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: 1})
+			synctest.Wait()
+		}
+		bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: "org.mpris.MediaPlayer2.spotify",
+			Identity: "Spotify", Status: mixer.StatusPlaying}}}
+		synctest.Wait()
+		d.take()
+		press()
+		<-time.After(1500 * time.Millisecond)
+		status(mixer.StatusPaused)
+		d.want(e.t, "in time", "Spotify: paused")
+		press()
+		<-time.After(time.Second) // the first press is 2.5 s old, this one 1 s
+		status(mixer.StatusPlaying)
+		d.want(e.t, "a newer press", "Spotify: playing")
+		press()
+		<-time.After(2001 * time.Millisecond)
+		status(mixer.StatusPaused)
+		d.want(e.t, "too late")
+	})
+}
+
+// Solo has muted the app, so M writes nothing: only the failed write says that the app
+// can still be heard.
+func TestOSD12_AFailedMuteIsRemembered(t *testing.T) {
+	var fails error
+	prepare := func(e *env) {
+		e.audio.err = func(a mixer.Action) error {
+			if _, ok := a.(mixer.SetStreamMute); ok {
+				return fails
+			}
+			return nil
+		}
+	}
+	for _, err := range []error{errors.New("refused"), pulse.ErrNotConnected, proto.ErrNoSuchEntity} {
+		t.Run(err.Error(), func(t *testing.T) {
+			displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+				fails = err
+				e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 2})
+				synctest.Wait()
+				fails = nil
+				d.take()
+				e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+				d.want(e.t, "M under solo", "Spotify: muting…")
+			})
+		})
+	}
+}
+
+// A mute that reached only streams that had just ended is not done: nothing is there.
+func TestOSD12_AMuteOfOnlyEndedStreamsIsNotDone(t *testing.T) {
+	prepare := func(e *env) {
+		e.audio.err = func(a mixer.Action) error {
+			if _, ok := a.(mixer.SetStreamMute); ok {
+				return proto.ErrNoSuchEntity
+			}
+			return nil
+		}
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+		d.want(e.t, "muted", "Spotify: muting…")
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+		d.want(e.t, "unmuted")
+	})
+}
+
+// Only what an outcome is about can change it: a held button that also caps an app
+// (talk-over) shows the microphone although the app's volume was not taken.
+func TestOSD12_AnotherTargetsFailureChangesNothing(t *testing.T) {
+	cfg := strings.Replace(testConfig, "[layouts.default]", "[layouts.default.buttons]\nm8 = { mode = \"hold_to_talk\", talk_over = true }\n\n[layouts.default]", 1)
+	prepare := func(e *env) {
+		e.audio.err = func(a mixer.Action) error {
+			if _, ok := a.(mixer.SetStreamVolume); ok {
+				return errors.New("refused")
+			}
+			return nil
+		}
+	}
+	displayTest(t, cfg, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		d.want(e.t, "held", "Microphone: live")
+	})
+}
+
+// One stream was read as muted, the other ends while it is muted: the app is muted.
+func TestOSD12_AnEndedStreamNextToAMutedOne(t *testing.T) {
+	const ended = 12
+	prepare := func(e *env) {
+		e.audio.snapshot.Streams = []mixer.Stream{spotify, {ID: ended, AppName: "Spotify"}}
+		e.audio.err = func(a mixer.Action) error {
+			if a, ok := a.(mixer.SetStreamMute); ok && a.StreamID == ended {
+				return proto.ErrNoSuchEntity
+			}
+			return nil
+		}
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.StreamMuteChanged{ID: spotify.ID, Muted: true})
+		d.want(e.t, "muted outside", "Spotify: muted")
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+		d.want(e.t, "unmuted", "Spotify: unmuted")
+	})
+}
+
+// A message that waits in the queue goes before the writes that make it untrue: they can
+// take seconds.
+func TestOSD27_AnUntrueMessageLeavesTheQueueBeforeTheWrites(t *testing.T) {
+	var atWrite []string
+	var d *fakeDisplay
+	prepare := func(e *env) {
+		d = e.display.(*fakeDisplay)
+		e.audio.err = func(a mixer.Action) error {
+			if a, ok := a.(mixer.SetStreamMute); ok && !a.Muted {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				atWrite = append([]string(nil), d.calls...)
+			}
+			return nil
+		}
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+		d.want(e.t, "muted", "Spotify: muted")
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+		d.want(e.t, "unmuted", "Spotify: unmuted")
+		if !reflect.DeepEqual(atWrite, []string{"withdraw"}) {
+			e.t.Errorf("display calls at the write = %q, want the withdrawal", atWrite)
+		}
+	})
+}
+
+// Every record about a launcher names its control, and what is on it (LOG-14, OSD-30).
+func TestLOG14_ALauncherMessageNamesItsControl(t *testing.T) {
+	const cfg = testConfig + "\n[layouts.default.buttons]\nr1 = { app = \"discord\" }\nr5 = { app = \"discord\" }\n"
+	displayTest(t, cfg, nil, func(e *env, d *fakeDisplay) {
+		press := func(col int, want desktop.OSDAbout) {
+			e.t.Helper()
+			d.about = nil
+			e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: col})
+			synctest.Wait()
+			if len(d.about) == 0 {
+				e.launcher.report(launcher.Outcome{Result: launcher.Started})
+			}
+			if len(d.about) != 1 || d.about[0] != want {
+				e.t.Errorf("R%d: %+v, want %+v", col, d.about, want)
+			}
+		}
+		assigned := desktop.OSDAbout{Layout: "default", Control: "slider1", AppID: "spotify", AppName: "Spotify", AppType: "app", Button: "R1"}
+		free := desktop.OSDAbout{Layout: "default", Control: "slider5", Button: "R5"}
+		press(1, assigned)
+		press(5, free)
+		e.session.in <- mixer.ScreenChanged{State: mixer.ScreenInactive}
+		synctest.Wait()
+		press(1, assigned)
+		press(5, free)
+	})
+}
+
+// A name that cannot be shown is reported once per button, without the name.
+func TestOSD06_ANameThatCannotBeShownIsWarnedAbout(t *testing.T) {
+	const cfg = testConfig + "\n[layouts.default.buttons]\n" +
+		"record = { app = \"discord\", name = \"bad\\nname\" }\nr1 = { command = [\"konsole\"], name = \"Terminal\" }\n"
+	displayTest(t, cfg, nil, func(e *env, _ *fakeDisplay) {
+		var got []string
+		for line := range strings.Lines(e.out.String()) {
+			if strings.Contains(line, "cannot be shown on screen") {
+				got = append(got, line)
+			}
+		}
+		if len(got) != 1 || !strings.Contains(got[0], "level=WARN") || !strings.Contains(got[0], "apptrol.button=●") ||
+			!strings.Contains(got[0], "apptrol.component=config") {
+			t.Fatalf("warnings = %q, want one for Record", got)
+		}
+		if strings.Contains(e.out.String(), "bad") {
+			t.Errorf("the name is in the log:\n%s", e.out.String())
+		}
+	})
+}
+
+func TestOSD15_ALiveMicrophoneIsWithdrawn(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		d.take()
+		e.send(mixer.DeviceMuteChanged{Name: goxlr.Name, Muted: false})
+		d.want(e.t, "unmuted outside", "live mic", "Microphone: unmuted")
+	})
+}
+
+func TestOSD07_TheLaunchersOutcomeIsShown(t *testing.T) {
+	const cfg = testConfig + "\n[layouts.default.buttons]\nrecord = { app = \"discord\", name = \"Chat\" }\n"
+	displayTest(t, cfg, nil, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.TransportPressed{Button: mixer.Record})
+		d.want(e.t, "the press alone")
+		if e.launcher.count() != 1 || e.launcher.got[0].Launch.Name != "Chat" {
+			t.Fatalf("launched %+v, want the name Chat (OSD-06)", e.launcher.got)
+		}
+		e.launcher.report(launcher.Outcome{Result: launcher.Failed,
+			Name: launcher.ShownName{Text: "Chat", Source: launcher.NameFromConfig}})
+		d.want(e.t, "the outcome", "Chat: not started")
+	})
+}
+
+func TestOSD22_TheOutageWarningIsDueAfterTwoSeconds(t *testing.T) {
+	displayTest(t, testConfig, nil, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.AudioLost{})
+		synctest.Wait()
+		<-time.After(1999 * time.Millisecond)
+		d.want(e.t, "before 2 s")
+		<-time.After(time.Millisecond)
+		d.want(e.t, "at 2 s", "outage true")
+		e.send(mixer.AudioLost{})
+		<-time.After(3 * time.Second)
+		d.want(e.t, "still the same outage")
+		e.send(e.audio.snapshot)
+		d.want(e.t, "over (OSD-25)", "outage false")
+		e.send(mixer.AudioLost{})
+		<-time.After(time.Second)
+		e.send(e.audio.snapshot)
+		<-time.After(3 * time.Second)
+		d.want(e.t, "a short outage")
+	})
+}

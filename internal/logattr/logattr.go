@@ -145,6 +145,12 @@ const (
 	KeyPlayerOwnerNew      = "apptrol.player.owner_new"      // a name change's new owner
 	KeyPlayerOwnerKnown    = "apptrol.player.owner_known"    // the owner Apptrol knew for the name
 
+	KeyOSDEvent          = "apptrol.osd.event"           // what an on-screen event is about: volume, mute, …
+	KeyOSDValue          = "apptrol.osd.value"           // the percentage it showed
+	KeyOSDNotificationID = "apptrol.osd.notification_id" // the notification service's number for it
+	KeyOSDCloseReason    = "apptrol.osd.close_reason"    // why it closed: expired, dismissed, closed or undefined
+	KeyOSDDropped        = "apptrol.osd.dropped"         // how many of its log records did not fit, as the log was too slow
+
 	KeyTrayLevel  = "apptrol.tray.level"  // the tray icon's level on "tray icon level changed": ok, warning or problem (TRAY-07, ADR 0053 section 6)
 	KeyTrayReason = "apptrol.tray.reason" // the first current tray condition on that record: audio_outage, no_config, controller_missing or reload_rejected, none when OK; led_output_failing joins with the LED write fault (#371, ADR 0054)
 
@@ -191,6 +197,8 @@ const (
 	ErrScreenUnreadable      = "screen_state_unreadable"
 	ErrSeatUnreadable        = "seat_unreadable"
 	ErrStatusNotSent         = "status_not_sent"
+	ErrNoNotificationDaemon  = "notification_daemon_missing"
+	ErrNotificationNotSent   = "notification_send_failed"
 )
 
 // Component returns the apptrol.component attribute.

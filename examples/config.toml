@@ -138,6 +138,8 @@ slider8 = "mic"
 #
 # Launchers start an app: app = a desktop ID (`apptrol list apps` shows them), or
 # command = ["program", "argument"]. if_running = "start" (default) or "skip".
+# Unreleased: v0.3.0 rejects a launcher's optional name = "…", the label its
+# on-screen feedback shows instead of the default; docs/config.md, "Launchers".
 # Record, the three Marker buttons and any R button can be launchers.
 #
 # While the screen is locked, launchers start nothing, and every button pressed is
@@ -155,6 +157,7 @@ slider8 = "mic"
 # r1 = { mode = "off" }                             # "play_pause" (default) or "off"
 # r4 = { app = "steam", if_running = "skip" }
 # record      = { app = "com.obsproject.Studio" }
+# r3          = { app = "discord", name = "Chat" }      # unreleased: name labels its feedback
 # marker_set  = { mode = "show_player" }            # default: blink R or ▶ for the media-key player
 # marker_set  = { mode = "off" }                    # disable Marker Set
 # marker_prev = { command = ["konsole", "-e", "htop"] }
@@ -163,3 +166,16 @@ slider8 = "mic"
 # [media]
 # player = "spotify"               # pin ◀◀ ▶▶ ■ ▶ to one app; output with player: unreleased
 #                                  # (default: the most recent player)
+
+# ── On-screen display ─────────────────────────────────────────────────────────
+# Unreleased: v0.3.0 rejects this section. What Apptrol shows on screen when a
+# control changes something: volume, mute, solo, transport, and button and
+# launcher results. The desktop notification is the default route on every
+# desktop. Full reference: docs/config.md, "[osd]".
+# [osd]
+# enabled = true                   # ordinary feedback on/off; false still sends
+#                                  # problem notifications: an unreachable audio
+#                                  # server (LED-12), failing controller LED output,
+#                                  # a rejected reload, an invalid configuration,
+#                                  # and an unplugged controller (so far only the
+#                                  # one for the audio server exists)

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -70,6 +71,9 @@ type Watcher struct {
 	log     *slog.Logger
 	address string // "" = from the environment (SystemBusAddress)
 	uid     uint32 // the user whose graphical session is followed
+	// onScreen gets every screen state at once, before it is logged or queued
+	// (OSD-09, ADR 0052). nil = nobody needs it.
+	onScreen func(mixer.ScreenState)
 	// Wait before reconnecting: starts at retryMin, doubles up to retryMax.
 	// A session must stay established for stableAfter before a disconnect
 	// resets the wait and re-enables warning-level system_bus_lost logging
@@ -89,8 +93,14 @@ type Watcher struct {
 
 // New returns a Watcher for the user running Apptrol. address is the system
 // bus address; "" finds it as SystemBusAddress does.
-func New(log *slog.Logger, address string) *Watcher {
-	return &Watcher{log: log.With(logattr.Component(logattr.Session)), address: address,
+//
+// onScreen, if not nil, gets every screen state before it is logged and before its
+// mixer.ScreenChanged is queued, and must return at once. The on-screen display takes
+// it: an event waits behind everything that the service still has to do, and until
+// then a launcher could show its app's name on a locked screen (OSD-09, OSD-17,
+// ADR 0052).
+func New(log *slog.Logger, address string, onScreen func(mixer.ScreenState)) *Watcher {
+	return &Watcher{log: log.With(logattr.Component(logattr.Session)), address: address, onScreen: onScreen,
 		uid: uint32(os.Getuid()), retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second, stableAfter: 5 * time.Second,
 		unreadableRetry: defaultUnreadableRetry, resend: defaultResend}
 }
@@ -123,7 +133,7 @@ func (w *Watcher) busAddress() string {
 // and the seat are set to unknown before the wait, so launchers stay blocked
 // and the controller is held as before. It returns ctx's error.
 func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
-	scr := &screen{log: w.log, out: out}
+	scr := &screen{log: w.log, out: out, onScreen: w.onScreen}
 	st := &seat{log: w.log, out: out}
 	now := w.now
 	if now == nil {
@@ -147,6 +157,7 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 		// PrepareForSleep(false) and clear the delayed LED resend repeats
 		// (LED-09, ADR 0023, #340).
 		signals := newSignalQueue()
+		signals.arrived = scr.heard
 		var conn *dbus.Conn
 		var err error
 		if w.connect != nil {
@@ -158,6 +169,7 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			scr.publish(mixer.ScreenUnknown)
 			if !failed {
 				w.log.Warn("cannot connect to the system bus; launchers are blocked and LEDs are not sent again after sleep, retrying",
 					logattr.Error(logattr.ErrSystemBusUnreachable, err))
@@ -187,6 +199,7 @@ func (w *Watcher) Run(ctx context.Context, out chan<- mixer.Event) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			scr.publish(mixer.ScreenUnknown)
 			if established && now().Sub(establishedAt) >= w.stableAfter {
 				wait = w.retryMin
 				failed = false
@@ -228,6 +241,9 @@ type signalQueue struct {
 	buf   []*dbus.Signal
 	head  int
 	ready chan struct{} // buffered 1; signaled whenever head < len(buf)
+	// arrived, if set, gets every signal at once, also while the session is busy. It must
+	// not block (OSD-09).
+	arrived func(*dbus.Signal)
 }
 
 func newSignalQueue() *signalQueue {
@@ -236,6 +252,9 @@ func newSignalQueue() *signalQueue {
 
 // DeliverSignal implements dbus.SignalHandler.
 func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
+	if q.arrived != nil {
+		q.arrived(sig)
+	}
 	q.mu.Lock()
 	q.buf = append(q.buf, sig)
 	select {
@@ -298,6 +317,8 @@ func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQ
 		dbus.WithMatchArg(0, login1Name)); err != nil {
 		return fmt.Errorf("subscribe to logind starting: %w", err)
 	}
+	// A lost connection is noticed below only when this goroutine is not busy (OSD-09).
+	defer context.AfterFunc(conn.Context(), scr.doubt)()
 	// Logged once subscribed: from here on, no wake-up is missed.
 	w.log.Info("connected to the system bus", logattr.KeySessionBusAddress, addr)
 
@@ -351,7 +372,7 @@ func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQ
 				}
 				continue
 			}
-			if g.concerns(sig) {
+			if g.concerns(sig) || touchesScreen(sig) {
 				if !reread() {
 					return ctx.Err()
 				}
@@ -416,13 +437,20 @@ func (g *graphical) concerns(sig *dbus.Signal) bool {
 // whenever the state cannot be read (LAUNCH-13, ADR 0024). It returns false
 // when ctx ends.
 func (g *graphical) update(scr *screen) bool {
-	state, reason, err := g.read()
+	before := g.id
+	scr.reading()
+	state, reason, err := g.read(func() { scr.publish(mixer.ScreenLocked) })
+	scr.publish(state)
+	if g.id != "" && g.id != before {
+		g.w.log.Debug("graphical session found", logattr.KeySessionID, g.id)
+	}
 	return scr.set(g.ctx, state, reason, g.id, err)
 }
 
 // read finds the user's graphical session (the user's Display) and reads its
-// LockedHint and Active.
-func (g *graphical) read() (mixer.ScreenState, string, error) {
+// LockedHint and Active. It calls locked as soon as LockedHint says so, because reading
+// Active can take until the timeout (OSD-09).
+func (g *graphical) read(locked func()) (mixer.ScreenState, string, error) {
 	ctx, cancel := context.WithTimeout(g.ctx, callTimeout)
 	defer cancel()
 	if g.user == "" {
@@ -448,13 +476,13 @@ func (g *graphical) read() (mixer.ScreenState, string, error) {
 		g.forget()
 		return mixer.ScreenUnknown, reasonNoSession, nil
 	}
-	if display.ID != g.id {
-		g.w.log.Debug("graphical session found", logattr.KeySessionID, display.ID)
-	}
 	g.session, g.id = display.Path, display.ID
-	var locked, active bool
-	if err := g.get(ctx, g.session, sessionIface, "LockedHint", &locked); err != nil {
+	var hint, active bool
+	if err := g.get(ctx, g.session, sessionIface, "LockedHint", &hint); err != nil {
 		return mixer.ScreenUnknown, reasonUnreadable, fmt.Errorf("read LockedHint: %w", err)
+	}
+	if hint {
+		locked()
 	}
 	if err := g.get(ctx, g.session, sessionIface, "Active", &active); err != nil {
 		return mixer.ScreenUnknown, reasonUnreadable, fmt.Errorf("read Active: %w", err)
@@ -462,7 +490,7 @@ func (g *graphical) read() (mixer.ScreenState, string, error) {
 	switch {
 	case !active:
 		return mixer.ScreenInactive, "", nil
-	case locked:
+	case hint:
 		return mixer.ScreenLocked, "", nil
 	}
 	return mixer.ScreenUnlocked, "", nil
@@ -563,13 +591,75 @@ type screen struct {
 	out        chan<- mixer.Event
 	state      mixer.ScreenState // "" until the first report
 	reason     string
-	unreadable bool // the last read failed; warned once until it succeeds (LAUNCH-13, ADR 0024)
+	unreadable bool                    // the last read failed; warned once until it succeeds (LAUNCH-13, ADR 0024)
+	onScreen   func(mixer.ScreenState) // see Watcher.onScreen
+
+	mu     sync.Mutex // guards doubts, and keeps the calls of onScreen in order
+	doubts bool       // something about the screen changed since the last read began
 }
 
-// set reports a new state; err is why it could not be read. Launchers stay
-// blocked (fail closed) whenever the state is unreadable, while the warning is
-// logged once per outage until a read succeeds, matching seat (SVC-12,
-// ADR 0029) (LAUNCH-13, ADR 0024). It returns false when ctx ends.
+// touchesScreen reports whether sig can mean that the screen is not unlocked any more:
+// another lock state, another session in front (the session's Active or the seat's
+// ActiveSession, whichever is heard first), or logind starting again.
+func touchesScreen(sig *dbus.Signal) bool {
+	if sig.Name == "org.freedesktop.DBus.NameOwnerChanged" {
+		return true
+	}
+	if sig.Name != propsIface+".PropertiesChanged" || len(sig.Body) != 3 {
+		return false
+	}
+	changed, _ := sig.Body[1].(map[string]dbus.Variant)
+	invalidated, _ := sig.Body[2].([]string)
+	for _, prop := range []string{"LockedHint", "Active", "Display", "ActiveSession"} {
+		if _, ok := changed[prop]; ok || slices.Contains(invalidated, prop) {
+			return true
+		}
+	}
+	return false
+}
+
+// heard gets every signal when it arrives, on godbus's reader goroutine. From then until
+// the next read, which the same signal causes, the display does not take the screen for
+// unlocked: the session can still be busy with an earlier read, a log or a full event
+// queue (OSD-09, ADR 0052). Launchers follow the read alone (LAUNCH-13).
+func (s *screen) heard(sig *dbus.Signal) {
+	if touchesScreen(sig) {
+		s.doubt()
+	}
+}
+
+func (s *screen) doubt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.doubts = true
+	if s.onScreen != nil {
+		s.onScreen(mixer.ScreenUnknown)
+	}
+}
+
+// reading says that a read begins: it knows about everything heard before.
+func (s *screen) reading() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.doubts = false
+}
+
+// publish hands a state to the display. Call it as soon as the state is known: a log
+// that hangs, or a full event queue, must not keep a name on a locked screen (OSD-09).
+// An "unlocked" that something has overtaken is left out: the next read decides.
+func (s *screen) publish(state mixer.ScreenState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.onScreen != nil && (state != mixer.ScreenUnlocked || !s.doubts) {
+		s.onScreen(state)
+	}
+}
+
+// set logs and sends a new state, which publish has already handed on; err is why it
+// could not be read. Launchers stay blocked (fail closed) whenever the state is
+// unreadable, while the warning is logged once per outage until a read succeeds,
+// matching seat (SVC-12, ADR 0029) (LAUNCH-13, ADR 0024). It returns false when ctx
+// ends.
 func (s *screen) set(ctx context.Context, state mixer.ScreenState, reason, id string, err error) bool {
 	if err != nil && !s.unreadable {
 		s.log.Warn("cannot read the screen lock state; launchers are blocked",

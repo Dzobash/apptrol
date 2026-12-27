@@ -336,6 +336,31 @@ func TestMEDIA01_ASignalNeverChangesAPlayerOfAnotherConnection(t *testing.T) {
 	}
 }
 
+// A repeated PlaybackStatus report is forwarded once per connection: it can
+// be the first report after Apptrol's own Play or Pause, which is the answer
+// the screen waits for, also when it repeats the status the tracker already
+// knows (OSD-12, ADR 0052).
+func TestOSD12_ARepeatedStatusIsForwardedOncePerConnection(t *testing.T) {
+	const sender = ":1.7"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	tr := newTracker(context.Background(), New(slog.New(slog.DiscardHandler), ""), nil)
+	tr.players[x] = mixer.Player{BusName: x, Connection: sender, Status: mixer.StatusPlaying}
+	tr.players[y] = mixer.Player{BusName: y, Connection: sender, Status: mixer.StatusPlaying}
+	tr.owners[sender] = map[string]struct{}{x: {}, y: {}}
+
+	want := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying}}
+	if evs := events(tr, statusSignal(sender, mixer.StatusPlaying)); !slices.Equal(evs, want) {
+		t.Errorf("a repeated report of a two-name connection = %v, want %v", evs, want)
+	}
+	want = []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPaused},
+	}
+	if evs := events(tr, statusSignal(sender, mixer.StatusPaused)); !slices.Equal(evs, want) {
+		t.Errorf("a changed report still reaches every name: %v, want %v", evs, want)
+	}
+}
+
 // A command goes to the connection the mixer chose it for, and to the bus name
 // only without one (MEDIA-04, MEDIA-07, ADR 0018, #278).
 func TestMEDIA04_ACommandGoesToTheChosenConnection(t *testing.T) {
@@ -345,6 +370,29 @@ func TestMEDIA04_ACommandGoesToTheChosenConnection(t *testing.T) {
 	}
 	if got := commandDest(mixer.PlayerCommand{BusName: name, Command: mixer.CommandPause}); got != name {
 		t.Errorf("destination without a connection = %q, want the bus name", got)
+	}
+}
+
+// The connection has just broken, and Run has not noticed yet: the send fails at once, so
+// Apply says so. The caller logs it, and nobody calls the command sent.
+func TestOSD12_AFailedSendIsReturned(t *testing.T) {
+	log := &syncBuffer{}
+	b := New(slog.New(slog.NewTextHandler(log, nil)), "")
+	apptrol, bus := net.Pipe()
+	t.Cleanup(func() { _ = bus.Close() })
+	conn, err := dbus.NewConn(apptrol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.conn = conn
+	if err := b.Apply(mixer.PlayerCommand{BusName: mprisPrefix + "example", Command: mixer.CommandPlay}); err == nil {
+		t.Error("Apply returned no error for a command that was not sent")
+	}
+	if log.String() != "" {
+		t.Errorf("logged here too:\n%s", log.String())
 	}
 }
 
@@ -419,8 +467,8 @@ func TestDESK02_ACommandChosenBeforeABusRestartIsNotSent(t *testing.T) {
 		}
 	}()
 
-	if err := b.Apply(stale); err != nil {
-		t.Fatalf("stale command: %v, want nil (dropped)", err)
+	if err := b.Apply(stale); !errors.Is(err, ErrCommandDropped) { // so nobody calls it sent (OSD-12)
+		t.Fatalf("stale command: %v, want ErrCommandDropped", err)
 	}
 	fresh := mixer.PlayerCommand{BusName: mprisPrefix + "example.other", Connection: unique, BusSession: second, Command: mixer.CommandPlay}
 	if err := b.Apply(fresh); err != nil {
@@ -733,18 +781,9 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		// The handshake: "\x00AUTH", "AUTH EXTERNAL …", then "BEGIN".
-		r := bufio.NewReader(bus)
-		for _, answer := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
-			if _, err := r.ReadString('\n'); err != nil {
-				return
-			}
-			if answer == "" {
-				break
-			}
-			if _, err := bus.Write([]byte(answer)); err != nil {
-				return
-			}
+		r, err := serveAuth(bus)
+		if err != nil {
+			return
 		}
 		for {
 			call, err := dbus.DecodeMessage(r)
@@ -802,6 +841,24 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		replies.Send(signalMessage(sig), nil)
 	}
 	return f
+}
+
+// serveAuth does the bus's side of the D-Bus handshake, "\x00AUTH", "AUTH
+// EXTERNAL …", then "BEGIN", and returns the reader for the messages after it.
+func serveAuth(bus net.Conn) (*bufio.Reader, error) {
+	r := bufio.NewReader(bus)
+	for _, answer := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
+		if _, err := r.ReadString('\n'); err != nil {
+			return nil, err
+		}
+		if answer == "" {
+			break
+		}
+		if _, err := bus.Write([]byte(answer)); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 // noTimeout disables wall-clock call deadlines on a tracker in tests whose
@@ -3374,4 +3431,40 @@ func TestDESK02_PropertyDecodeErrorsDoNotEndTheSession(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A player can refuse a command before Apply looks for a failed send. That command was
+// sent, so Apply must not report it as unsent: the screen would lose "Spotify: next",
+// and the refusal would be missing from the log (OSD-12, MEDIA-04, ADR 0052).
+func TestOSD12_AFastAnswerIsNotAFailedSend(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		unsent bool
+		logged bool
+	}{
+		{"accepted", nil, false, false},
+		{"refused", dbus.Error{Name: "org.freedesktop.DBus.Error.NameHasNoOwner"}, false, true},
+		{"refused, as a pointer", &dbus.Error{Name: "org.freedesktop.DBus.Error.Failed"}, false, true},
+		{"not sent", dbus.ErrClosed, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			b := New(slog.New(slog.NewTextHandler(&log, nil)), "")
+			done := make(chan *dbus.Call, 1)
+			done <- &dbus.Call{Err: tc.err}
+			canceled := false
+			err := b.followCommand(mixer.PlayerCommand{BusName: "org.mpris.MediaPlayer2.example", Command: mixer.CommandNext},
+				done, func() { canceled = true })
+			if (err != nil) != tc.unsent || (tc.unsent && !errors.Is(err, tc.err)) {
+				t.Errorf("followCommand = %v, want an error only for a command that was not sent (%v)", err, tc.unsent)
+			}
+			if got := strings.Contains(log.String(), "media_command_failed"); got != tc.logged {
+				t.Errorf("refusal logged = %v, want %v; log:\n%s", got, tc.logged, log.String())
+			}
+			if !canceled {
+				t.Error("the call's context was not released")
+			}
+		})
+	}
 }
