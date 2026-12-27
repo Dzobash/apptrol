@@ -267,3 +267,16 @@ INFO default output is the same device as another output; the earlier control ow
   A default and a fixed target, which overlap only while the default is that very
   device, stay allowed without a warning: point 2's runtime handling of that overlap
   is unchanged (CFG-12, CFG-20, OUT-04, INPUT-09).
+
+- 2026-12-27: The new-input guard now logs one more mute change that it does
+  not take over (#344). The new record applies only when ownership was answered,
+  the guard is not released, and no control has set a mute:
+
+  | Level | Message | Attributes |
+  |---|---|---|
+  | debug | `input mute change not taken over: the new-input guard window is open` | device name, mute |
+
+  The window record does not call the change an outside one. While ownership is
+  still pending, or the guard is released without a mute, the existing
+  `input mute change not taken over: the new-input guard holds the mute` record
+  is used as before (INPUT-09, LOG-15).

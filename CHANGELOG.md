@@ -198,6 +198,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apptrol skips redundant volume and mute writes when a control takes ownership
   of a new microphone. The held-mute debug message identifies actual mute
   changes suppressed by the guard (INPUT-09, MUTE-07, #252).
+- In the first 3 seconds after a microphone appears, a mute change that Apptrol
+  does not take over is now recorded in the debug log in one more case where it
+  was silent: ownership was answered, the guard is not released, and no control
+  has set a mute. Pending and released guards keep the
+  `input mute change not taken over: the new-input guard holds the mute` record
+  (INPUT-09, LOG-15, #344).
 - `apptrol list apps` no longer takes its launcher example from the first desktop ID
   of the whole list. An ID can contain `=`, and the line then read like a syntax
   error. With a search word the example is the first match; without one it is

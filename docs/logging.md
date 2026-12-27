@@ -279,6 +279,19 @@ The new-input guard logs a mute change that matches Apptrol's write as an echo
 DEBUG input mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=<input> apptrol.muted=true
 ```
 
+If ownership was answered, the guard is not released, and no control has set a
+mute, an open three-second window still suppresses a mute change. One debug
+record per dropped change gives that reason; it does not call the change an
+outside one (INPUT-09, LOG-15, ADR 0038):
+
+```text
+DEBUG input mute change not taken over: the new-input guard window is open apptrol.component=audio apptrol.device.name=<input> apptrol.muted=true
+```
+
+While ownership is still pending, or the guard is released without a mute, the
+existing `input mute change not taken over: the new-input guard holds the mute`
+record is used as before.
+
 Outputs have no solo (ADR 0036). A press on S says so at debug:
 
 ```text
