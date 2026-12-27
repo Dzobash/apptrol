@@ -30,13 +30,18 @@ import (
 // devices and records what it was asked to do.
 type fakeAudio struct {
 	snapshot mixer.AudioSnapshot
+	// silent keeps Run from sending its snapshot, for tests of a world where
+	// no adapter ever reports anything (TRAY-02).
+	silent bool
 
 	mu      sync.Mutex
 	applied []mixer.Action
 }
 
 func (f *fakeAudio) Run(ctx context.Context, out chan<- mixer.Event) error {
-	out <- f.snapshot
+	if !f.silent {
+		out <- f.snapshot
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -237,6 +242,7 @@ type env struct {
 	controllerGrace time.Duration
 	realApps        bool // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
 	realLauncher    bool // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
+	noSession       bool // run without the session adapter, for a world where nothing reports (TRAY-02)
 }
 
 // fakeStatus records the Status lines the service sends (SVC-13).
@@ -445,7 +451,9 @@ func (e *env) run() *env {
 		LEDResync:     20 * time.Millisecond,
 		PauseDelay:    150 * time.Millisecond,
 		Launcher:      &e.launcher,
-		Session:       &e.session,
+	}
+	if !e.noSession {
+		o.Session = &e.session
 	}
 	if !e.realApps {
 		// Only Discord is installed in the tests, whatever the machine has.

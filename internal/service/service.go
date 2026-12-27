@@ -153,9 +153,9 @@ const audioOutageDelay = 2 * time.Second
 
 // controllerGraceDelay is how long the tray icon does not warn about a
 // missing controller after Apptrol starts and after it takes the controller
-// back, so a controller that is away from the start, or one that needs a
-// moment after being taken back, shows no warning (TRAY-02, ADR 0053
-// section 2).
+// back: a controller that is missing from the start warns after 5 s, and one
+// that connects within 5 s after being taken back never warns (TRAY-02,
+// ADR 0053 section 2).
 const controllerGraceDelay = 5 * time.Second
 
 type service struct {

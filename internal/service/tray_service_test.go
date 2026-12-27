@@ -80,6 +80,30 @@ func TestTRAY02_FirstTrayStatusGoesOutOnceAtStart(t *testing.T) {
 	})
 }
 
+// The first status goes out at start, before any event: in a world where no
+// adapter ever reports anything — no controller, a silent audio server, no
+// session — the status must have arrived anyway, while the grace runs
+// (TRAY-02).
+func TestTRAY02_FirstTrayStatusArrivesWithoutAnyEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := trayEnvAbsent(t)
+		e.audio.silent = true
+		e.noSession = true
+		e.controllerGrace = 400 * time.Millisecond
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+
+		got := e.desktop.trays()
+		if len(got) != 1 || got[0].Level != desktop.TrayOK || got[0].Text != "Running" {
+			t.Fatalf("tray statuses = %+v, want exactly one OK / Running, sent at start", got)
+		}
+		if levelRecords(e.out.String()) != 0 {
+			t.Error("the first level was logged, want no record for it (TRAY-07)")
+		}
+	})
+}
+
 // A controller that is missing from the start warns only once the grace has
 // expired, and the expiry alone moves the icon, without any other event
 // (TRAY-02, TRAY-07).

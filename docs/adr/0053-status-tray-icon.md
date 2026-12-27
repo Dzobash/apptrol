@@ -276,15 +276,18 @@ re-registration (5); tray work off the event loop, with the shared-connection li
 
 ## Notes
 
-- 2026-12-27: step 2's service part is built (branch `feat/346-tray-service`): the
-  5 s controller grace as one timer channel in the event loop (`Options.ControllerGrace`,
-  zero: 5 s, so tests run fast), the rejected-reload flag raised only while a valid
-  configuration runs and cleared by a successful reload, the outage fact of #100's
-  `Mixer.AudioOutageDue`, and the calls to `Bus.SetTray` — the first status once at
-  start, then only changes, with the level-change record of section 6. The item in
-  `internal/desktop`, the tile drawing and the PNG sync test were step 2's earlier part.
-  The fake-watcher bus tests and step 3's manual KDE and GNOME checks remain open, as
-  does the LED write fault's warning line, which comes with
+- 2026-12-27: step 2 is built. The service's part: the 5 s controller grace as one
+  timer channel in the event loop (`Options.ControllerGrace`, zero: 5 s, so tests run
+  fast), the rejected-reload flag raised only while a valid configuration runs and
+  cleared by a successful reload, the outage fact of #100's `Mixer.AudioOutageDue`, and
+  the calls to `Bus.SetTray` — the first status once at start, then only changes, with
+  the level-change record of section 6. The fake-watcher tests this section asks for
+  exist: the late watcher, an owner that appears before the `GetNameOwner` answer, a
+  silent watcher replaced by a new one, the reconnect, level changes, no watcher,
+  refused and failed registrations, the withheld answer that holds nothing up, and the
+  one-snapshot `GetAll` (`internal/desktop`, `make test-desktop`); the grace expiry is
+  covered by the service's own tests. What remains open is step 3's manual KDE and
+  GNOME checks, and the LED write fault's warning line, which comes with
   [#371](https://github.com/Dzobash/apptrol/issues/371) (ADR 0054).
 - 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
   2026-12-25) adds a fifth condition to §2, §3 and §6: a detected LED write fault that
