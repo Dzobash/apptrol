@@ -2,6 +2,7 @@ package pulse
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jfreymuth/pulse/proto"
 
+	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
@@ -399,6 +401,75 @@ func TestOUT13_BalanceLogsExplainVectors(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "apptrol.audio.balance.source=remembered apptrol.audio.balance.reason=consistent") {
 		t.Fatal("consistent read did not explain retained ratios without attribution")
+	}
+}
+
+// volumeRequestRecord returns the parsed volume request record, so a test can
+// check every key against its own value instead of the record's text (OUT-13,
+// ADR 0027, ADR 0039).
+func volumeRequestRecord(t *testing.T, logs string) map[string]any {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		record := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if record["msg"] == "output volume request completed" {
+			return record
+		}
+	}
+	t.Fatal("no output volume request record")
+	return nil
+}
+
+// A failed write chooses its result before the attribute list is built, so an
+// attribute added before it cannot move the value to another key (#344). This
+// is a refactoring: the record reads the same before and after it.
+func TestOUT13_VolumeRequestResultKeepsItsOwnValue(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		write   error
+		result  string
+		failure bool
+	}{
+		{name: "accepted", result: "success"},
+		{name: "refused", write: errors.New("synthetic refusal"), result: "failed", failure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBalanceRig(t)
+			r.read(0.8, 0.6)
+			var logs bytes.Buffer
+			r.b.log = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			r.b.outputWrite = func(string, proto.ChannelVolumes) error { return tc.write }
+			if err := r.b.setOutputVolume(r.b.cur, r.d.Name, 0.5); (err != nil) != tc.failure {
+				t.Fatalf("setOutputVolume = %v, want a failed write: %v", err, tc.failure)
+			}
+			record := volumeRequestRecord(t, logs.String())
+			for key, want := range map[string]any{
+				logattr.KeyDeviceName:    r.d.Name,
+				logattr.KeyAudioChannels: float64(2),
+				logattr.KeyWanted:        float64(50),
+				logattr.KeyAudioResult:   tc.result,
+			} {
+				if got := record[key]; got != want {
+					t.Errorf("%s = %v, want %v", key, got, want)
+				}
+			}
+			if got, present := record[logattr.KeyErrorType]; present != tc.failure || (tc.failure && got != logattr.ErrAudioApply) {
+				t.Errorf("error.type = %v (present %v), want %q on a failed write only", got, present, logattr.ErrAudioApply)
+			}
+			if record[logattr.KeyWantedChannelVolumes] == nil {
+				t.Error("wanted channel volumes lost their key")
+			}
+			// Nothing is dropped or duplicated: a moved value would break this.
+			want := 3 + 4 + 4 // msg, level, time; the fixed prefix; balance and vector keys
+			if tc.failure {
+				want += 2 // error.type and exception.message
+			}
+			if keys := len(record); keys != want {
+				t.Errorf("record has %d keys, want %d: %v", keys, want, record)
+			}
+		})
 	}
 }
 

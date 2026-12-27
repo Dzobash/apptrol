@@ -1365,13 +1365,16 @@ func (b *Backend) setOutputVolume(k *conn, name string, v float64) error {
 	} else {
 		err = k.setSinkVolume(name, volumes)
 	}
+	result := "success"
+	if err != nil {
+		result = "failed"
+	}
 	attrs := []any{logattr.KeyDeviceName, name, logattr.KeyAudioChannels, channels,
-		logattr.KeyWanted, percent(v), logattr.KeyAudioResult, "success"}
+		logattr.KeyWanted, percent(v), logattr.KeyAudioResult, result}
 	attrs = append(attrs, balance.attributes()...)
 	attrs = append(attrs, logattr.KeyWantedChannelVolumes, channelPercents(volumes))
 	guarded := false
 	if err != nil {
-		attrs[7] = "failed"
 		attrs = append(attrs, logattr.Error(logattr.ErrAudioApply, err))
 	} else {
 		b.mu.Lock()
