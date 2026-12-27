@@ -1023,8 +1023,32 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   `/StatusNotifierItem`, without a menu. `Bus.SetTray(TrayStatus)` stores the level and
   texts and wakes the tray goroutine through a one-slot channel; it never blocks, and of
   several values set in a row only the last counts. Without a first call there is no item
-  and no D-Bus traffic for it. *The service does not call it yet; that is the next part
-  of [#346](https://github.com/Dzobash/apptrol/issues/346).*
+  and no D-Bus traffic for it. The service calls it after every event batch, on every
+  configuration change and when the controller grace expires, only when the status
+  changed; the first status goes out once at start, and nothing is sent during shutdown.
+
+  The service builds the status from the same read-only facts as the Status line
+  (SVC-13, ADR 0015): the mixer's `AudioOutageDue` and `Waiting`, plus its own
+  controller state, grace channel and rejected-reload flag, through the pure rule in
+  `internal/service/tray.go` — Problem (audio outage due, no valid configuration) wins
+  over Warning (controller missing, reload rejected), and the first current condition
+  names the title and the log record's reason. The LED write fault's warning line
+  (ADR 0054) joins with
+  [#371](https://github.com/Dzobash/apptrol/issues/371).
+
+  The **controller grace** (5 s, `Options.ControllerGrace`, zero: the default) runs from
+  the service's start and from every `TakeController`. Only a real `ControllerConnected`
+  ends it early — not the LED resend's `Resync` event, not while released — a release
+  cancels it, and when it expires the level is evaluated again without any other event,
+  so a controller missing from the start warns after 5 s and a later unplug at once. The
+  service keeps one timer channel in the event loop, like the LED resync, and only the
+  newest one is selected: a still-pending older timer can never end a newer grace. No
+  extra goroutine and no mutex; a released controller (SVC-09) is no warning. A failed
+  reload — the file removed, unreadable or invalid — warns only while a valid
+  configuration still runs, until a reload succeeds. A level change is logged at info
+  (`tray icon level changed`, `apptrol.component=desktop`, `apptrol.tray.level`,
+  `apptrol.tray.reason`); the first level at startup and a second condition joining the
+  same level are not (TRAY-07).
 
   ```text
   SetTray ─► latest status ─► tray goroutine ─► published snapshot ─► NewStatus, NewIcon, …
@@ -1391,6 +1415,12 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   `SetOutputMute`, a `device = "default"` slider following a default change; the Status line
   through every state, active solo and both playback signals, only changes sent,
   and the flush at shutdown (SVC-13).
+  The tray icon runs under fake clocks (`testing/synctest`): the first status at start,
+  the start grace and its expiry alone, a connect during the grace, a `Resync` that must
+  not end it, release and take with only the newest grace timer counting, the unplug at
+  once, every failed reload (invalid, removed, unreadable) and the good one that clears
+  it, the no-configuration Problem, the audio outage when due and its snapshot, the
+  level-change records, and a nil Desktop (TRAY-02, TRAY-07).
   Output mute tests also cover persistence, outside mute on sliders and knobs,
   re-plug, conflicting matches and ownership transfer.
 - `systemd`: the Status line reaches a unix datagram socket given as `NOTIFY_SOCKET`

@@ -65,7 +65,8 @@ what you're doing.
 - **0.8.0:** a setup in the terminal and a tray icon
 
 The [roadmap](docs/roadmap.md) has the details; its future versions are plans.
-The development branch also has unreleased features: following the default microphone,
+The development branch also has unreleased features: a status tray icon in the panel,
+following the default microphone,
 media player lists on fixed outputs, and commands to list one section at a time.
 The [configuration reference](docs/config.md) labels these features.
 

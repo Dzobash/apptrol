@@ -276,6 +276,16 @@ re-registration (5); tray work off the event loop, with the shared-connection li
 
 ## Notes
 
+- 2026-12-27: step 2's service part is built (branch `feat/346-tray-service`): the
+  5 s controller grace as one timer channel in the event loop (`Options.ControllerGrace`,
+  zero: 5 s, so tests run fast), the rejected-reload flag raised only while a valid
+  configuration runs and cleared by a successful reload, the outage fact of #100's
+  `Mixer.AudioOutageDue`, and the calls to `Bus.SetTray` — the first status once at
+  start, then only changes, with the level-change record of section 6. The item in
+  `internal/desktop`, the tile drawing and the PNG sync test were step 2's earlier part.
+  The fake-watcher bus tests and step 3's manual KDE and GNOME checks remain open, as
+  does the LED write fault's warning line, which comes with
+  [#371](https://github.com/Dzobash/apptrol/issues/371) (ADR 0054).
 - 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
   2026-12-25) adds a fifth condition to §2, §3 and §6: a detected LED write fault that
   has lasted **2 s** without a complete active LED frame delivered (the same moment as

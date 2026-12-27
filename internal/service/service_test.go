@@ -18,6 +18,7 @@ import (
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
+	"github.com/Dzobash/apptrol/internal/desktop"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
@@ -71,6 +72,9 @@ type fakeController struct {
 	offs  map[mixer.LED]int // how often each LED was turned off
 	calls []string          // "release" (with "lit" if an LED was still on) and "take", in order
 	fail  error             // returned by every SetLED, which then changes nothing
+	// noStartConnect keeps the fake controller from reporting itself
+	// connected at start, for tests of a missing controller (TRAY-02).
+	noStartConnect bool
 }
 
 func (f *fakeController) Release() {
@@ -98,7 +102,9 @@ func (f *fakeController) callList() string {
 }
 
 func (f *fakeController) Run(ctx context.Context, out chan<- mixer.Event) error {
-	out <- mixer.ControllerConnected{}
+	if !f.noStartConnect {
+		out <- mixer.ControllerConnected{}
+	}
 	for {
 		select {
 		case ev := <-f.in:
@@ -224,10 +230,13 @@ type env struct {
 	logLevelFlag string // Options.LogLevelFlag
 	launcher     fakeLauncher
 	session      fakeSession
-	desktop      *fakeDesktop // nil: no media players
+	desktop      *fakeDesktop // nil: no media players and no tray icon
 	status       *fakeStatus  // nil: no Status line
-	realApps     bool         // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
-	realLauncher bool         // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
+	// controllerGrace is Options.ControllerGrace for tests that watch the
+	// tray icon's grace (TRAY-02); zero keeps the service's default.
+	controllerGrace time.Duration
+	realApps        bool // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
+	realLauncher    bool // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
 }
 
 // fakeStatus records the Status lines the service sends (SVC-13).
@@ -273,8 +282,14 @@ func statusLine(state string) string {
 	return ver + " · " + state
 }
 
-// fakeDesktop reports the media players a test sends through in.
-type fakeDesktop struct{ in chan mixer.Event }
+// fakeDesktop reports the media players a test sends through in, and records
+// the tray statuses the service sets.
+type fakeDesktop struct {
+	in chan mixer.Event
+
+	mu   sync.Mutex
+	tray []desktop.TrayStatus
+}
 
 func (f *fakeDesktop) Run(ctx context.Context, out chan<- mixer.Event) error {
 	for {
@@ -288,6 +303,27 @@ func (f *fakeDesktop) Run(ctx context.Context, out chan<- mixer.Event) error {
 }
 
 func (f *fakeDesktop) Apply(mixer.Action) error { return nil }
+
+func (f *fakeDesktop) SetTray(st desktop.TrayStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tray = append(f.tray, st)
+}
+
+// trays lists the tray statuses the service has set, in order.
+func (f *fakeDesktop) trays() []desktop.TrayStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]desktop.TrayStatus(nil), f.tray...)
+}
+
+func (f *fakeDesktop) lastTray() desktop.TrayStatus {
+	t := f.trays()
+	if len(t) == 0 {
+		return desktop.TrayStatus{}
+	}
+	return t[len(t)-1]
+}
 
 // fakeSession reports an unlocked screen, as on a desktop, then passes on
 // the events a test sends (internal/session). ready is closed once the
@@ -420,6 +456,9 @@ func (e *env) run() *env {
 	}
 	if e.desktop != nil {
 		o.Desktop = e.desktop
+	}
+	if e.controllerGrace > 0 {
+		o.ControllerGrace = e.controllerGrace
 	}
 	if e.status != nil {
 		o.Status = e.status

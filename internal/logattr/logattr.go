@@ -145,6 +145,9 @@ const (
 	KeyPlayerOwnerNew      = "apptrol.player.owner_new"      // a name change's new owner
 	KeyPlayerOwnerKnown    = "apptrol.player.owner_known"    // the owner Apptrol knew for the name
 
+	KeyTrayLevel  = "apptrol.tray.level"  // the tray icon's level on "tray icon level changed": ok, warning or problem (TRAY-07, ADR 0053 section 6)
+	KeyTrayReason = "apptrol.tray.reason" // the first current tray condition on that record: audio_outage, no_config, controller_missing or reload_rejected, none when OK; led_output_failing joins with the LED write fault (#371, ADR 0054)
+
 	KeySessionBusAddress = "apptrol.session.bus_address"        // the system bus address in use
 	KeySessionResend     = "apptrol.session.resend"             // which repeat of the LEDs after a wake-up: 1, 2, 3
 	KeySessionID         = "apptrol.session.id"                 // logind's id of the user's graphical session
