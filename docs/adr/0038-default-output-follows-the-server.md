@@ -181,10 +181,15 @@ INFO default output is the same device as another output; the earlier control ow
   | info | `input released; no control holds the device` | device name |
   | info | `held state ended` | control context, button, `apptrol.held.reason=input_changed` |
   | debug | `input mute change not taken over: the new-input guard holds the mute` | device name, mute |
+  | debug | `input mute change not taken over: the new-input guard window is open` | device name, mute |
   | debug | `button ignored: input belongs to an earlier control` | control context, button, device name |
   | debug | `position saved without changing volume: input belongs to an earlier control` | control context, device name |
   | debug | `input ownership answer ignored; a newer identity was reported` | device name, action, answer generation, current generation |
   | debug | `input volume no longer defended; the new owner sets none until it is moved` | device name |
+
+  An open window with no held mute uses the window record, which does not claim
+  an outside change. A matching, unexpired own-write expectation uses
+  `input mute echo ignored: matches Apptrol's write` instead.
 
   The existing debug records `audio server changed the volume of a new input;
   setting it again` and `audio server changed the mute of a new input; setting it

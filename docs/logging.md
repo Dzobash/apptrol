@@ -279,6 +279,15 @@ The new-input guard logs a mute change that matches Apptrol's write as an echo
 DEBUG input mute echo ignored: matches Apptrol's write apptrol.component=audio apptrol.device.name=<input> apptrol.muted=true
 ```
 
+If the guard's three-second window is open but it holds no mute, a mute change
+is still not taken over. One debug record per dropped change gives that reason;
+it does not call the change an outside one. A matching, unexpired own-write
+expectation uses the echo record above instead (INPUT-09, LOG-15, ADR 0038):
+
+```text
+DEBUG input mute change not taken over: the new-input guard window is open apptrol.component=audio apptrol.device.name=<input> apptrol.muted=true
+```
+
 Outputs have no solo (ADR 0036). A press on S says so at debug:
 
 ```text

@@ -188,7 +188,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not change with the permissions (CFG-06, CFG-07, ADR 0025, #120, #251).
 - Apptrol skips redundant volume and mute writes when a control takes ownership
   of a new microphone. The held-mute debug message identifies actual mute
-  changes suppressed by the guard (INPUT-09, MUTE-07, #252).
+  changes suppressed by the guard (INPUT-09, MUTE-07, #252). When the guard holds
+  no mute but its window still suppresses a change, the debug log now says why
+  instead of staying silent; own-write echoes keep their echo record (INPUT-09,
+  LOG-15, #344).
 - `apptrol list apps` no longer takes its launcher example from the first desktop ID
   of the whole list. An ID can contain `=`, and the line then read like a syntax
   error. With a search word the example is the first match; without one it is
