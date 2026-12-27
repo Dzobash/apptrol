@@ -369,7 +369,12 @@ func (p *realPath) slider(value int) {
 
 func startRealPath(t *testing.T) *realPath {
 	t.Helper()
-	addr := requireBus(t)
+	requireBus(t)
+	// A bus of its own: this Apptrol also has a tray icon and owns the
+	// notification service's name, and the desktop package's tests, which run at
+	// the same time on the shared bus, would take both for theirs.
+	addr := "unix:path=" + filepath.Join(t.TempDir(), "bus")
+	startDaemon(t, addr)
 	p := &realPath{logind: newLogind(t, addr, true), screen: &notifications{open: map[uint32]string{}},
 		states:  make(chan mixer.ScreenState, 64),
 		audio:   &slowAudio{in: make(chan mixer.Event, 4), applies: make(chan struct{}, 64)},
