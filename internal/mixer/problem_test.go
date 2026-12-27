@@ -272,3 +272,32 @@ func TestLED11_ColumnBecomingAMicrophoneEndsItsAnswer(t *testing.T) {
 	w.wantPatterns(2, leds.On, leds.On, leds.On)
 	w.wantPatterns(8, leds.Off, leds.Running(8), leds.Running(8)) // an empty column takes part (LED-05)
 }
+
+// The records describe the problem, not the controller: they are written
+// while the controller is released, once per outage, and taking it back
+// during a still-due outage adds no second start; the pattern is in the
+// wanted LED picture all along (LED-12, SVC-09, ADR 0051 section 9).
+func TestLED12_RecordsFollowTheWantedPictureWhileReleased(t *testing.T) {
+	w := outageWorld(t, testSetup())
+	w.do(SeatChanged{Front: FrontOtherUser, SessionID: "c2"}) // SVC-09
+	w.wantController(ReleaseController{})
+	w.do(Elapsed(w.holds[0]))                                     // the outage becomes due while released
+	w.wantPatterns(1, leds.Off, leds.Running(1), leds.Running(1)) // the wanted picture
+	if n := w.named("problem pattern started"); len(n) != 1 {
+		t.Fatalf("start records while released = %v", n)
+	}
+	w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr}})
+	if n := w.named("problem pattern ended"); len(n) != 1 {
+		t.Fatalf("end records while released = %v", n)
+	}
+
+	// The next outage is still due when the controller is taken back: no
+	// second start, and the pattern is in the picture.
+	w.do(AudioLost{})
+	w.do(Elapsed(w.holds[len(w.holds)-1]))
+	w.do(SeatChanged{Front: FrontThisUser, SessionID: "c1"})
+	if n := w.named("problem pattern started"); len(n) != 2 {
+		t.Fatalf("start records = %v, want one per outage, none for the take-back", n)
+	}
+	w.wantPatterns(1, leds.Off, leds.Running(1), leds.Running(1))
+}

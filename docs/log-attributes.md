@@ -38,7 +38,7 @@ Apptrol's own:
 | `apptrol.solo.previous_app` | The app solo moved away from |
 | `apptrol.solo.app_state` | `paused` when a matching stream or player exists but playback is idle, `not_running` when neither was reported (SOLO-08, ADR 0051) |
 | `apptrol.solo.player_evidence` | `no matching player reported` on the `not_running` solo info record. The desktop adapter can still discover a player later. |
-| `apptrol.problem` | A problem the controller's LEDs show with a running light: `config_invalid` (no valid configuration) or `audio_server_lost` (no audio server for 2 s), on the `problem pattern …` records (LED-12, ADR 0051) |
+| `apptrol.problem` | A problem the controller's LEDs show with a running light: `config_invalid` (no valid configuration) or `audio_server_lost` (no audio server for 2 s), on the `problem pattern …` records. They follow the column LEDs' wanted picture, also while no controller is connected or the controller is released (LED-12, ADR 0051) |
 | `apptrol.led_pattern` | The running light of a problem: `running_light_smr` (S, M and R) or `running_light_mr` (M and R); on `problem pattern not visible`, the pattern that covers it (LED-12, ADR 0051) |
 | `apptrol.volume_percent` | A volume, in percent (100 = normal) |
 | `apptrol.wanted_percent` | The volume Apptrol set, when PipeWire changed it back |

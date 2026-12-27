@@ -828,7 +828,14 @@ first becomes visible, and `problem pattern ended` once, when the problem itself
 ends or a different one takes over, and only if the start was logged: a pattern
 that merely loses its last column and comes back logs nothing, and each
 `problem pattern not visible` reason is logged at most once per outage (settled
-with the implementation, 2026-12-27).
+with the implementation, 2026-12-27). A pattern is visible when the column
+LEDs' wanted picture shows it: no higher problem covers it and at least one
+column can carry it. Whether a controller is connected or released at that
+moment does not matter: the records describe the problem, the picture is drawn
+as soon as a controller is back, and connection and release have their own
+records. Holding the records back until a controller is there was rejected: an
+outage while unplugged would leave no pattern record, and the mixer would need
+another hidden state.
 
 New attributes: `apptrol.solo.app_state`, `apptrol.problem`, `apptrol.led_pattern`,
 `apptrol.menu.page`, `apptrol.menu.close_reason`. Not `apptrol.led.pattern`: the
@@ -962,7 +969,7 @@ wait on it. Each PR adds manual test cases for what it makes visible.
 - The Pulse adapter gains two answers (`AudioLost`, and whether a microphone's mute
   is confirmed); the controller adapter reports every transport release.
   *(2026-12-27: the mute-confirmation answer belongs to section 3.1 and moves to a
-  later version with it; `AudioLost` ships with the problem patterns.)*
+  later version with it; `AudioLost` already ships with PR 2, #101.)*
 - The controller sends more MIDI while something moves (at most 24 changes per 100 ms
   tick for a running light, only changed LEDs). USB MIDI handles this easily; nothing
   moves in the normal case.

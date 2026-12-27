@@ -23,12 +23,13 @@ func TestLED12_AudioOutageRunsTheLightAfterTwoSeconds(t *testing.T) {
 		e.send(mixer.AudioLost{})
 		synctest.Wait()
 		// A literal, not audioOutageDelay: a changed constant must fail here.
-		<-time.After(2*time.Second - 100*time.Millisecond)
+		// synctest's fake clock makes the 1 ms gap exact.
+		<-time.After(2*time.Second - time.Millisecond)
 		synctest.Wait()
 		if strings.Contains(e.out.String(), "problem pattern started") || e.ctl.led(m(1)) {
 			t.Fatal("the pattern started before the outage lasted 2 s")
 		}
-		<-time.After(100 * time.Millisecond)
+		<-time.After(time.Millisecond)
 		synctest.Wait()
 		if !strings.Contains(e.out.String(), `msg="problem pattern started" apptrol.component=mixer apptrol.problem=audio_server_lost apptrol.led_pattern=running_light_mr`) {
 			t.Fatalf("no start record:\n%s", e.out.String())
