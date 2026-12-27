@@ -921,6 +921,21 @@ func TestOSD12_NewAppStreamInvalidatesQueuedMuteConfirmation(t *testing.T) {
 	w.wantOutcome("unmuted cleared until new stream write succeeds", nil)
 }
 
+// A new stream joining an app needs its own volume write: any queued percentage
+// for that app must be invalidated before Audio.Apply runs (OSD-12).
+func TestOSD12_NewAppStreamInvalidatesQueuedVolumeOutcome(t *testing.T) {
+	w := started(t)
+	w.move(Slider, 1, 127)
+	vol := Feedback{Kind: FeedbackVolume, Name: "Spotify", Percent: 100}
+	w.wantOutcome("volume waits", &vol)
+
+	w.do(StreamAdded{Stream: Stream{ID: 101, AppName: "Spotify"}, Volume: 0.4, VolumeKnown: true})
+	if !w.m.OutcomeOver() {
+		t.Error("new stream on app with queued volume: OutcomeOver = false, want true")
+	}
+	w.wantOutcome("queued volume cleared until new stream write succeeds", nil)
+}
+
 // A status report stamped before the WaitAnswer deadline epoch (e.g. queued
 // behind a slow unrelated player discovery) still answers even after Elapsed
 // arrives, while a report stamped at or after the deadline epoch is rejected

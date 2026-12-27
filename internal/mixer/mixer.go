@@ -1190,6 +1190,7 @@ const levelSlack = 1e-4
 func (m *Mixer) setStreamVolume(a *actions, s *streamInfo, vol float64) {
 	// The service applies each action in order, even during an outage.
 	// Count exactly the same actions as Backend.Apply (SVC-04, ADR 0015).
+	m.invalidatePendingVolume(s.target)
 	m.volumeSeq++
 	s.volumeSeq = m.volumeSeq
 	s.level, s.levelKnown = vol, true

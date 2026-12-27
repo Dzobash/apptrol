@@ -158,6 +158,15 @@ func (m *Mixer) invalidatePendingDeviceMute(kind TargetKind, dev string) {
 	}
 }
 
+// invalidatePendingVolume marks a waiting volume outcome for id as unconfirmed
+// whenever a new stream volume write is queued for that target, so the service
+// withdraws it before Audio.Apply runs (OSD-12).
+func (m *Mixer) invalidatePendingVolume(id string) {
+	if t := m.told; t != nil && t.Kind == FeedbackVolume && t.TargetID == id {
+		t.refused = true
+	}
+}
+
 // holds reports whether t is still true. A command and a blocked press are over when they
 // are told, so nothing later makes them untrue.
 func (m *Mixer) holds(t *told) bool {

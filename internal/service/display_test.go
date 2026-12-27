@@ -813,6 +813,38 @@ func TestOSD12_NewAppStreamWithdrawsMuteConfirmationBeforeApply(t *testing.T) {
 	})
 }
 
+// A new stream joining an app must withdraw a queued volume percentage before
+// Audio.Apply runs for the new stream, so the old percentage cannot be
+// delivered while that write blocks or fails (OSD-12).
+func TestOSD12_NewAppStreamWithdrawsVolumeBeforeApply(t *testing.T) {
+	const addedID = 101
+	var atWrite []string
+	var d *fakeDisplay
+	prepare := func(e *env) {
+		d = e.display.(*fakeDisplay)
+		e.audio.err = func(a mixer.Action) error {
+			if v, ok := a.(mixer.SetStreamVolume); ok && v.StreamID == addedID {
+				d.mu.Lock()
+				atWrite = append([]string(nil), d.calls...)
+				d.mu.Unlock()
+				return errors.New("refused")
+			}
+			return nil
+		}
+	}
+	displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(slider(1, 127))
+		d.want(e.t, "spotify volume", "Spotify: 100 %")
+		e.send(mixer.StreamAdded{Stream: mixer.Stream{ID: addedID, AppName: "Spotify"}, Volume: 0.4, VolumeKnown: true})
+		synctest.Wait()
+		if !reflect.DeepEqual(atWrite, []string{"withdraw"}) {
+			e.t.Errorf("display calls at new stream volume = %q, want withdrawal first", atWrite)
+		}
+		d.want(e.t, "nothing shown on failed new stream volume")
+	})
+}
+
 // epochDesktop models desktop.Bus's SetPlayerEpoch + ApplyWithEpoch hooks so
 // service tests can exercise delayed submission before epoch advancement and
 // delayed delivery of pre-stamped reports behind slow player discovery (OSD-12).
