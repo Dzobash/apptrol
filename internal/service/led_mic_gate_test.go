@@ -75,7 +75,7 @@ func tookMicRejected(f *faultTest) bool {
 // wantRejectedLog checks that the log holds one warning for a rejected open
 // with LOG-14's attributes and error.type=led_failed (LOG-12). button is the
 // expected apptrol.button value, or "" when none must appear (ConfigChanged).
-func wantRejectedLog(t *testing.T, log, control, button string) {
+func wantRejectedLog(t *testing.T, log, button string) {
 	t.Helper()
 	for _, line := range strings.Split(log, "\n") {
 		if !strings.Contains(line, "microphone open rejected; LED output is failing") {
@@ -85,7 +85,7 @@ func wantRejectedLog(t *testing.T, log, control, button string) {
 			"level=WARN",
 			"apptrol.component=service",
 			"apptrol.layout=default",
-			"apptrol.control=" + control,
+			"apptrol.control=slider8",
 			"apptrol.app.id=mic",
 			"apptrol.app.name=Microphone",
 			"apptrol.app.type=input",
@@ -137,7 +137,7 @@ func TestLED14_MuteModeUnmuteRejectedImmediately(t *testing.T) {
 		if got := micUnmuteCount(f.env); got != unmutes {
 			t.Errorf("an unmute was applied despite the gate: %d -> %d", unmutes, got)
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "M8")
+		wantRejectedLog(t, f.out.String(), "M8")
 		if !tookMicRejected(f) {
 			t.Error("MicOpenRejected was not called for the rejected open")
 		}
@@ -167,7 +167,7 @@ func TestLED14_HoldToTalkPressRejectedLeavesNoHeldState(t *testing.T) {
 		if got := micUnmuteCount(f.env); got != unmutes {
 			t.Fatalf("the rejected press opened the microphone: %d -> %d", unmutes, got)
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "M8")
+		wantRejectedLog(t, f.out.String(), "M8")
 		if !tookMicRejected(f) {
 			t.Error("MicOpenRejected was not called for the rejected press")
 		}
@@ -223,7 +223,7 @@ func TestLED14_CoughSReleaseRejectedLatchesMute(t *testing.T) {
 		if muted, _ := micMuteState(f.env); !muted {
 			t.Error("the microphone is not latched muted after the rejected S release")
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "S8")
+		wantRejectedLog(t, f.out.String(), "S8")
 		if !tookMicRejected(f) {
 			t.Error("MicOpenRejected was not called for the rejected S release")
 		}
@@ -298,7 +298,7 @@ func TestLED14_CoughWithMPressDuringFaultStillGatesSRelease(t *testing.T) {
 		if muted, _ := micMuteState(f.env); !muted {
 			t.Error("the S release did not latch the mute")
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "S8")
+		wantRejectedLog(t, f.out.String(), "S8")
 	})
 }
 
@@ -545,7 +545,7 @@ func TestLED14_ReloadOpeningsAreGatedWhileConnected(t *testing.T) {
 		if muted, _ := micMuteState(f.env); !muted {
 			t.Error("the rejected reload did not latch the mute")
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "")
+		wantRejectedLog(t, f.out.String(), "")
 		if !tookMicRejected(f) {
 			t.Error("MicOpenRejected was not called for the rejected reload")
 		}
@@ -588,7 +588,7 @@ func TestLED14_RejectedOpenNeverStartsTalkOver(t *testing.T) {
 		if ducked {
 			t.Error("rejected hold_to_talk press ducked Spotify for talk-over")
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "M8")
+		wantRejectedLog(t, f.out.String(), "M8")
 	})
 }
 
@@ -645,7 +645,7 @@ match = ["webcam"]
 		if got := countRejectedLogs(f.out.String()); got != 1 {
 			t.Errorf("rejected-open warnings = %d, want 1", got)
 		}
-		wantRejectedLog(t, f.out.String(), "slider8", "")
+		wantRejectedLog(t, f.out.String(), "")
 		if !tookMicRejected(f) {
 			t.Error("MicOpenRejected was not called")
 		}
