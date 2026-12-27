@@ -21,6 +21,7 @@ import (
 
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/mixer"
+	"github.com/Dzobash/apptrol/internal/state"
 )
 
 // micGateTest runs the service with a display on a fake clock and the given
@@ -227,9 +228,17 @@ func TestLED14_CoughSReleaseRejectedLatchesMute(t *testing.T) {
 			t.Error("MicOpenRejected was not called for the rejected S release")
 		}
 
-		// The latch is a saved user mute: the state was asked to be saved.
+		// The latch is a saved user mute: the state is written to disk (STATE-01, STATE-03).
 		if !strings.Contains(f.out.String(), "msg=muted") {
 			t.Errorf("no mute notice for the latched mute:\n%s", f.out.String())
+		}
+		f.wait(20 * time.Millisecond) // SaveDelay is 10 ms
+		st, _, err := state.Load(f.statePath())
+		if err != nil {
+			t.Fatalf("state.Load = %v", err)
+		}
+		if !st.Muted[mixer.Control{Kind: mixer.Slider, Column: 8}] {
+			t.Errorf("saved state did not persist the latched mute: %+v", st.Muted)
 		}
 
 		// Writes heal; the latched mute survives the recovery.
@@ -489,9 +498,12 @@ func TestLED14_UnplugErrorsAreNoLEDFault(t *testing.T) {
 				f.ctl.failWrites(func(mixer.LED) error { return err })
 
 				// The S release is not gated: the cough ends as for a
-				// disconnected controller.
+				// disconnected controller and reopens the microphone (no latch).
 				f.send(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8})
 				synctest.Wait()
+				if muted, _ := micMuteState(f.env); muted {
+					t.Error("unplug error latched the microphone muted, want it reopened")
+				}
 				if got := countRejectedLogs(f.out.String()); got != 0 {
 					t.Errorf("%d rejected-open warnings for an unplug error, want none", got)
 				}
@@ -536,6 +548,106 @@ func TestLED14_ReloadOpeningsAreGatedWhileConnected(t *testing.T) {
 		wantRejectedLog(t, f.out.String(), "slider8", "")
 		if !tookMicRejected(f) {
 			t.Error("MicOpenRejected was not called for the rejected reload")
+		}
+		f.wait(20 * time.Millisecond) // SaveDelay is 10 ms
+		st, _, err := state.Load(f.statePath())
+		if err != nil {
+			t.Fatalf("state.Load = %v", err)
+		}
+		if !st.Muted[mixer.Control{Kind: mixer.Slider, Column: 8}] {
+			t.Errorf("saved state did not persist the reload-latched mute: %+v", st.Muted)
+		}
+	})
+}
+
+// Rejected opens never start talk-over ducking (LED-14, ADR 0054 section 4).
+func TestLED14_RejectedOpenNeverStartsTalkOver(t *testing.T) {
+	const cfg = testConfig + "\n[layouts.default.buttons]\nm8 = { mode = \"hold_to_talk\", talk_over = true }\n"
+	micGateTest(t, cfg, func(f *faultTest) {
+		// Set Spotify volume to 100 % so any talk-over ducking is observable.
+		f.send(slider(1, 127))
+		synctest.Wait()
+		f.d.take()
+		f.ctl.failWrites(refuse)
+
+		// Rejected hold_to_talk M8 press with talk_over = true must neither
+		// unmute the mic nor duck Spotify.
+		f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		synctest.Wait()
+		if muted, _ := micMuteState(f.env); !muted {
+			t.Error("rejected hold_to_talk press opened the mic")
+		}
+		f.audio.mu.Lock()
+		ducked := false
+		for _, a := range f.audio.applied {
+			if v, ok := a.(mixer.SetStreamVolume); ok && v.StreamID == spotify.ID && v.Volume < 0.99 {
+				ducked = true
+			}
+		}
+		f.audio.mu.Unlock()
+		if ducked {
+			t.Error("rejected hold_to_talk press ducked Spotify for talk-over")
+		}
+		wantRejectedLog(t, f.out.String(), "slider8", "M8")
+	})
+}
+
+// A multi-column reload where one column's direct M-on write succeeds and
+// another fails opens the succeeding column and latches only the failing one
+// (LED-14, ADR 0054 section 4 rules 2 and 4).
+func TestLED14_MultiColumnReloadPartialRejection(t *testing.T) {
+	webcam := mixer.Device{Name: "alsa_input.webcam", Description: "Webcam Mic"}
+	const twoMicsBase = testConfig + `
+[inputs.mic7]
+name = "Webcam"
+match = ["webcam"]
+`
+	twoMicsMute := strings.Replace(twoMicsBase, "slider8 = \"mic\"\n", "slider7 = \"mic7\"\nslider8 = \"mic\"\n", 1)
+	twoMicsHTT := twoMicsMute + "\n[layouts.default.buttons]\nm7 = { mode = \"hold_to_talk\" }\nm8 = { mode = \"hold_to_talk\" }\n"
+
+	displayTest(t, twoMicsHTT, func(e *env) {
+		e.audio.snapshot.Devices = []mixer.Device{goxlr, webcam}
+	}, func(e *env, d *fakeDisplay) {
+		f := &faultTest{e, d}
+		d.take()
+		m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+		f.ctl.failWrites(func(l mixer.LED) error {
+			if l == m8 {
+				return errRefused
+			}
+			return nil
+		})
+
+		f.write(twoMicsMute)
+		<-time.After(100 * time.Millisecond)
+		synctest.Wait()
+
+		// slider7 (webcam) succeeded and opened; slider8 (goxlr) failed and latched muted.
+		e.audio.mu.Lock()
+		var webcamMuted, goxlrMuted bool
+		for _, a := range e.audio.applied {
+			if m, ok := a.(mixer.SetDeviceMute); ok {
+				switch m.Device {
+				case webcam.Name:
+					webcamMuted = m.Muted
+				case goxlr.Name:
+					goxlrMuted = m.Muted
+				}
+			}
+		}
+		e.audio.mu.Unlock()
+		if webcamMuted {
+			t.Error("slider7 stayed muted although its direct M-on write succeeded")
+		}
+		if !goxlrMuted {
+			t.Error("slider8 opened although its direct M-on write failed")
+		}
+		if got := countRejectedLogs(f.out.String()); got != 1 {
+			t.Errorf("rejected-open warnings = %d, want 1", got)
+		}
+		wantRejectedLog(t, f.out.String(), "slider8", "")
+		if !tookMicRejected(f) {
+			t.Error("MicOpenRejected was not called")
 		}
 	})
 }
@@ -709,11 +821,9 @@ func TestLED14_NonReleaseCoughEndingsAreNotGated(t *testing.T) {
 	}
 }
 
-// Random writes, presses, releases, disconnects and seat changes, checking
-// the gate's invariants against what the adapters saw: a step that logs a
-// rejected-open warning never applies a microphone unmute, every warning comes
-// with a MicOpenRejected call, and steps whose writes fail with an unplug
-// error log no warning (LED-14, ADR 0054 section 4).
+// Random writes, presses, releases, reloads, disconnects and seat changes,
+// compared against an independent state oracle for slider 8 across mute,
+// hold_to_talk and cough modes (LED-14, ADR 0054 section 4).
 func TestLED14_RandomPlays(t *testing.T) {
 	rejected := 0
 	for seed := range uint64(40) {
@@ -728,52 +838,142 @@ func TestLED14_RandomPlays(t *testing.T) {
 	}
 }
 
-// playMicGate plays random steps and returns how often an open was rejected.
-// It verifies invariants between the log, the display and the audio adapter,
-// without modeling the mixer's internal state.
+// playMicGate drives random operations against an independent oracle of slider 8's
+// microphone state and returns how often an open was rejected.
 func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
+	const httConfig = testConfig + "\n[layouts.default.buttons]\nm8 = { mode = \"hold_to_talk\" }\n"
+	s1 := mixer.LED{Button: mixer.ButtonS, Column: 1}
+
+	type writeMode int
+	const (
+		writesOK writeMode = iota
+		writesAllRefused
+		writesOnlyS1Refused // M8 succeeds while another LED fails
+		writesUnplug
+	)
+
 	var (
-		failing             error // what a write returns now
+		wm                  = writesOK
+		holdToTalk          = false
+		userMuted           = false // m.muted[slider8] in mute mode
+		coughHeld           = false // held[S8] in mute mode
+		holdHeld            = false // held[M8] in hold_to_talk mode
 		connected, released = true, false
 		releases            uint64
 	)
-	write := func(mixer.LED) error { return failing }
-	writes := func(err error) {
-		failing = err
-		f.ctl.failWrites(write)
+
+	setWrites := func(next writeMode) {
+		wm = next
+		switch next {
+		case writesOK:
+			f.ctl.failWrites(nil)
+		case writesAllRefused:
+			f.ctl.failWrites(refuse)
+		case writesOnlyS1Refused:
+			f.ctl.failWrites(func(l mixer.LED) error {
+				if l == s1 {
+					return errRefused
+				}
+				return nil
+			})
+		case writesUnplug:
+			f.ctl.failWrites(func(mixer.LED) error { return rawmidi.ErrNotConnected })
+		}
 	}
-	writes(nil)
+	effectiveMuted := func() bool {
+		if holdToTalk {
+			return !holdHeld
+		}
+		return userMuted || coughHeld
+	}
+	// m8Refused reports whether a direct M8 write returns a non-unplug error.
+	m8Refused := func() bool { return wm == writesAllRefused }
 
 	for step := range 100 {
 		what := fmt.Sprintf("step %d: ", step)
 		unmutesBefore := micUnmuteCount(f.env)
 		logsBefore := countRejectedLogs(f.out.String())
+		wantReject := false
 
-		switch n := rnd.IntN(10); {
+		switch n := rnd.IntN(13); {
 		case n < 2:
-			writes(errRefused)
-			what += "writes are refused"
-		case n < 3:
-			writes(rawmidi.ErrNotConnected)
-			what += "writes find no controller"
-		case n < 4:
-			writes(nil)
-			what += "writes work"
-		case n < 6:
+			setWrites(writesAllRefused)
+			what += "all writes refused"
+		case n == 2:
+			setWrites(writesOnlyS1Refused)
+			what += "only S1 refused (M8 succeeds)"
+		case n == 3:
+			setWrites(writesUnplug)
+			what += "writes return ErrNotConnected"
+		case n == 4:
+			setWrites(writesOK)
+			what += "writes healthy"
+		case n == 5 || n == 6:
 			what += "M8 press"
-			f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
-		case n < 8:
-			if rnd.IntN(2) == 0 {
-				what += "S8 press"
-				f.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8})
+			if holdToTalk {
+				wouldOpen := !holdHeld
+				if wouldOpen && connected && !released && m8Refused() {
+					wantReject = true
+				} else {
+					holdHeld = true
+				}
 			} else {
-				what += "S8 release"
-				f.send(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8})
+				wouldOpen := userMuted && !coughHeld
+				if wouldOpen && connected && !released && m8Refused() {
+					wantReject = true
+				} else {
+					userMuted = !userMuted
+				}
 			}
-		case n < 9:
+			f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		case n == 7:
+			what += "M8 release"
+			if holdToTalk && holdHeld {
+				holdHeld = false
+			}
+			f.send(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+		case n == 8:
+			what += "S8 press"
+			if !holdToTalk {
+				coughHeld = true
+			}
+			f.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8})
+		case n == 9:
+			what += "S8 release"
+			if !holdToTalk && coughHeld {
+				wouldOpen := !userMuted
+				coughHeld = false
+				if wouldOpen && connected && !released && m8Refused() {
+					wantReject = true
+					userMuted = true // model A1 latch
+				}
+			}
+			f.send(mixer.ButtonReleased{Button: mixer.ButtonS, Column: 8})
+		case n == 10:
+			// Config reload toggling between mute and hold_to_talk.
+			wasMuted := effectiveMuted()
+			holdToTalk = !holdToTalk
+			coughHeld, holdHeld = false, false
+			if holdToTalk {
+				userMuted = false
+				what += "reload to hold_to_talk"
+				f.write(httConfig)
+			} else {
+				// Switching from hold_to_talk to mute drops hold_to_talk mute:
+				// if the mic was muted, the reload would open it.
+				if wasMuted && connected && !released && m8Refused() {
+					wantReject = true
+					userMuted = true
+				}
+				what += "reload to mute"
+				f.write(testConfig)
+			}
+			<-time.After(100 * time.Millisecond)
+		case n == 11:
 			if connected {
 				what += "disconnect"
 				connected = false
+				coughHeld, holdHeld = false, false
 				f.send(mixer.ControllerDisconnected{})
 			} else {
 				what += "reconnect"
@@ -785,6 +985,7 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 				what += "release"
 				released = true
 				connected = false
+				coughHeld, holdHeld = false, false
 				releases++
 				f.send(mixer.SeatChanged{Front: mixer.FrontOtherUser, SessionID: "c2"})
 			} else {
@@ -800,23 +1001,30 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 		logsAfter := countRejectedLogs(f.out.String())
 		newWarnings := logsAfter - logsBefore
 		micRejected := tookMicRejected(f)
+		gotMuted, _ := micMuteState(f.env)
 
-		switch {
-		case newWarnings > 0:
-			// A rejected open: it must come with MicOpenRejected, and it
-			// must not have applied a microphone unmute.
+		if wantReject {
+			if newWarnings != 1 {
+				f.t.Fatalf("%s: warnings = %d, want 1", what, newWarnings)
+			}
 			if !micRejected {
-				f.t.Fatalf("%s: %d warnings but no MicOpenRejected", what, newWarnings)
+				f.t.Fatalf("%s: expected MicOpenRejected call", what)
 			}
 			if got := micUnmuteCount(f.env); got != unmutesBefore {
-				f.t.Fatalf("%s: a rejected open applied an unmute: %d -> %d", what, unmutesBefore, got)
+				f.t.Fatalf("%s: rejected open applied an unmute: %d -> %d", what, unmutesBefore, got)
 			}
-			rejected += newWarnings
-		case micRejected:
-			f.t.Fatalf("%s: MicOpenRejected without a warning", what)
-		case failing != nil && rawmidi.IsUnplug(failing) && connected && !released:
-			// Unplug errors on the direct write are no LED fault: the
-			// step logged no rejected-open warning (checked above).
+			rejected++
+		} else {
+			if newWarnings != 0 {
+				f.t.Fatalf("%s: unexpected rejected-open warnings = %d", what, newWarnings)
+			}
+			if micRejected {
+				f.t.Fatalf("%s: unexpected MicOpenRejected call", what)
+			}
+		}
+		if gotMuted != effectiveMuted() {
+			f.t.Fatalf("%s: mic muted = %v, oracle wants %v (htt=%v userMuted=%v cough=%v hold=%v conn=%v rel=%v wm=%v)",
+				what, gotMuted, effectiveMuted(), holdToTalk, userMuted, coughHeld, holdHeld, connected, released, wm)
 		}
 
 		// Random waits, odd lengths to stay clear of the 2 s boundary.
