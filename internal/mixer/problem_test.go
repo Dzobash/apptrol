@@ -92,6 +92,19 @@ func TestLED12_AudioOutageRunsMAndRAfterTheWait(t *testing.T) {
 	}
 }
 
+// A first and a second AudioLost in one do call pass: the harness checks only
+// the actions of the event it is handling, so the first event's correct wait
+// does not fail the second event's check (LED-12, ADR 0051 section 4).
+func TestLED12_AFirstAndASecondAudioLostInOneCall(t *testing.T) {
+	w := newWorld(t, testSetup(), State{})
+	w.do(ControllerConnected{}, AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr}})
+	w.holds = nil
+	w.do(AudioLost{}, AudioLost{})
+	if len(w.holds) != 1 || w.holds[0].Reason != WaitAudio {
+		t.Fatalf("waits = %v, want only the first AudioLost's wait", w.holds)
+	}
+}
+
 // A snapshot within 2 s shows nothing; a stale Elapsed never starts it.
 func TestLED12_SnapshotWithinTheWaitShowsNothing(t *testing.T) {
 	w := outageWorld(t, testSetup())
@@ -291,11 +304,12 @@ func TestLED12_RecordsFollowTheWantedPictureWhileReleased(t *testing.T) {
 		t.Fatalf("end records while released = %v", n)
 	}
 
-	// The next outage is still due when the controller is taken back: no
-	// second start, and the pattern is in the picture.
+	// The next outage is still due when the controller is taken back and
+	// connects again: no second start, and the pattern is in the picture.
 	w.do(AudioLost{})
 	w.do(Elapsed(w.holds[len(w.holds)-1]))
 	w.do(SeatChanged{Front: FrontThisUser, SessionID: "c1"})
+	w.do(ControllerConnected{}) // follows the take-back in the real program (LED-07)
 	if n := w.named("problem pattern started"); len(n) != 2 {
 		t.Fatalf("start records = %v, want one per outage, none for the take-back", n)
 	}
