@@ -155,6 +155,9 @@ func (m *Mixer) holds(t *told) bool {
 			}
 		}
 	case FeedbackMute, FeedbackHeld:
+		if t.device != m.deviceFor[id]+m.outputFor[id] {
+			return false
+		}
 		return m.effectiveMute(id) == t.Muted && (t.Muted && !t.Confirmed || m.muteSettled(id))
 	case FeedbackTalkOver:
 		return m.talkingOver() == t.On
@@ -337,9 +340,6 @@ func (m *Mixer) PlayerCommandSent(cmd PlayerCommand, after uint64) {
 // canAnswer reports whether e arrived after the Play or Pause command that started
 // st's wait (OSD-12).
 func (m *Mixer) canAnswer(st *playerState, e PlayerStatusChanged) bool {
-	if e.PreQueued {
-		return false
-	}
 	return e.Arrived == 0 || e.Arrived >= st.askedAfter
 }
 

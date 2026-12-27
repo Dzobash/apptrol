@@ -3469,12 +3469,16 @@ func TestOSD12_AFastAnswerIsNotAFailedSend(t *testing.T) {
 	}
 }
 
-// A PropertiesChanged signal that arrived before Play or Pause was dispatched
-// to that player must be marked PreQueued (including a shared-name follow-up
-// event whose emit raced the dispatch), while a signal arriving after dispatch
-// is not marked PreQueued (OSD-12).
-func TestOSD12_PreQueuedSignalBeforePlayPauseIsMarked(t *testing.T) {
+// A PropertiesChanged signal records the dispatch epoch at wire arrival in
+// DeliverSignal and carries that original Arrived epoch unchanged through
+// delivery — including across a blocked emit and shared bus names — so a
+// later Play or Pause dispatch cannot be answered by an earlier signal (OSD-12).
+func TestOSD12_SignalCarriesOriginalArrivalEpochThroughDelivery(t *testing.T) {
 	b := New(slog.New(slog.DiscardHandler), "")
+	var epoch atomic.Uint64
+	epoch.Store(1)
+	b.SetPlayerEpoch(&epoch)
+
 	const conn = ":1.7"
 	const x, y = mprisPrefix + "alpha", mprisPrefix + "beta"
 	tr := newTracker(context.Background(), b, nil)
@@ -3482,11 +3486,11 @@ func TestOSD12_PreQueuedSignalBeforePlayPauseIsMarked(t *testing.T) {
 	tr.track(mixer.Player{BusName: y, Connection: conn, Status: mixer.StatusPlaying})
 
 	q := newSignalQueue()
-	q.epochOf = b.cmdEpochFor
+	q.epoch = b.playerEpoch.Load()
 
-	// Signal queued before Pause is dispatched.
+	// Signal delivered before Pause advances epoch to 2 keeps Arrived: 1.
 	q.DeliverSignal("", "", statusSignal(conn, mixer.StatusPlaying))
-	b.bumpCmdEpoch(conn)
+	epoch.Add(1) // Pause dispatched at epoch 2
 
 	sig, sigEpoch, ok := q.popWithEpoch()
 	if !ok {
@@ -3494,12 +3498,12 @@ func TestOSD12_PreQueuedSignalBeforePlayPauseIsMarked(t *testing.T) {
 	}
 	var got []mixer.Event
 	tr.signalAt(sig, sigEpoch, func(evs ...mixer.Event) bool { got = append(got, evs...); return true })
-	wantPre := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying, PreQueued: true}}
+	wantPre := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying, Arrived: 1}}
 	if !slices.Equal(got, wantPre) {
-		t.Fatalf("pre-queued repeated signal = %+v, want %+v", got, wantPre)
+		t.Fatalf("pre-dispatch repeated signal = %+v, want %+v", got, wantPre)
 	}
 
-	// Signal arriving after Pause is dispatched is NOT marked PreQueued.
+	// Signal arriving after Pause is dispatched at epoch 2 carries Arrived: 2.
 	q.DeliverSignal("", "", statusSignal(conn, mixer.StatusPaused))
 	sig, sigEpoch, ok = q.popWithEpoch()
 	if !ok {
@@ -3508,15 +3512,16 @@ func TestOSD12_PreQueuedSignalBeforePlayPauseIsMarked(t *testing.T) {
 	got = nil
 	tr.signalAt(sig, sigEpoch, func(evs ...mixer.Event) bool { got = append(got, evs...); return true })
 	wantPost := []mixer.Event{
-		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused},
-		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPaused},
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused, Arrived: 2},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPaused, Arrived: 2},
 	}
 	if !slices.Equal(got, wantPost) {
 		t.Fatalf("post-dispatch signal = %+v, want %+v", got, wantPost)
 	}
 
-	// Shared-name emit racing a Pause dispatch: x emits before dispatch, then
-	// Pause is dispatched, so y from the same earlier signal is marked PreQueued.
+	// Shared-name signal whose delivery blocks until after a new dispatch
+	// advances epoch to 3 still carries its original arrival epoch (2) for
+	// every bus name on the connection.
 	q.DeliverSignal("", "", statusSignal(conn, mixer.StatusPlaying))
 	sig, sigEpoch, ok = q.popWithEpoch()
 	if !ok {
@@ -3524,17 +3529,15 @@ func TestOSD12_PreQueuedSignalBeforePlayPauseIsMarked(t *testing.T) {
 	}
 	got = nil
 	tr.signalAt(sig, sigEpoch, func(evs ...mixer.Event) bool {
+		epoch.Store(3) // dispatch happened while emit was blocked on a full channel
 		got = append(got, evs...)
-		if len(got) == 1 {
-			b.bumpCmdEpoch(conn)
-		}
 		return true
 	})
 	wantShared := []mixer.Event{
-		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying},
-		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPlaying, PreQueued: true},
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying, Arrived: 2},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPlaying, Arrived: 2},
 	}
 	if !slices.Equal(got, wantShared) {
-		t.Fatalf("shared-name signal racing dispatch = %+v, want %+v", got, wantShared)
+		t.Fatalf("shared-name signal blocked across dispatch = %+v, want %+v", got, wantShared)
 	}
 }

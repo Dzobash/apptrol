@@ -680,6 +680,99 @@ func TestOSD12_PreQueuedPlayerReportDoesNotConsumeWait(t *testing.T) {
 			d.want(e.t, "post-dispatch peer Paused answers", "Spotify: paused")
 		})
 	})
+
+	t.Run("blocked sender on full event channel before Pause", func(t *testing.T) {
+		var gate chan struct{}
+		var entered chan struct{}
+		prepare := func(e *env) {
+			gate = make(chan struct{}) // in the test's synctest bubble
+			entered = make(chan struct{}, 1)
+			e.audio.err = func(a mixer.Action) error {
+				if v, ok := a.(mixer.SetStreamVolume); ok && v.StreamID == spotify.ID {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+					<-gate
+				}
+				return nil
+			}
+		}
+		displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			bus := e.bus.(*aliveDesktop)
+			const name = "org.mpris.MediaPlayer2.spotify"
+			bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: name,
+				Connection: ":1.7", Identity: "Spotify", Status: mixer.StatusPlaying}}}
+			synctest.Wait()
+			d.take()
+
+			// Block the event loop in Audio.Apply, fill all maxBatch (256)
+			// slots of events (Play + 255 unassigned moves), then send a
+			// repeated Playing report so runDesktop blocks on the full channel
+			// with its pre-dispatch arrival epoch already stamped.
+			e.send(slider(1, 100))
+			<-entered
+			e.send(mixer.TransportPressed{Button: mixer.Play})
+			for range maxBatch - 1 {
+				e.send(slider(5, 64))
+			}
+			synctest.Wait()
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPlaying}
+			synctest.Wait()
+
+			// Release the event loop: batch 1 processes Play (advancing epoch
+			// and sending Pause), freeing space so the blocked Playing report
+			// arrives in batch 2 — where its earlier Arrived epoch must still
+			// be rejected.
+			release()
+			synctest.Wait()
+			d.want(e.t, "blocked pre-dispatch Playing must not answer Pause", "Spotify: 79 %")
+
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPaused}
+			synctest.Wait()
+			d.want(e.t, "post-dispatch Paused answers", "Spotify: paused")
+		})
+	})
+}
+
+// Switching a default output to a replacement device must withdraw a queued
+// confirmed mute before Audio.Apply runs for the new device, so the old
+// confirmation cannot be delivered while that write blocks or fails (OSD-12).
+func TestOSD12_DefaultOutputSwitchWithdrawsConfirmedMuteBeforeApply(t *testing.T) {
+	cfg := testConfig + "\n[outputs.main]\nname = \"Main\"\ndevice = \"default\"\n"
+	cfg = strings.Replace(cfg, `slider8 = "mic"`, "slider8 = \"mic\"\nslider7 = \"main\"", 1)
+	speakers := mixer.Device{Name: "alsa_output.test-speaker.analog-stereo", Description: "Test Speaker"}
+	phones := mixer.Device{Name: "alsa_output.test-headset.analog-stereo", Description: "Test Headset"}
+
+	var atWrite []string
+	var d *fakeDisplay
+	prepare := func(e *env) {
+		d = e.display.(*fakeDisplay)
+		e.audio.snapshot.Outputs = []mixer.Device{speakers, phones}
+		e.audio.snapshot.DefaultOutput = speakers.Name
+		e.audio.err = func(a mixer.Action) error {
+			if m, ok := a.(mixer.SetOutputMute); ok && m.Device == phones.Name && m.Muted {
+				d.mu.Lock()
+				atWrite = append([]string(nil), d.calls...)
+				d.mu.Unlock()
+				return errors.New("refused")
+			}
+			return nil
+		}
+	}
+	displayTest(t, cfg, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 7})
+		d.want(e.t, "confirmed mute on speakers", "Main: muted")
+		e.send(mixer.DefaultOutputChanged{Name: phones.Name})
+		synctest.Wait()
+		if !reflect.DeepEqual(atWrite, []string{"withdraw"}) {
+			e.t.Errorf("display calls at replacement device mute = %q, want withdrawal first", atWrite)
+		}
+		d.want(e.t, "nothing shown on failed replacement mute")
+	})
 }
 
 // During hold-to-talk, an outside mute must withdraw queued "live" feedback

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -174,16 +175,12 @@ type service struct {
 	leds  *leds.Driver[mixer.LED]
 	saver *state.Saver
 	// Wait timers hand Elapsed events back to the loop until actx ends with
-	// the adapters (ADR 0051). eventsIn, batch, batchPos, queued and
-	// playerEpoch belong to the event loop alone and order queued player
-	// status reports against Play/Pause dispatches (OSD-12).
+	// the adapters (ADR 0051). playerEpoch starts at 1 and increments right
+	// before each Play or Pause dispatch so incoming status reports carry
+	// their arrival epoch relative to dispatch (OSD-12).
 	events      chan<- mixer.Event
-	eventsIn    <-chan mixer.Event
 	actx        context.Context
-	batch       []mixer.Event
-	batchPos    int
-	queued      []mixer.Event
-	playerEpoch uint64
+	playerEpoch atomic.Uint64
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
@@ -225,7 +222,8 @@ func Run(ctx context.Context, o Options) error {
 	if o.ControllerGrace == 0 {
 		o.ControllerGrace = controllerGraceDelay
 	}
-	s := &service{o: o, logs: map[string]*slog.Logger{}, playerEpoch: 1}
+	s := &service{o: o, logs: map[string]*slog.Logger{}}
+	s.playerEpoch.Store(1)
 	s.log = s.logFor(logattr.Service)
 	ver, _, _ := version.Info()
 	start := []any{logattr.KeyServiceName, "apptrol", logattr.KeyServiceVersion, ver}
@@ -273,7 +271,7 @@ func Run(ctx context.Context, o Options) error {
 	actx, stopAdapters := context.WithCancel(context.Background())
 	defer stopAdapters()
 	events := make(chan mixer.Event, maxBatch)
-	s.events, s.eventsIn, s.actx = events, events, actx
+	s.events, s.actx = events, actx
 	changes := make(chan config.Change, 4)
 	var wg sync.WaitGroup
 	runs := []func(){
@@ -284,7 +282,10 @@ func Run(ctx context.Context, o Options) error {
 		},
 	}
 	if o.Desktop != nil {
-		runs = append(runs, func() { _ = o.Desktop.Run(actx, events) })
+		if ep, ok := o.Desktop.(interface{ SetPlayerEpoch(*atomic.Uint64) }); ok {
+			ep.SetPlayerEpoch(&s.playerEpoch)
+		}
+		runs = append(runs, func() { s.runDesktop(actx, o.Desktop, events) })
 	}
 	if o.Session != nil {
 		runs = append(runs, func() { _ = o.Session.Run(actx, events) })
@@ -343,29 +344,20 @@ func Run(ctx context.Context, o Options) error {
 					break more
 				}
 			}
-			for len(batch) > 0 {
-				s.batch = Coalesce(batch)
-				draw := false
-				for s.batchPos = 0; s.batchPos < len(s.batch); s.batchPos++ {
-					e := s.batch[s.batchPos]
-					if _, ok := e.(mixer.AudioSnapshot); ok {
-						ledResync = time.After(o.LEDResync)
-					}
-					if s.handle(e) {
-						draw = true
-					}
+			draw := false
+			for _, e := range Coalesce(batch) {
+				if _, ok := e.(mixer.AudioSnapshot); ok {
+					ledResync = time.After(o.LEDResync)
 				}
-				s.batch = nil
-				if draw {
-					s.drawLEDs()
-				}
-				s.updateStatus()
-				s.updateTray()
-				batch, s.queued = s.queued, nil
-				if len(batch) > 0 && ctx.Err() != nil {
-					break
+				if s.handle(e) {
+					draw = true
 				}
 			}
+			if draw {
+				s.drawLEDs()
+			}
+			s.updateStatus()
+			s.updateTray()
 		}
 	}
 }
@@ -857,9 +849,9 @@ func (s *service) do(a mixer.Action) {
 		s.after(a)
 	case mixer.PlayerCommand:
 		if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
-			// Any status report already in the batch or waiting in events
-			// arrived before this command is sent and must not answer it (OSD-12).
-			s.m.PlayerCommandSent(a, s.markPrequeuedPlayerReports())
+			// Advance the dispatch epoch before sending so any status report
+			// that arrived earlier cannot consume the new wait (OSD-12).
+			s.m.PlayerCommandSent(a, s.playerEpoch.Add(1))
 		}
 		err := desktop.ErrCommandDropped // without a desktop, nothing is sent
 		if s.o.Desktop != nil {
@@ -908,34 +900,41 @@ func (s *service) do(a mixer.Action) {
 	}
 }
 
-// markPrequeuedPlayerReports drains events already buffered before a Play or
-// Pause command is sent, stamps every queued PlayerStatusChanged with the
-// current epoch, and advances to the next epoch returned for the mixer (OSD-12).
-func (s *service) markPrequeuedPlayerReports() uint64 {
-	for range maxBatch {
+// runDesktop runs the desktop adapter and stamps PlayerStatusChanged events
+// that did not already record an arrival epoch (such as test fakes without
+// SetPlayerEpoch) right before they can block on a full event channel (OSD-12).
+func (s *service) runDesktop(ctx context.Context, d Desktop, out chan<- mixer.Event) {
+	in := make(chan mixer.Event)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = d.Run(ctx, in)
+	}()
+	for {
 		select {
-		case e := <-s.eventsIn:
-			s.queued = append(s.queued, e)
-		default:
-			goto drained
-		}
-	}
-drained:
-	epoch := s.playerEpoch
-	stamp := func(evs []mixer.Event) {
-		for i, ev := range evs {
+		case <-done:
+			return
+		case <-ctx.Done():
+			// Drain any final send from a Desktop.Run that does not select on
+			// ctx.Done() while writing to in, so it exits cleanly before returning.
+			for {
+				select {
+				case <-done:
+					return
+				case <-in:
+				}
+			}
+		case ev := <-in:
 			if p, ok := ev.(mixer.PlayerStatusChanged); ok && p.Arrived == 0 {
-				p.Arrived = epoch
-				evs[i] = p
+				p.Arrived = s.playerEpoch.Load()
+				ev = p
+			}
+			select {
+			case out <- ev:
+			case <-ctx.Done():
 			}
 		}
 	}
-	if s.batchPos+1 < len(s.batch) {
-		stamp(s.batch[s.batchPos+1:])
-	}
-	stamp(s.queued)
-	s.playerEpoch++
-	return s.playerEpoch
 }
 
 // actionFailed tells the mixer what was not carried out: the outcome that follows would

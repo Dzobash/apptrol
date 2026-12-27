@@ -797,8 +797,6 @@ func TestOSD12_PreQueuedStatusReportDoesNotConsumeWait(t *testing.T) {
 	w.m.PlayerCommandSent(pause, 2)
 	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 1})
 	w.wantShown("a repeated report queued before dispatch")
-	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, PreQueued: true})
-	w.wantShown("a desktop-prequeued repeated report")
 	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, Arrived: 2})
 	w.wantShown("the first report after dispatch answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
 	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 2})
@@ -840,4 +838,59 @@ func TestOSD12_HoldToTalkOutsideMuteWithdrawsLiveOutcome(t *testing.T) {
 	if w.devMute[goxlr.Name] {
 		t.Error("corrective unmute was not issued")
 	}
+}
+
+// Switching a default output or input to a replacement device invalidates any
+// queued mute outcome confirmed on the previous device, before the replacement
+// device's mute write runs (OSD-12).
+func TestOSD12_DefaultDeviceSwitchInvalidatesSettledMuteOutcome(t *testing.T) {
+	setup := outputSetup()
+	mainOut := setup.Targets["main"]
+	mainOut.FollowsDefault = true
+	mainOut.Match = nil
+	setup.Targets["main"] = mainOut
+	mic := setup.Targets["mic"]
+	mic.FollowsDefault = true
+	mic.Match = nil
+	setup.Targets["mic"] = mic
+
+	w := newWorld(t, setup, State{})
+	w.do(ControllerConnected{})
+	w.do(AudioSnapshot{
+		Devices:       []Device{goxlr, webcam},
+		DefaultInput:  goxlr.Name,
+		Outputs:       []Device{speakers, headphones},
+		DefaultOutput: speakers.Name,
+	})
+
+	// Confirmed mute on default output A -> switch to default output B.
+	w.press(ButtonM, 7)
+	muted := shownMute("M7", "Speakers", true)
+	w.wantOutcome("confirmed mute on speakers waits", &muted)
+	w.do(DefaultOutputChanged{Name: headphones.Name})
+	if !w.m.OutcomeOver() {
+		t.Error("confirmed mute on replaced output: OutcomeOver = false, want true")
+	}
+	w.wantOutcome("confirmed mute on replaced output cleared", nil)
+
+	// Unmuted on default output B -> switch back to default output A.
+	w.press(ButtonM, 7)
+	unmuted := Feedback{Kind: FeedbackMute, Button: "M7", Name: "Speakers", Confirmed: true}
+	w.wantOutcome("unmuted on headphones waits", &unmuted)
+	w.do(DefaultOutputChanged{Name: speakers.Name})
+	if !w.m.OutcomeOver() {
+		t.Error("unmuted on replaced output: OutcomeOver = false, want true")
+	}
+	w.wantOutcome("unmuted on replaced output cleared", nil)
+
+	// Unmuted/live on default input A -> switch to default input B.
+	w.press(ButtonM, 8)
+	w.press(ButtonM, 8)
+	micLive := Feedback{Kind: FeedbackMute, Button: "M8", Name: "Microphone"}
+	w.wantOutcome("unmuted on default input waits", &micLive)
+	w.do(DefaultInputChanged{Name: webcam.Name})
+	if !w.m.OutcomeOver() {
+		t.Error("unmuted on replaced input: OutcomeOver = false, want true")
+	}
+	w.wantOutcome("unmuted on replaced input cleared", nil)
 }
