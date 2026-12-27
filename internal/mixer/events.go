@@ -111,6 +111,10 @@ type AudioSnapshot struct {
 //	control move > guard > outside change > talk-over step
 type StreamResync struct {
 	Through uint64
+	// ReleaseThrough is the last ReleaseStream handled before the read.
+	// A later release discards old guard and missed-write facts carried by
+	// a queued snapshot (CTRL-06, PRIO-04, SVC-04, #292).
+	ReleaseThrough uint64
 	// Streams holds per-stream facts needed to reconcile surviving streams.
 	// Streams without a missed write or an active guard are absent.
 	Streams map[uint32]ResyncStream
@@ -341,6 +345,13 @@ type SetStreamMute struct {
 	Muted    bool
 }
 
+// ReleaseStream stops defending a playback stream's previous assignment.
+// Unmute releases an active mute if the stream has no new owner (CTRL-06).
+type ReleaseStream struct {
+	StreamID uint32
+	Unmute   bool
+}
+
 // SetDeviceVolume sets a capture device's volume; Volume is 0–1.
 type SetDeviceVolume struct {
 	Device string
@@ -454,6 +465,7 @@ type Notice struct {
 
 func (SetStreamVolume) isAction()    {}
 func (SetStreamMute) isAction()      {}
+func (ReleaseStream) isAction()      {}
 func (SetDeviceVolume) isAction()    {}
 func (SetDeviceMute) isAction()      {}
 func (ReleaseDevice) isAction()      {}

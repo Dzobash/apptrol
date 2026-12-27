@@ -34,6 +34,7 @@ type Mixer struct {
 
 	streams          map[uint32]*streamInfo
 	volumeSeq        uint64             // orders volume actions against queued resyncs (SVC-04)
+	releaseSeq       uint64             // orders ReleaseStream actions against queued resyncs (CTRL-06, SVC-04)
 	devices          map[string]Device  // by name
 	deviceFor        map[string]string  // input target id -> chosen device name
 	defaultInput     string             // server's default capture device (INPUT-09, ADR 0038)
@@ -81,6 +82,7 @@ type streamInfo struct {
 	levelKnown bool
 	volumeSeq  uint64
 	controlSeq uint64 // sequence of the last control move (or its retry) on this stream (SVC-04, PRIO-01)
+	releaseSeq uint64 // sequence of the last ReleaseStream on this stream (CTRL-06, SVC-04)
 	// restore is the volume to return the stream to when talk-over ends (or
 	// its level rises), and restoreSet says whether talk-over owns that
 	// return. It is set only when talk-over ducks the stream or when its
@@ -766,13 +768,10 @@ func (m *Mixer) applyMutes(a *actions) {
 }
 
 func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
-	want := false
-	if s.target != "" {
-		want = m.effectiveMute(s.target)
+	if s.target == "" {
+		return // unassigned streams are left alone (CTRL-06)
 	}
-	if s.target == "" && (!s.muteKnown || !s.muteSent) {
-		return // never touch unassigned streams (CTRL-06) unless releasing our own mute
-	}
+	want := m.effectiveMute(s.target)
 	if s.muteKnown && s.muteSent == want {
 		return
 	}
@@ -1134,6 +1133,8 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 	newIdentity := !known || !SameStream(info.Stream, s)
 	oldTarget := info.target
 	newTarget := m.matchStream(s)
+	oldRestoreSet := info.restoreSet
+	oldLevel, oldLevelKnown := info.level, info.levelKnown
 	if newIdentity {
 		info.controlSeq = 0
 		// Another stream has the id now: carry over talk-over's pending
@@ -1150,6 +1151,11 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 	}
 	info.Stream = s
 	info.target = newTarget
+	rearmDuck := false
+	if oldTarget != "" && oldTarget != newTarget {
+		rearmDuck = m.talkingOver() && oldRestoreSet && (!volKnown || !oldLevelKnown || math.Abs(vol-oldLevel) <= levelSlack)
+		m.releaseStream(a, info)
+	}
 	if !newIdentity && oldTarget == info.target {
 		return // property change without effect
 	}
@@ -1157,7 +1163,21 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 		c := m.controlOf[info.target]
 		a.notice(slog.LevelInfo, "stream matched", m.about(c, append(streamAttrs(s), logattr.KeyStreamCorked, s.Corked)...)...)
 	}
-	m.applyStream(a, info, keepLevel || (known && oldTarget != "" && oldTarget == newTarget))
+	m.applyStream(a, info, keepLevel || (known && oldTarget != "" && oldTarget == newTarget), rearmDuck)
+}
+
+// releaseStream runs after changing the assignment and before any writes by
+// the new owner. A pending talk-over restore can only carry over to a
+// known position, which bounds it when applied (CTRL-06, PRIO-04, INPUT-04).
+func (m *Mixer) releaseStream(a *actions, s *streamInfo) {
+	m.releaseSeq++
+	s.releaseSeq = m.releaseSeq
+	s.controlSeq = 0
+	a.add(ReleaseStream{StreamID: s.ID, Unmute: s.target == "" && s.muteKnown && s.muteSent})
+	s.muteKnown = false
+	if _, known := m.positions[m.controlOf[s.target]]; s.target == "" || !known {
+		s.restore, s.restoreSet = 0, false
+	}
 }
 
 // applyStream gives a stream its control's position (PRIO-03, or leaves the
@@ -1167,12 +1187,12 @@ func (m *Mixer) streamAdded(a *actions, s Stream, vol float64, volKnown, keepLev
 // Otherwise keepLevel remembers its earlier level (snapshots and rematches),
 // while brand-new streams return to their control's position (INPUT-04,
 // INPUT-06, PRIO-02, PRIO-03, #291).
-func (m *Mixer) applyStream(a *actions, s *streamInfo, keepLevel bool) {
-	m.applyStreamVolume(a, s, keepLevel)
+func (m *Mixer) applyStream(a *actions, s *streamInfo, keepLevel, rearmDuck bool) {
+	m.applyStreamVolume(a, s, keepLevel, rearmDuck)
 	m.applyStreamMute(a, s)
 }
 
-func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, keepLevel bool) {
+func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, keepLevel, rearmDuck bool) {
 	if s.target == "" {
 		return
 	}
@@ -1193,6 +1213,15 @@ func (m *Mixer) applyStreamVolume(a *actions, s *streamInfo, keepLevel bool) {
 		s.restore = math.Min(s.restore, controlVol)
 	}
 	if s.levelKnown && s.level <= goal+levelSlack {
+		if rearmDuck {
+			// ReleaseStream cleared the old guard; re-arm it at Apptrol's
+			// own ducked level without raising the stream (PRIO-03, INPUT-04, #292).
+			target := goal
+			if s.level < goal-levelSlack {
+				target = s.level
+			}
+			m.setStreamVolume(a, s, target)
+		}
 		// Already at or below what talk-over allows: leave it alone so it is
 		// neither raised nor rewritten on exit (INPUT-04, #291).
 		return
@@ -1267,12 +1296,17 @@ func (m *Mixer) resyncStream(a *actions, s *streamInfo, e AudioSnapshot, before 
 	controlWon := false
 	if s.volumeSeq <= e.Resync.Through && known {
 		// If a write overtook this snapshot, its older read cannot tell us
-		// anything about the result.
-		rs := e.Resync.Streams[s.ID]
+		// anything about the result. If a release overtook it, old guard and
+		// missed-write facts belonged to the previous assignment (CTRL-06, #292).
+		var rs ResyncStream
+		if s.releaseSeq <= e.Resync.ReleaseThrough {
+			rs = e.Resync.Streams[s.ID]
+		}
 		controlMove := rs.MissedSince > 0 && s.controlSeq >= rs.MissedSince
 		outside := !rs.Retry && (rs.Missed || !wanted || math.Abs(actual-goal) > levelSlack)
+		_, hasPos := m.positions[m.controlOf[s.target]]
 		switch {
-		case s.target == "":
+		case s.target == "", !hasPos:
 			goal, wanted = actual, true
 			s.restore, s.restoreSet = 0, false
 		case controlMove:
@@ -1349,15 +1383,33 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	}
 	for _, s := range e.Streams {
 		vol, volKnown := e.StreamVolumes[s.ID]
-		var prev *streamInfo
-		if old := prevStreams[s.ID]; old != nil && SameStream(old.Stream, s) {
-			prev = old
-		}
-		if e.Resync != nil && prev != nil {
-			prev.Stream = s
-			m.streams[s.ID] = prev
-			m.resyncStream(a, prev, e, before)
+		old := prevStreams[s.ID]
+		if e.Resync != nil && old != nil {
+			if SameStream(old.Stream, s) {
+				old.Stream = s
+				m.streams[s.ID] = old
+				m.resyncStream(a, old, e, before)
+				continue
+			}
+			if old.target != "" && m.matchStream(s) != old.target {
+				// Same session, same stream ID, changed properties during the stall
+				// ended or moved its assignment: keep the old entry so streamAdded
+				// releases its guard and any active mute (CTRL-06, PRIO-04,
+				// SVC-04, #292).
+				m.streams[s.ID] = old
+				m.streamAdded(a, s, vol, volKnown, false, nil)
+				continue
+			}
+			// Same target (or still unassigned) after a rename during the stall:
+			// pass old as prev with keepLevel=false so a landed talk-over duck
+			// keeps a slider move's restore while a missed duck falls back to
+			// the new control position (PRIO-01, INPUT-04, CTRL-06, SVC-04).
+			m.streamAdded(a, s, vol, volKnown, false, old)
 			continue
+		}
+		var prev *streamInfo
+		if old != nil && SameStream(old.Stream, s) {
+			prev = old
 		}
 		m.streamAdded(a, s, vol, volKnown, e.Resync == nil, prev)
 	}
@@ -1443,15 +1495,18 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 	for _, info := range m.sortedStreams() {
 		before, beforeControl := info.target, oldControlOf[info.target]
 		info.target = m.matchStream(info.Stream)
-		if info.target == "" {
-			info.restore, info.restoreSet = 0, false
+		assignmentChanged := info.target != before || (info.target != "" && m.controlOf[info.target] != beforeControl)
+		rearmDuck := false
+		if before != "" && assignmentChanged {
+			rearmDuck = m.talkingOver() && info.restoreSet
+			m.releaseStream(a, info)
 		}
 		// Re-apply when the stream's app, the app's control or its max_volume changed.
-		if info.target != before || (info.target != "" && m.controlOf[info.target] != beforeControl) || maxChanged(info.target) {
+		if assignmentChanged || maxChanged(info.target) {
 			if info.target != "" {
 				a.notice(slog.LevelInfo, "stream matched", m.aboutTarget(info.target, streamAttrs(info.Stream)...)...)
 			}
-			m.applyStream(a, info, true)
+			m.applyStream(a, info, true, rearmDuck)
 		}
 	}
 	m.rematchPlayers(a) // a player may belong to another control now (MEDIA-03)

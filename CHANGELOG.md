@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- When a reload or a change to an app's stream ends its assignment, Apptrol
+  stops defending the old volume and mute when the audio adapter receives
+  the mixer's release. A stream moved to a
+  control with an unknown position keeps its current volume
+  (CTRL-06, PRIO-03, PRIO-04, #292).
 - A configuration that writes one setting in two spellings, such as `level` and
   `Level` in `[log]`, is rejected with a message naming the table and both
   spellings. Before, both filled the same setting and one of the two values won
@@ -91,12 +96,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After 2 seconds Apptrol logs the timeout and reads the audio state again.
   It reapplies mutes and fixed-device volumes for currently assigned targets,
   and retries missed control moves and new-stream guards; a missed unmute of
-  an input or output that is no longer assigned after a default-device change
-  is not retried, and a control that follows the default input or output sets
-  its volume only when moved, so move it again if the change was missed. A
-  blocked socket write still ends the connection after 2 seconds. Reconnect
-  waits grow from 500 ms to 5 seconds and reset after 5 seconds of stable
-  operation (SVC-04, PRIO-01, PRIO-03, INPUT-09, OUT-03, #339).
+  an app, input or output that is no longer assigned when the resync runs
+  (after a reload, stream property change, or default-device change) is not
+  retried, and a control that follows the default input or output sets its
+  volume only when moved, so move it again if the change was missed. A blocked
+  socket write still ends the connection after 2 seconds. Reconnect waits grow
+  from 500 ms to 5 seconds and reset after 5 seconds of stable operation
+  (SVC-04, PRIO-01, PRIO-03, INPUT-09, OUT-03, #339).
 - Talk-over no longer makes an app louder when it starts, changes level, or ends.
   Each stream it turns down returns to its earlier volume unless its control moved
   or its volume changed outside Apptrol meanwhile, and quiet streams stay untouched.

@@ -122,6 +122,10 @@ func (w *world) apply(acts []Action) {
 			w.streamVol[a.StreamID] = a.Volume
 		case SetStreamMute:
 			w.streamMute[a.StreamID] = a.Muted
+		case ReleaseStream:
+			if a.Unmute {
+				w.streamMute[a.StreamID] = false
+			}
 		case SetDeviceVolume:
 			w.devVol[a.Device] = a.Volume
 		case SetDeviceMute:
@@ -299,6 +303,10 @@ func (w *world) noActionFor(id uint32) {
 				w.t.Errorf("unexpected %v", a)
 			}
 		case SetStreamMute:
+			if a.StreamID == id {
+				w.t.Errorf("unexpected %v", a)
+			}
+		case ReleaseStream:
 			if a.StreamID == id {
 				w.t.Errorf("unexpected %v", a)
 			}
