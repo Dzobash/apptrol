@@ -56,3 +56,6 @@ Recording, output switching (R), bleep and Marker buttons stay in the backlog.
   layouts in the way. Layouts move to `0.7.0`, setup and tray to `0.8.0`; the phase
   numbers stay. It takes the "two at once" part of #64 before 1.0; other MIDI
   controllers stay in the backlog.
+- 2026-12-27: the service menu (#108) moves from Phase 1.7 (`0.4.0`) to `0.7.0`; a new
+  Phase 1.95 (`0.6.5`) brings the M-VAVE SMC-Mixer (#387) after several devices at once
+  (`0.6.0`, #245), whose work it needs. The other versions stay.

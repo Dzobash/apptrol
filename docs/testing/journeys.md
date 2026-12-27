@@ -106,7 +106,7 @@ Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spoti
 | 4 | [TC-MEDIA-006](cases/media.md#tc-media-006--marker-set-identifies-the-media-key-player-with-three-blinks) | `browser-player` |
 
 > **Planned 0.4.0 slots** — reserved, not yet cases (no `TC-` ids until the features land):
-> #100 problem LEDs, #108 the service menu, #31 the on-screen display on KDE & GNOME.
+> #100 problem LEDs, #31 the on-screen display on KDE & GNOME.
 
 ## Pass 4 — One combined session pass (Status, launchers, lock screen, suspend & Switch User)
 
