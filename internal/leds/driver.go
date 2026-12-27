@@ -96,6 +96,24 @@ func (d *Driver[LED]) Wake() <-chan time.Time {
 	return d.wake.C
 }
 
+// WriteOn writes one LED on directly, ahead of the frame, and reports that
+// write's error unchanged. The service gates a deliberate microphone open on
+// it: M is lit only when it can be written, so the write goes out at once,
+// before the next Draw and also while the driver waits for a retry (LED-14,
+// ADR 0054 section 4 rule 1). A successful write is remembered like a frame
+// write, so Draw leaves that LED alone while it should be on; a failed one is
+// forgotten, so Draw writes it again. The retry schedule, the wake, the grid,
+// the answer and the frame's LEDs stay as they are: one LED's write says
+// nothing about the rest of the controller.
+func (d *Driver[LED]) WriteOn(led LED) error {
+	if err := d.send(led, true); err != nil {
+		delete(d.sent, led)
+		return err
+	}
+	d.sent[led] = true
+	return nil
+}
+
 // Draw writes the current frame and schedules the next wake-up. One timer
 // drives the shared 100 ms grid without drifting if the loop is busy. It can
 // also wake at a short answer's own tick boundary or to retry a failed write.

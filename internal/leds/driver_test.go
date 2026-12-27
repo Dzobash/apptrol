@@ -393,3 +393,214 @@ func TestLED13_DrawReportsWhatBecameOfTheFrame(t *testing.T) {
 		want("nothing changed", Frame{Complete: true})
 	})
 }
+
+// A direct write ahead of the frame is remembered like a frame write: the next
+// frame leaves that LED alone while it should be on, and the write does not add
+// the LED to the frame (LED-14, ADR 0054 section 4 rule 1).
+func TestLED14_WriteOnIsRememberedForTheFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("M1", On)
+		d.Set("M2", Off)
+		if err := d.WriteOn("M1"); err != nil {
+			t.Fatalf("WriteOn = %v, want nil", err)
+		}
+		wantWrites(t, &writes, write{"M1", true})
+		if err := d.WriteOn("M9"); err != nil { // never Set, so not part of the frame
+			t.Fatalf("WriteOn on an LED outside the frame = %v, want nil", err)
+		}
+		wantWrites(t, &writes, write{"M9", true})
+		if got := d.Draw(); got != (Frame{Complete: true}) {
+			t.Errorf("Draw after a direct write = %+v, want a complete frame", got)
+		}
+		wantWrites(t, &writes, write{"M2", false}) // M1 was lit already, M9 has no pattern
+		if d.Wake() != nil {
+			t.Error("a direct write left the ticker running")
+		}
+	})
+}
+
+// The direct write goes out even when the frame has already sent that LED: the
+// service asks for that one write, not for a screen update (LED-14, ADR 0054
+// section 4 rule 1).
+func TestLED14_WriteOnWritesAnAlreadySentLEDAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("M1", On)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", true})
+		if err := d.WriteOn("M1"); err != nil {
+			t.Fatalf("WriteOn on a lit LED = %v, want nil", err)
+		}
+		wantWrites(t, &writes, write{"M1", true})
+		if got := d.Draw(); got != (Frame{Complete: true}) {
+			t.Errorf("Draw = %+v, want a complete frame", got)
+		}
+		wantWrites(t, &writes) // the write is cached, so the frame leaves it alone
+	})
+}
+
+// The service tells an unplug from any other failure with errors.Is on the
+// direct write's error, so the driver hands the controller's own error back
+// instead of one of its own, wrapped in nothing (LED-14, ADR 0054 section 4
+// rule 1).
+func TestLED14_WriteOnReturnsTheWriteErrorUnchanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := errors.New("M1: write failed")
+		d := NewDriver(func(string, bool) error { return refused })
+		d.Set("M1", On)
+		err := d.WriteOn("M1")
+		if !errors.Is(err, refused) {
+			t.Errorf("WriteOn = %v, want the controller's error back", err)
+		}
+		if !reflect.DeepEqual(err, refused) {
+			t.Errorf("WriteOn = %v, want that error unchanged, not wrapped in another", err)
+		}
+	})
+}
+
+// A refused direct write leaves nothing cached, for on or off: the service can
+// call the one normal Draw that reports it, and that frame writes the LED again
+// (LED-14, LED-13, ADR 0054 section 4 rule 2).
+func TestLED14_WriteOnErrorWhileIdleIsForgotten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := errors.New("write failed")
+		var writes []write
+		fail := false
+		newDriver := func() *Driver[string] {
+			return NewDriver(func(led string, on bool) error {
+				writes = append(writes, write{led, on})
+				if fail {
+					return refused
+				}
+				return nil
+			})
+		}
+
+		d := newDriver()
+		d.Set("M1", On)
+		d.Draw() // M1 is lit and cached
+		wantWrites(t, &writes, write{"M1", true})
+		fail = true // the controller stops taking writes
+		if err := d.WriteOn("M1"); !errors.Is(err, refused) {
+			t.Fatalf("WriteOn = %v, want the refusal back unchanged", err)
+		}
+		wantWrites(t, &writes, write{"M1", true})
+		// The cache entry went with the refusal, so the frame in the same
+		// event-loop turn writes M1 again and reports it (LED-13).
+		if got := d.Draw(); got != (Frame{Err: refused}) {
+			t.Errorf("Draw after a refused direct write = %+v, want the refusal", got)
+		}
+		wantWrites(t, &writes, write{"M1", true})
+		fail = false
+		drawAfter(t, d, step) // the retry keeps its normal deadline
+		wantWrites(t, &writes, write{"M1", true})
+		if d.Wake() != nil {
+			t.Error("the successful retry left a wake behind")
+		}
+
+		// The entry is gone for the off direction too: a refused write says
+		// nothing about what the LED shows, so a frame that wants it off writes it.
+		fail = true
+		e := newDriver()
+		e.Set("M1", Off)
+		if err := e.WriteOn("M1"); !errors.Is(err, refused) {
+			t.Fatalf("WriteOn = %v, want the refusal back unchanged", err)
+		}
+		wantWrites(t, &writes, write{"M1", true})
+		fail = false
+		if got := e.Draw(); got != (Frame{Complete: true}) {
+			t.Errorf("Draw after a refused direct write = %+v, want a complete frame", got)
+		}
+		wantWrites(t, &writes, write{"M1", false})
+		if e.Wake() != nil {
+			t.Error("the frame left a wake behind")
+		}
+	})
+}
+
+// A direct write during the backoff goes out at once and leaves the retry
+// deadline and the wake exactly as they were, so the frame still comes at the
+// same moment and then leaves that LED alone (LED-14, ADR 0054 section 4
+// rule 2).
+func TestLED14_WriteOnDuringBackoffKeepsTheRetryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		fail := "M2"
+		d := NewDriver(func(led string, on bool) error {
+			writes = append(writes, write{led, on})
+			if led == fail {
+				return errors.New("write failed")
+			}
+			return nil
+		})
+		d.Set("M1", Off) // sent before the first failure, so the frame stops at M2
+		d.Set("M2", On)
+		d.Set("M3", Off)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", false}, write{"M2", true})
+
+		// The bring-up's own M-on write does not wait out the 100 ms backoff.
+		fail = "" // the controller takes writes again
+		if err := d.WriteOn("M2"); err != nil {
+			t.Fatalf("WriteOn during the backoff = %v, want nil", err)
+		}
+		wantWrites(t, &writes, write{"M2", true})
+
+		// Neither the deadline nor the wake moved: the frame is still skipped.
+		if got := d.Draw(); got != (Frame{}) {
+			t.Errorf("Draw during the backoff = %+v, want a skipped frame", got)
+		}
+		wantWrites(t, &writes)
+
+		// The wake is the original one, and the cached M2 is not written again.
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"M3", false})
+		if d.Wake() != nil {
+			t.Error("the frame left a wake behind")
+		}
+	})
+}
+
+// A refused direct write during the backoff is not a new retry: the deadline,
+// the delay and the wake stay as they were, and the frame that follows writes
+// that LED again (LED-14, ADR 0054 section 4 rule 2).
+func TestLED14_WriteOnErrorDuringBackoffKeepsTheRetryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		refused := errors.New("write failed")
+		fail := "M2"
+		d := NewDriver(func(led string, on bool) error {
+			writes = append(writes, write{led, on})
+			if led == fail {
+				return refused
+			}
+			return nil
+		})
+		d.Set("M1", Off)
+		d.Set("M2", On)
+		d.Set("M3", Off)
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", false}, write{"M2", true})
+
+		if err := d.WriteOn("M2"); !errors.Is(err, refused) {
+			t.Fatalf("WriteOn during the backoff = %v, want the refusal", err)
+		}
+		wantWrites(t, &writes, write{"M2", true})
+		if got := d.Draw(); got != (Frame{}) {
+			t.Errorf("Draw during the backoff = %+v, want a skipped frame", got)
+		}
+		wantWrites(t, &writes)
+
+		// Still the original 100 ms retry, not a fresh one or a longer delay, and
+		// the frame writes M2 again because the refusal left no cache entry.
+		fail = ""
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"M2", true}, write{"M3", false})
+		if d.Wake() != nil {
+			t.Error("the successful retry left a wake behind")
+		}
+	})
+}
