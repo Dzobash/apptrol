@@ -84,10 +84,10 @@ above. Cases still in the old `Setup`/`Steps` form stay valid until they are mig
 
 ## Planned slots
 
-Upcoming 0.4.0 features — the on-screen display (#31), problem LEDs (#100) and the
-service menu (#108) — get reserved **Planned** slots in the [release runbook](../journeys.md)
-and area files instead of unwritten `TC-` ids, so no unwritten case can be mistaken for a
-passing one. A slot becomes a real case, with its id, when its feature lands.
+Upcoming 0.4.0 features — the on-screen display (#31) and problem LEDs (#100) — get
+reserved **Planned** slots in the [release runbook](../journeys.md) and area files
+instead of unwritten `TC-` ids, so no unwritten case can be mistaken for a passing one.
+A slot becomes a real case, with its id, when its feature lands.
 
 ## Areas
 

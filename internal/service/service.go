@@ -136,6 +136,11 @@ const playerPauseDelay = 500 * time.Millisecond
 // (SOLO-08, ADR 0051).
 const soloPauseDelay = 2 * time.Second
 
+// audioOutageDelay is how long an audio outage lasts, from its first
+// AudioLost, before the audio-server pattern starts, so a PipeWire restart
+// shows nothing (LED-12, ADR 0051 section 4).
+const audioOutageDelay = 2 * time.Second
+
 type service struct {
 	o     Options
 	log   *slog.Logger // apptrol.component=service; see logFor for the others
@@ -610,7 +615,11 @@ func (s *service) handle(ev mixer.Event) bool {
 				s.leds.StartAnswer(a.LED, a.Answer)
 			}
 		case mixer.EndLEDAnswer:
-			s.leds.EndAnswer()
+			if a.Column == 0 {
+				s.leds.EndAnswer()
+			} else {
+				s.leds.EndAnswerOn(func(l mixer.LED) bool { return l.Transport == 0 && l.Column == a.Column })
+			}
 		default:
 			s.do(a)
 			continue
@@ -648,6 +657,8 @@ func (s *service) after(a mixer.After) {
 		delay = s.o.PauseDelay
 	case mixer.WaitSolo:
 		delay = soloPauseDelay
+	case mixer.WaitAudio:
+		delay = audioOutageDelay
 	default:
 		return
 	}
@@ -661,7 +672,7 @@ func (s *service) after(a mixer.After) {
 
 func (s *service) do(a mixer.Action) {
 	switch a := a.(type) {
-	case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.SetDeviceVolume, mixer.SetDeviceMute,
+	case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.ReleaseStream, mixer.SetDeviceVolume, mixer.SetDeviceMute,
 		mixer.SetOutputVolume, mixer.SetOutputMute, mixer.ReleaseOutput, mixer.KeepOutput, // output volume, mute and ownership (OUT-01, OUT-05, OUT-06, CTRL-06, ADR 0027)
 		mixer.ForgetOutputVolume, mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume: // default ownership (INPUT-09, OUT-03, ADR 0038)
 		err := s.o.Audio.Apply(a)

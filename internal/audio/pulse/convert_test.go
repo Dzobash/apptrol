@@ -625,12 +625,17 @@ func TestSVC04_ApplyWithoutConnection(t *testing.T) {
 	b := New(quietLog(), "")
 	for _, a := range []mixer.Action{
 		mixer.SetStreamVolume{StreamID: 1, Volume: 1}, mixer.SetStreamMute{StreamID: 1},
+		mixer.ReleaseStream{StreamID: 1, Unmute: true},
 		mixer.SetDeviceVolume{Device: "x"}, mixer.SetDeviceMute{Device: "x"},
 		mixer.SetOutputVolume{Device: "x", Volume: 0.5},
 	} {
 		if err := b.Apply(a); !errors.Is(err, ErrNotConnected) {
-			t.Errorf("Apply(%T) = %v, want ErrNotConnected", a, err)
+			t.Errorf("Apply(%+v) = %v, want ErrNotConnected", a, err)
 		}
+	}
+	// ReleaseStream without Unmute only disarms local guard state (CTRL-06, #292).
+	if err := b.Apply(mixer.ReleaseStream{StreamID: 1}); err != nil {
+		t.Errorf("Apply(ReleaseStream{Unmute:false}) = %v, want nil", err)
 	}
 	// Actions that are not about audio are ignored.
 	if err := b.Apply(mixer.SetLED{}); err != nil {
@@ -1153,8 +1158,11 @@ func TestMUTE07_OutsideMuteWithinOwnWindowIsReported(t *testing.T) {
 			b.guards, b.devGuard = map[uint32]*guard{}, map[string]*guard{}
 			b.muteWant, b.devMuteWant = map[uint32]muteWant{}, map[string]muteWant{}
 			if tt.set != nil {
-				_ = b.Apply(mixer.SetStreamMute{StreamID: 7, Muted: *tt.set})
 				b.cur = &conn{}
+				b.streamMuteWrite = func(uint32, bool) error { return nil }
+				if err := b.Apply(mixer.SetStreamMute{StreamID: 7, Muted: *tt.set}); err != nil {
+					t.Fatal(err)
+				}
 				b.sourceMuteWrite = func(string, bool) error { return nil }
 				if err := b.Apply(mixer.SetDeviceMute{Device: "mic", Muted: *tt.set}); err != nil {
 					t.Fatal(err)

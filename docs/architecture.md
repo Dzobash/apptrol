@@ -102,7 +102,13 @@ is part of this guard. Windows adapters and path changes remain in #92.
 One loop runs inside the audio adapter without the mixer: for 3 seconds after a
 stream, input or output appears, the new-device guard sets the volume and mute Apptrol
 chose again when the server restores others, and reports no event for it (PRIO-03,
-OUT-05, [Audio access](#audio-access)). The mixer only hears outside changes.
+OUT-05, [Audio access](#audio-access)). When a reload or a change to a playback
+stream's matching properties ends its assignment, the mixer sends `ReleaseStream`
+(CTRL-06). After a rename the guard can still defend the previous assignment
+until the adapter receives that answer. A new control's writes are defended
+for the rest of the original window. If the stream was already quiet enough
+when talk-over started and the new control writes no volume, a late server
+restore during those first 3 seconds stays in effect (#375).
 
 Bursts of slider events are coalesced before step 2 (CTRL-07): the loop reads every event
 already waiting, and of several positions of one control only the last is handled.
@@ -111,8 +117,8 @@ The configuration file is checked once a second; after a change the loop reloads
 (CFG-06). File metadata is compared before contents are read:
 
 ```
-Linux:         inode + size + modification time + mode ──► changed? ──► settle, read
-Other systems:        size + modification time + mode ──► changed? ──► settle, read
+Linux:         inode + size + modification time + mode + ctime ──► changed? ──► settle, read
+Other systems:        size + modification time + mode ───────────► changed? ──► settle, read
 ```
 
 Linux retains the inode check, including replacements with equal size and time.
@@ -120,10 +126,15 @@ Other systems use only size, modification time and mode and can miss a replaceme
 preserving all three (NFR-11, ADR 0013). The mode bits catch a chmod, or an ACL change
 that alters the mode bits: size, modification time and inode all stay the
 same, so without them the transition would never be detected or logged (CFG-06,
-ADR 0013, #344). After a file it
-could not read, the watcher reads it again every second until it can: some permission
-fixes (a directory's search bit, an ACL entry that leaves the mode bits unchanged)
-change no stamp field (#120). Its first check after start also settles and
+ADR 0013, #344). Linux also compares the file's status-change time (ctime), which the
+kernel sets on every chmod, chown and hard link and on every ACL change: an ACL change
+that leaves the mode bits as they are still makes the watcher read the file again, and a
+file that became unreadable that way is logged once (#344). A stamp change that leaves
+the contents the same costs that one read and is not reported. After a file it
+could not read, the watcher reads it again every second until it can: a fix that
+changes no stamp field at all, such as a directory's search bit, is caught this way
+(#120). A file that stays unreadable is reported again whenever its metadata changes.
+Its first check after start also settles and
 reads the file even when the metadata did not change, because a save made between the
 startup read and the watcher's start sits under the metadata it just recorded. When the
 metadata changes while the file is read, that read is dropped, and the file is read again
@@ -522,8 +533,10 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
 - The first `AudioLost` opens an outage, even when subscription or the initial read
   failed. Failed dials send no event. The mixer retains its stream list for the
   existing controls and Status text, but solo feedback treats it as unknown until
-  the next `AudioSnapshot`. Repeated losses in the same outage leave the mixer state
-  as it is (SVC-04, SOLO-08, ADR 0051).
+  the next `AudioSnapshot`; and the 2-second `WaitAudio` timer starts before the
+  `audio_server_lost` running light begins. Only an `AudioSnapshot` closes the
+  outage, its wait and its pattern (with a full LED resend). Repeated losses in the
+  same outage leave the mixer state as it is (SVC-04, LED-12, SOLO-08, ADR 0051).
 - Output devices (OUT-12, [ADR 0027](adr/0027-output-volume.md)): the adapter reports
   each sink's unique name and description; a volume-only change is not an event.
   Mute changes are reported separately, including when the description changes in the
@@ -553,8 +566,12 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   after Apptrol's (so a hold-to-talk input unmuted then is muted again, INPUT-03). The
   expected value is dropped after a second, e.g. when the write failed. Mute writes and
   event handling take turns, so a mute is never compared with a newer expectation than the
-  one it was read under. While the new-stream guard is active, every change counts as
-  Apptrol's.
+  one it was read under. The new-stream guard holds mute changes back for the
+  full 3 seconds, even after `ReleaseStream` clears the old volume and mute.
+  Otherwise a server restore read before the new control writes its mute could
+  change that control's saved mute. The mixer ignores mute changes on unassigned
+  streams, and each new control writes its own mute. The adapter still filters
+  echoes of its own writes, including the guard's last correction or cleanup.
 
   ```
   Apptrol mutes ──► want = muted (1 s)
@@ -579,7 +596,13 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
 - WirePlumber restores an app's remembered volume shortly after the app starts, and an
   output's when it appears. When that lands after Apptrol has set the control's position,
   Apptrol sets it again: for 3 seconds after a stream, input or output appears, changes
-  to what Apptrol set are undone (PRIO-03, OUT-05). For an output, the guard defends
+  to what Apptrol set are undone (PRIO-03, OUT-05).
+  For playback streams, `ReleaseStream` clears the old volume and mute under the
+  same lock as guard corrections and, if the stream becomes unassigned, can undo
+  an active mute under that lock. An unassigned stream's outside changes
+  stay. If the stream changed controls, only the new owner's writes can be
+  defended for the remainder of the original window (CTRL-06, PRIO-04).
+  For an output, the guard defends
   the maximum-channel level and the mute the owning control set, accepting the
   server's balance (OUT-16, ADR 0039; mute: #177). Within its window, a mute
   change other than the echo of Apptrol's write is never reported to the mixer: the
@@ -660,8 +683,8 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   the loop at once and closes the raw socket before handing an established connection to
   `jfreymuth/pulse/proto` (SVC-04, CFG-10, ADR 0003, ADR 0055, #338).
 - After connection setup and the initial snapshot succeed, only real socket or connection
-  errors end the session. Every post-setup socket write is bounded by `requestTimeout`
-  (2 s), and any write error (including a write timeout or short write) or read error
+  errors end the session, with one exception for a silent server (next point).
+  Every post-setup socket write is bounded by `requestTimeout` (2 s), and any write error (including a write timeout or short write) or read error
   tears down the socket so a server that stops reading cannot block `Backend.wire` or
   service shutdown; cancelling `session`'s context also closes the socket immediately
   (SVC-04, SVC-05, #339). A single request that exceeds `requestTimeout` while the socket
@@ -673,6 +696,17 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   The read itself holds `wire` across four requests, each with its own deadline.
   An M press can wait behind those reads. The microphone can stay live until the
   mute reaches the server. The adapter releases `wire` before sending the snapshot.
+- **Silent server:** a server can keep the socket open and never answer again. When four
+  resyncs in a row (`silentResyncs`) end in a timeout, the session ends like any other
+  connection loss: the adapter closes the connection, sends `AudioLost` and reconnects.
+  A good resync or a refusal is an answer and starts the count again. Timed-out writes
+  and event reads only schedule a resync; they do not count. There is no regular check,
+  so an idle Apptrol notices the silence only with its next request. From that request
+  on, a server that answers nothing counts as lost after about 18 s (five timeouts of
+  2 s and waits of 0.5, 1, 2 and 4 s), or up to about 30 s when earlier timeouts had
+  already raised the waits to 5 s. The silence does not count towards `stableAfter`, so
+  a server that answers only right after each connect gets growing reconnect waits and
+  one ERROR (SVC-04).
 - A resync sends a fresh `AudioSnapshot` without `AudioLost` or a reconnect. It resets
   output balance (OUT-15), reapplies mutes and sets known volumes on fixed inputs
   and outputs. A control following the default input or output sets volume only
@@ -682,7 +716,19 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   full window); if a guard was still active when the stall began and its window
   ends before the first successful resync finishes, that first resync still
   restores the wanted level once without extending the window, and a timed-out
-  guard write is also recorded as missed. Volume reconciliation after a resync
+  guard write is also recorded as missed. `ReleaseStream` disarms any surviving
+  guard, clears the old assignment's missed-write claim while keeping the
+  possible server levels for a new owner during the same stall, and advances
+  `ReleaseThrough`, so a released guard or earlier missed write never returns
+  through a pending or queued resync (CTRL-06, PRIO-01, PRIO-04, #292). If a
+  stream's matching properties changed during the stall, the resync keeps the
+  remaining window disarmed and releases the old assignment's guard and any
+  active mute. A `ReleaseStream{Unmute: true}` that times out schedules
+  a resync without recording an echo expectation, and fails fast while a resync
+  is pending; as for inputs and outputs, a missed unmute of a stream that is no
+  longer assigned when the resync runs (after a reload, or a solo/mute release
+  missed before a property change) is not retried. Volume reconciliation after
+  a resync
   follows one priority rule: **control move > guard > outside change > talk-over
   step**. If a missed write is not a control move and the stream is not guarded,
   either the previous level or the first sent level can be on the server; in
@@ -1048,6 +1094,27 @@ control. The driver draws `●●○○●●○○●●○○` once from the p
 underlying playback state live. A repeat press starts a new answer at tick zero
 (MEDIA-13, LED-10, LED-11, ADR 0051).
 
+### Problem patterns
+
+Two faults show a running light across non-microphone columns (`leds.Running(col)`
+on the shared 100 ms grid: columns 1–8 for one tick each, then four dark ticks;
+LED-11, LED-12, ADR 0051 sections 2–4):
+
+- **`config_invalid`** (`running_light_smr`, S+M+R): starts at once while the mixer
+  waits for a valid configuration (`NewWithoutConfig`) and wins over
+  `audio_server_lost`.
+- **`audio_server_lost`** (`running_light_mr`, M+R, S dark): starts once an audio
+  outage opened by the first `AudioLost` has lasted 2 seconds (`WaitAudio`) without
+  an `AudioSnapshot`. `Mixer.AudioOutageDue()` exposes that fact for the service
+  even when hidden by `config_invalid` or when all eight sliders hold microphones.
+
+Both end at once when the problem ends, followed by `ResendLEDs` (LED-07). A short
+answer shows above a problem pattern without being cut short; a reload that turns a
+column into a microphone column emits `EndLEDAnswer{Column}` so the column shows
+LED-04 immediately. Microphone columns are never covered by a problem pattern; with
+inputs on all eight sliders, the audio pattern has no column and the mixer logs
+`problem pattern not visible` at debug (ADR 0051 section 9).
+
 ### Silent solo
 
 The mixer uses current stream cork state and actual player status for the solo S
@@ -1080,7 +1147,16 @@ Apptrol's open raw MIDI file: no disconnect is seen, so the re-send after a conn
   repeats. The mixer requests a fresh frame for each one (LED-09).
 - **Its own connection:** separate from the session bus connection, so either can be lost
   without the other. Without a system bus Apptrol logs a warning and reconnects;
-  everything else works.
+  everything else works. The reconnect wait starts at 500 ms and doubles with each failure
+  up to 30 s; it resets to 500 ms only after a session has subscribed, completed its first
+  read of the state and then stayed up for `stableAfter` (5 s), not on every successful
+  connect. The first loss of an outage is logged at warn (`system_bus_lost`); repeated
+  losses are logged at debug, `system bus connection lost again; reconnecting`, with
+  `apptrol.retry.delay_s`, until a stable session makes the next loss a warning again.
+  One exception: after `system_bus_unreachable` has already warned, a connection that drops
+  before it is stable logs only at debug.
+  After every loss the screen and the seat are reported unknown before the wait, so
+  launchers stay blocked and the controller is held as before (LAUNCH-13, SVC-12, #344).
 
 ## The lock screen
 
@@ -1347,6 +1423,8 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   is a slider move during a new-stream or new-input guard's write (#158). Tests
   also force a second notification before a pending release, and stale ownership
   answers across renames and removal/reappearance, without sleeps (CTRL-06, QA-11).
+  Stream release tests exercise a guard correction echoed after release, mute
+  cleanup, and a new owner's writes within the original window (#292).
   The guard's mute defense is unit-tested through the `outputMuteWrite` hook and
   `sinkEvent`, fed the reads a notification would give: a late server restore after
   the echo, an outside change after the window, an M press, release and a stale

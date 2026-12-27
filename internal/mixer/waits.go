@@ -31,5 +31,7 @@ func (m *Mixer) elapsed(a *actions, e Elapsed) {
 		m.playerPauseElapsed(a, e.Key)
 	case WaitSolo:
 		m.soloElapsed(a)
+	case WaitAudio:
+		m.audioElapsed(a)
 	}
 }

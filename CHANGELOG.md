@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Problem patterns on the controller's LEDs: a running light across S, M and R
+  shows at once when no valid configuration is loaded, and a running light across
+  M and R starts once an audio server outage has lasted two seconds (the missing
+  configuration wins over the lost audio server, each pattern ends at once when
+  its problem clears, and microphone columns are never covered) (LED-05, LED-11,
+  LED-12, ADR 0051, #100).
 - Marker Set blinks R three times to show the player the media keys control, or
   blinks ▶ when there is no R for that player. This is the new default for every
   configuration that does not set `marker_set`, where Marker Set did nothing before;
@@ -71,16 +77,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- When a reload or a change to an app's stream ends its assignment, Apptrol
+  stops defending the old volume and mute when the audio adapter receives
+  the mixer's release. A stream moved to a
+  control with an unknown position keeps its current volume
+  (CTRL-06, PRIO-03, PRIO-04, #292).
+- A configuration that writes one setting in two spellings, such as `level` and
+  `Level` in `[log]`, is rejected with a message naming the table and both
+  spellings. Before, both filled the same setting and one of the two values won
+  by chance, so the value in effect, and the errors it caused, changed from load
+  to load. Written one way, a setting may use any case as before (CFG-07).
+- A wrong value in one button of a layout no longer makes the settings of the
+  buttons beside it show up as unknown settings; which of them appeared changed
+  with every load (CFG-08).
+- When the audio server stays connected but stops answering, Apptrol no longer waits
+  silently for ever while the sliders do nothing. After four failed tries in a row to
+  read the audio state it logs that the connection is lost and reconnects. One slow
+  answer still keeps the connection (SVC-04).
+- Apptrol now logs an error when the access rights of the configuration file
+  change so that it can no longer read it, instead of staying silent until the
+  next save. The last valid configuration stays active, as before
+  (CFG-06, ADR 0013, #344).
 - A slow reply after the first audio snapshot no longer drops the connection.
   After 2 seconds Apptrol logs the timeout and reads the audio state again.
   It reapplies mutes and fixed-device volumes for currently assigned targets,
   and retries missed control moves and new-stream guards; a missed unmute of
-  an input or output that is no longer assigned after a default-device change
-  is not retried, and a control that follows the default input or output sets
-  its volume only when moved, so move it again if the change was missed. A
-  blocked socket write still ends the connection after 2 seconds. Reconnect
-  waits grow from 500 ms to 5 seconds and reset after 5 seconds of stable
-  operation (SVC-04, PRIO-01, PRIO-03, INPUT-09, OUT-03, #339).
+  an app, input or output that is no longer assigned when the resync runs
+  (after a reload, stream property change, or default-device change) is not
+  retried, and a control that follows the default input or output sets its
+  volume only when moved, so move it again if the change was missed. A blocked
+  socket write still ends the connection after 2 seconds. Reconnect waits grow
+  from 500 ms to 5 seconds and reset after 5 seconds of stable operation
+  (SVC-04, PRIO-01, PRIO-03, INPUT-09, OUT-03, #339).
 - Talk-over no longer makes an app louder when it starts, changes level, or ends.
   Each stream it turns down returns to its earlier volume unless its control moved
   or its volume changed outside Apptrol meanwhile, and quiet streams stay untouched.
@@ -220,6 +248,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that program while the name's new owner played. A name change Apptrol has already
   seen is skipped (`media player name change already seen; skipped` at debug), and a
   player whose name moved during its read is not published (MEDIA-01, MEDIA-07, #277).
+- When the system bus accepts the connection and drops it at once, Apptrol no longer
+  reconnects every 500 ms and warns on every loss: the reconnect wait starts at 500 ms,
+  doubles with each failure up to 30 s, and resets only after a session has subscribed,
+  completed its first read of the screen and seat state, and then stayed up for 5 s.
+  The first loss of an outage is logged at warn as before; repeated losses without a
+  stable session in between are logged at debug (`system bus connection lost again;
+  reconnecting`) with `apptrol.retry.delay_s`. After every loss the screen and the seat
+  are still reported unknown before the wait, so launchers stay blocked and the
+  controller is held as before (LAUNCH-13,
+  [ADR 0024](docs/adr/0024-launchers-only-when-unlocked.md); SVC-12,
+  [ADR 0029](docs/adr/0029-controller-follows-the-user-in-front.md), #344).
 
 ## [0.3.0] - 2026-11-02
 

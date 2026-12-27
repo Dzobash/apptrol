@@ -111,6 +111,10 @@ type AudioSnapshot struct {
 //	control move > guard > outside change > talk-over step
 type StreamResync struct {
 	Through uint64
+	// ReleaseThrough is the last ReleaseStream handled before the read.
+	// A later release discards old guard and missed-write facts carried by
+	// a queued snapshot (CTRL-06, PRIO-04, SVC-04, #292).
+	ReleaseThrough uint64
 	// Streams holds per-stream facts needed to reconcile surviving streams.
 	// Streams without a missed write or an active guard are absent.
 	Streams map[uint32]ResyncStream
@@ -134,7 +138,8 @@ type ResyncStream struct {
 }
 
 // AudioLost reports that the audio adapter started or a connection ended.
-// Only an AudioSnapshot makes stream observations current again (ADR 0051).
+// Only an AudioSnapshot makes stream observations current again, and ends
+// the audio outage the first AudioLost opened (LED-12, ADR 0051).
 type AudioLost struct{}
 
 // StreamAdded reports a playback stream that appeared or changed its properties.
@@ -314,6 +319,9 @@ const (
 	WaitPlayerPause WaitReason = iota + 1
 	// WaitSolo waits for sustained silence on the soloed app (SOLO-08, ADR 0051).
 	WaitSolo
+	// WaitAudio waits, from the first AudioLost of an outage, for an
+	// AudioSnapshot before the audio-server pattern starts (LED-12, ADR 0051).
+	WaitAudio
 	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
 	WaitReasonCount
 )
@@ -339,6 +347,13 @@ const (
 type SetStreamMute struct {
 	StreamID uint32
 	Muted    bool
+}
+
+// ReleaseStream stops defending a playback stream's previous assignment.
+// Unmute releases an active mute if the stream has no new owner (CTRL-06).
+type ReleaseStream struct {
+	StreamID uint32
+	Unmute   bool
 }
 
 // SetDeviceVolume sets a capture device's volume; Volume is 0–1.
@@ -430,8 +445,10 @@ type StartLEDAnswer struct {
 	Answer leds.Answer
 }
 
-// EndLEDAnswer ends any running answer. It is harmless when there is none.
-type EndLEDAnswer struct{}
+// EndLEDAnswer ends a running answer on the LEDs of Column (S, M and R), or
+// any running answer when Column is 0. It is harmless when there is none
+// (LED-11, ADR 0051 section 1).
+type EndLEDAnswer struct{ Column int }
 
 // ReleaseController tells the service to let go of the controller: another
 // user's session is in front (SVC-09, ADR 0029). The service turns every LED
@@ -454,6 +471,7 @@ type Notice struct {
 
 func (SetStreamVolume) isAction()    {}
 func (SetStreamMute) isAction()      {}
+func (ReleaseStream) isAction()      {}
 func (SetDeviceVolume) isAction()    {}
 func (SetDeviceMute) isAction()      {}
 func (ReleaseDevice) isAction()      {}

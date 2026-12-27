@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1115,27 +1116,65 @@ func startDaemon(t *testing.T, address string) *exec.Cmd {
 	}
 }
 
+// TestIntegration_LED09_LAUNCH13_ReconnectsAfterTheBusRestarts restarts the
+// private bus twice with stableAfter = 0, so every established session counts
+// as stable and each loss re-enables the warning: two WARN system_bus_lost
+// records are expected. This runs the real session(), so it covers its
+// onEstablished call — without that call no session ever counts as
+// established and the second loss would stay at DEBUG (LAUNCH-13, ADR 0024;
+// SVC-12, ADR 0029, #344).
 func TestIntegration_LED09_LAUNCH13_ReconnectsAfterTheBusRestarts(t *testing.T) {
 	requireBus(t)
 	addr := "unix:path=" + filepath.Join(t.TempDir(), "bus")
 	daemon := startDaemon(t, addr)
 	newLogind(t, addr, true)
-	h := run(t, addr)
+
+	logBuf := &syncBuffer{}
+	w := New(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})), addr)
+	w.retryMin, w.retryMax, w.unreadableRetry = 20*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+	w.stableAfter = 0 // every established session counts as stable (#344)
+	events := make(chan mixer.Event, 64)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = w.Run(ctx, events); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	h := &harness{t: t, events: events, log: logBuf}
+
 	h.waitScreen(mixer.ScreenUnlocked)
 
+	// First restart: the loss of the established session warns.
 	_ = daemon.Process.Kill()
 	_ = daemon.Wait()
 	h.waitScreen(mixer.ScreenUnknown) // launchers blocked while the bus is gone
+	unreachable := "system bus still unreachable"
+	n0 := strings.Count(h.log.String(), unreachable)
+	h.waitLog(unreachable, n0+1) // the watcher has seen that the bus is down
+	daemon = startDaemon(t, addr)
+	newLogind(t, addr, true)
+	h.waitScreen(mixer.ScreenUnlocked)
+
+	// Second restart: the reconnected session was established and stable too,
+	// so this loss warns again.
+	_ = daemon.Process.Kill()
+	_ = daemon.Wait()
+	h.waitScreen(mixer.ScreenUnknown)
+	n0 = strings.Count(h.log.String(), unreachable)
+	h.waitLog(unreachable, n0+1)
 	startDaemon(t, addr)
 	logind := newLogind(t, addr, true)
 	h.waitScreen(mixer.ScreenUnlocked)
-	for _, want := range []string{"lost the connection to the system bus", "error.type=system_bus_lost",
-		"apptrol.screen.reason=system_bus_lost"} {
+
+	h.waitLog("lost the connection to the system bus; reconnecting", 2)
+	warnCount, debugCount := countSystemBusLost(h.log.String())
+	if warnCount != 2 || debugCount != 0 {
+		t.Errorf("system_bus_lost counts = (%d WARN, %d DEBUG), want (2, 0):\n%s", warnCount, debugCount, h.log.String())
+	}
+	for _, want := range []string{"error.type=system_bus_lost", "apptrol.screen.reason=system_bus_lost"} {
 		if !strings.Contains(h.log.String(), want) {
 			t.Errorf("log lacks %q:\n%s", want, h.log.String())
 		}
 	}
-	// Still listening after the reconnect.
+	// Still listening after the reconnects.
 	logind.prepareForSleep(false)
 	if n := h.count(200 * time.Millisecond); n != 1 {
 		t.Errorf("%d wake-ups after the reconnect, want 1", n)
@@ -1367,5 +1406,297 @@ func TestIntegration_SVC12_UnreadableSeatWarnsOnceAndRecovers(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
+	}
+}
+
+// ---- reconnect backoff (#344) --------------------------------------------------
+
+// reconnectClock is Watcher.Run's fake clock for the backoff tests: it records
+// every reconnect wait and advances virtual time by that wait, so the backoff
+// is verified without wall-clock sleeps. A session double may advance virtual
+// time while Run runs (LAUNCH-13, SVC-12, #344).
+type reconnectClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	waits []time.Duration
+}
+
+func newReconnectClock(start time.Time) *reconnectClock {
+	return &reconnectClock{now: start}
+}
+
+// install puts the clock's now and after into w.
+func (c *reconnectClock) install(w *Watcher) {
+	w.now = func() time.Time {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.now
+	}
+	w.after = func(d time.Duration) <-chan time.Time {
+		c.mu.Lock()
+		c.now = c.now.Add(d)
+		c.waits = append(c.waits, d)
+		t := c.now
+		c.mu.Unlock()
+		ch := make(chan time.Time, 1)
+		ch <- t
+		return ch
+	}
+}
+
+// advance moves virtual time forward, also while Run runs.
+func (c *reconnectClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// recordedWaits returns every reconnect wait Run used, in order.
+func (c *reconnectClock) recordedWaits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.waits)
+}
+
+// countSystemBusLost counts the system_bus_lost records by level.
+func countSystemBusLost(s string) (warnCount, debugCount int) {
+	for line := range strings.Lines(s) {
+		if !strings.Contains(line, "error.type=system_bus_lost") {
+			continue
+		}
+		if strings.Contains(line, "level=WARN") {
+			warnCount++
+		}
+		if strings.Contains(line, "level=DEBUG") {
+			debugCount++
+		}
+	}
+	return warnCount, debugCount
+}
+
+// newBackoffWatcher returns a Watcher whose connect and clock are faked, so
+// Run's reconnect loop runs without a bus and without wall-clock waits.
+func newBackoffWatcher(t *testing.T, logs *syncBuffer) (*Watcher, *reconnectClock) {
+	t.Helper()
+	w := New(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), "unix:path=/fake/bus")
+	w.retryMin, w.retryMax, w.stableAfter = 500*time.Millisecond, 4*time.Second, 5*time.Second
+	clock := newReconnectClock(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+	clock.install(w)
+	w.connect = func(context.Context, string) (*dbus.Conn, error) { return nil, nil }
+	return w, clock
+}
+
+// When the system bus accepts connections but every session ends at once,
+// Watcher.Run backs off from retryMin up to retryMax instead of reconnecting
+// every retryMin, and logs system_bus_lost at WARN only for the first loss of
+// an outage, with repeated losses at DEBUG and apptrol.retry.delay_s
+// (LAUNCH-13, ADR 0024; SVC-12, ADR 0029, #344).
+func TestLAUNCH13_SVC12_SessionsEndingAtOnceBackOff(t *testing.T) {
+	var logs syncBuffer
+	w, clock := newBackoffWatcher(t, &logs)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	w.runSession = func(ctx context.Context, _ *dbus.Conn, _ *signalQueue, _ string, _ *screen, _ *seat, _ func()) error {
+		attempts++
+		if attempts >= 6 {
+			cancel()
+			return ctx.Err()
+		}
+		// The bus drops the connection at once, before the session is
+		// established: not subscribed, no first read of the state.
+		return errors.New("the system bus closed the connection")
+	}
+	if err := w.Run(ctx, make(chan mixer.Event, 16)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+
+	wantWaits := []time.Duration{
+		500 * time.Millisecond,
+		time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		4 * time.Second,
+	}
+	if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+		t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+	}
+	warnCount, debugCount := countSystemBusLost(logs.String())
+	if warnCount != 1 || debugCount != 4 {
+		t.Errorf("system_bus_lost counts = (%d WARN, %d DEBUG), want (1, 4):\n%s", warnCount, debugCount, logs.String())
+	}
+	if !strings.Contains(logs.String(), "apptrol.retry.delay_s=") {
+		t.Errorf("debug retry record lacks the retry delay:\n%s", logs.String())
+	}
+}
+
+// A session that was established and then stayed up for at least stableAfter
+// resets the reconnect wait to retryMin and re-enables the WARN logging, so
+// its loss is warned about like a first loss (LAUNCH-13, ADR 0024; SVC-12,
+// ADR 0029, #344).
+func TestLAUNCH13_SVC12_StableSessionResetsBackoff(t *testing.T) {
+	var logs syncBuffer
+	w, clock := newBackoffWatcher(t, &logs)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	w.runSession = func(ctx context.Context, _ *dbus.Conn, _ *signalQueue, _ string, _ *screen, _ *seat, onEstablished func()) error {
+		attempts++
+		switch attempts {
+		case 1, 2:
+			// Ends at once, never established: backs off 500 ms, then 1 s.
+			return errors.New("the system bus closed the connection")
+		case 3:
+			// Established and stable for stableAfter: the loss resets the
+			// wait to retryMin and logs WARN again.
+			onEstablished()
+			clock.advance(w.stableAfter)
+			return errors.New("the system bus closed the connection")
+		case 4:
+			// Ends at once right after the stable session's loss: backs off
+			// to 1 s and logs at DEBUG.
+			return errors.New("the system bus closed the connection")
+		default:
+			cancel()
+			return ctx.Err()
+		}
+	}
+	if err := w.Run(ctx, make(chan mixer.Event, 16)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+
+	wantWaits := []time.Duration{
+		500 * time.Millisecond,
+		time.Second,
+		500 * time.Millisecond, // reset after the stable session
+		time.Second,
+	}
+	if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+		t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+	}
+	warnCount, debugCount := countSystemBusLost(logs.String())
+	if warnCount != 2 || debugCount != 2 {
+		t.Errorf("system_bus_lost counts = (%d WARN, %d DEBUG), want (2, 2):\n%s", warnCount, debugCount, logs.String())
+	}
+}
+
+// A session that was established but broke before stableAfter, and one that
+// never got established at all no matter how long it took, reset nothing: the
+// wait keeps doubling and the losses stay at DEBUG after the first WARN
+// (LAUNCH-13, ADR 0024; SVC-12, ADR 0029, #344).
+func TestLAUNCH13_SVC12_NoResetWithoutStableSession(t *testing.T) {
+	var logs syncBuffer
+	w, clock := newBackoffWatcher(t, &logs)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	w.runSession = func(ctx context.Context, _ *dbus.Conn, _ *signalQueue, _ string, _ *screen, _ *seat, onEstablished func()) error {
+		attempts++
+		switch attempts {
+		case 1:
+			// Never established, even though stableAfter elapsed during the
+			// attempt: no reset.
+			clock.advance(w.stableAfter + time.Second)
+			return errors.New("subscribe to PrepareForSleep failed")
+		case 2:
+			// Established, but broke before stableAfter: no reset.
+			onEstablished()
+			clock.advance(w.stableAfter - time.Millisecond)
+			return errors.New("the system bus closed the connection")
+		case 3:
+			// Never established, however long it took: no reset.
+			clock.advance(10 * w.stableAfter)
+			return errors.New("subscribe to PrepareForSleep failed")
+		default:
+			cancel()
+			return ctx.Err()
+		}
+	}
+	if err := w.Run(ctx, make(chan mixer.Event, 16)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+
+	wantWaits := []time.Duration{
+		500 * time.Millisecond,
+		time.Second,
+		2 * time.Second,
+	}
+	if waits := clock.recordedWaits(); !slices.Equal(waits, wantWaits) {
+		t.Errorf("reconnect waits = %v, want %v", waits, wantWaits)
+	}
+	warnCount, debugCount := countSystemBusLost(logs.String())
+	if warnCount != 1 || debugCount != 2 {
+		t.Errorf("system_bus_lost counts = (%d WARN, %d DEBUG), want (1, 2):\n%s", warnCount, debugCount, logs.String())
+	}
+}
+
+// After every loss, and before the reconnect wait, the screen and the seat
+// are reported unknown, so launchers stay blocked and the controller is held
+// as before while Apptrol waits (LAUNCH-13, ADR 0024; SVC-12, ADR 0029, #344).
+func TestLAUNCH13_SVC12_LossReportsUnknownBeforeWaiting(t *testing.T) {
+	var logs syncBuffer
+	w, clock := newBackoffWatcher(t, &logs)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := make(chan mixer.Event, 16)
+	// beforeWait holds the events Run sent before each wait, one bucket per
+	// wait: the after double drains out when the wait starts.
+	var beforeWait [][]mixer.Event
+	after := w.after
+	w.after = func(d time.Duration) <-chan time.Time {
+		var bucket []mixer.Event
+	drain:
+		for {
+			select {
+			case ev := <-out:
+				bucket = append(bucket, ev)
+			default:
+				break drain
+			}
+		}
+		beforeWait = append(beforeWait, bucket)
+		return after(d)
+	}
+
+	attempts := 0
+	w.runSession = func(ctx context.Context, _ *dbus.Conn, _ *signalQueue, _ string, scr *screen, st *seat, _ func()) error {
+		attempts++
+		if attempts >= 4 {
+			cancel()
+			return ctx.Err()
+		}
+		// A healthy session reports its state, then the bus drops it.
+		if !scr.set(ctx, mixer.ScreenUnlocked, "", "c1", nil) || !st.set(ctx, mixer.FrontThisUser, "c1", nil) {
+			return ctx.Err()
+		}
+		return errors.New("the system bus closed the connection")
+	}
+	if err := w.Run(ctx, out); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+
+	want := []mixer.Event{
+		mixer.ScreenChanged{State: mixer.ScreenUnlocked},
+		mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"},
+		mixer.ScreenChanged{State: mixer.ScreenUnknown},
+		mixer.SeatChanged{Front: mixer.FrontUnknown},
+	}
+	if len(beforeWait) != 3 {
+		t.Fatalf("waits recorded = %d, want 3 (events before each: %v)", len(beforeWait), beforeWait)
+	}
+	for i, bucket := range beforeWait {
+		if !slices.Equal(bucket, want) {
+			t.Errorf("events before wait %d = %v, want %v", i+1, bucket, want)
+		}
+	}
+	if waits := clock.recordedWaits(); !slices.Equal(waits, []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}) {
+		t.Errorf("reconnect waits = %v, want [500ms 1s 2s]", waits)
+	}
+	if !strings.Contains(logs.String(), "apptrol.screen.reason=system_bus_lost") {
+		t.Errorf("log lacks the bus-lost screen reason:\n%s", logs.String())
 	}
 }

@@ -387,7 +387,8 @@ Applied with acceptance on 2026-12-25:
   disconnect without grace, suppression on release, and `apptrol.tray.reason` value
   `led_output_failing`.
 - **`docs/requirements.md`:** planned Phase 1.7 rows `LED-13`, `LED-14` and `OSD-31`
-  added (`LED-12` stays reserved for ADR 0051 / #100); `TRAY-02`, `TRAY-03`, `TRAY-07`,
+  added (`LED-12` was reserved for ADR 0051 / #100 at that point; #100 has since
+  implemented it); `TRAY-02`, `TRAY-03`, `TRAY-07`,
   `OSD-05`, `OSD-17`, `OSD-19`, `OSD-20` updated; planned ADR 0054 notes added to
   `MUTE-01`, `LED-04`, `LED-11`, `INPUT-02`, `INPUT-04`, `INPUT-05`, `STATE-01` and
   `STATE-03`.
