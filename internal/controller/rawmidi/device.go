@@ -345,10 +345,18 @@ func fmtArgs(args []any) string {
 	return b.String()
 }
 
+// IsUnplug reports whether an error of a read or of SetLED means that the
+// controller is gone, not that a connected one refuses it (LED-13, ADR 0054
+// section 1). For writes the two system errors are taken over from the read side;
+// nobody has checked them on the real controller.
+func IsUnplug(err error) bool {
+	return errors.Is(err, ErrNotConnected) || errors.Is(err, syscall.ENODEV) || errors.Is(err, io.EOF)
+}
+
 // reason says why a session ended, in a word or two: the device was unplugged,
 // or the read error's text.
 func reason(err error) string {
-	if errors.Is(err, syscall.ENODEV) || errors.Is(err, io.EOF) {
+	if IsUnplug(err) {
 		return "unplugged"
 	}
 	if err == nil {

@@ -154,6 +154,11 @@ const soloPauseDelay = 2 * time.Second
 // shows nothing (LED-12, ADR 0051 section 4).
 const audioOutageDelay = 2 * time.Second
 
+// ledFaultDelay is how long LED writes to the connected controller must fail,
+// without one complete frame in between, before the tray icon and the display say so
+// (LED-13, ADR 0054 section 1).
+const ledFaultDelay = 2 * time.Second
+
 // controllerGraceDelay is how long the tray icon does not warn about a
 // missing controller after Apptrol starts and after it takes the controller
 // back: a controller that is missing from the start warns after 5 s, and one
@@ -199,6 +204,11 @@ type service struct {
 	// All rejected reloads, and the problems that the display was told last (OSD-20).
 	rejectedReloads uint64
 	problems        []desktop.OSDProblem
+	// The LED write fault (LED-13, ADR 0054 section 1): ledFaultWait is its one timer
+	// while the fault is open but not due yet, then ledFaultDue is set. Neither: there
+	// is no fault. Only drawLEDs, the event loop and endLEDFault touch them.
+	ledFaultWait <-chan time.Time
+	ledFaultDue  bool
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -323,12 +333,19 @@ func Run(ctx context.Context, o Options) error {
 			// even without any other event (TRAY-02, ADR 0053 section 2).
 			s.grace = nil
 			s.updateTray()
+		case <-s.ledFaultWait:
+			// The one moment for both the display and the tray icon (LED-13).
+			s.ledFaultWait, s.ledFaultDue = nil, true
+			s.o.Display.LEDFault(true)
+			s.updateTray()
 		case <-ledResync:
 			ledResync = nil
 			s.handle(mixer.ControllerConnected{Resync: true})
 			s.drawLEDs()
+			s.updateTray() // a complete frame ends an LED write fault
 		case <-s.leds.Wake():
 			s.drawLEDs()
+			s.updateTray() // a complete frame ends an LED write fault
 		case ev := <-events:
 			batch := []mixer.Event{ev}
 		more:
@@ -710,6 +727,7 @@ func (s *service) trayFacts() trayFacts {
 		audioOutageDue:    s.m.AudioOutageDue(),
 		noConfig:          s.m.Waiting(),
 		controllerMissing: !s.connected && !s.released && s.grace == nil,
+		ledFaultDue:       s.ledFaultDue,
 		reloadRejected:    s.reloadRejected,
 		rejectedReloads:   s.rejectedReloads,
 	}
@@ -766,7 +784,7 @@ func (s *service) updateTray() {
 func (s *service) handle(ev mixer.Event) bool {
 	s.trackController(ev)
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
-		s.leds.Suspend()
+		s.suspendLEDs()
 	}
 	actions := s.m.Handle(ev)
 	// Before the actions, which write the log (OSD-28).
@@ -801,11 +819,43 @@ func (s *service) handle(ev mixer.Event) bool {
 	return draw
 }
 
+// drawLEDs draws the current frame, and learns from it whether the controller still
+// takes LED writes. Only a frame opens or clears a fault, never a single write; one
+// that the driver skips until its next retry does neither (LED-13, ADR 0054
+// section 1). The caller updates the tray icon afterwards.
 func (s *service) drawLEDs() {
-	if s.connected {
-		s.leds.Draw()
-	} else {
-		s.leds.Suspend()
+	if !s.connected {
+		s.suspendLEDs()
+		return
+	}
+	frame := s.leds.Draw()
+	switch {
+	case frame.Complete:
+		s.endLEDFault()
+	case frame.Err == nil, rawmidi.IsUnplug(frame.Err):
+		// Skipped; or unplugged, and ControllerDisconnected is on its way.
+	case s.ledFaultWait == nil && !s.ledFaultDue:
+		s.ledFaultWait = time.After(ledFaultDelay) // further failures do not restart it
+	}
+}
+
+// suspendLEDs stops drawing: the controller is gone or let go, or Apptrol stops. That
+// ends an LED write fault too (LED-13, ADR 0054 section 1).
+func (s *service) suspendLEDs() {
+	s.leds.Suspend()
+	s.endLEDFault()
+}
+
+// endLEDFault ends the LED write fault, if there is one, and takes its warning off the
+// screen. The tray icon follows at the end of the same pass of the event loop. During
+// shutdown Quit has already closed every box (OSD-28).
+func (s *service) endLEDFault() {
+	s.ledFaultWait = nil
+	if s.ledFaultDue {
+		s.ledFaultDue = false
+		if !s.stopping {
+			s.o.Display.LEDFault(false)
+		}
 	}
 }
 
@@ -995,7 +1045,7 @@ func (s *service) shutdown() {
 // ledsOff turns every LED off, so none shows a state that no longer applies:
 // when Apptrol stops (LED-08), and before it lets go of the controller (SVC-09).
 func (s *service) ledsOff() {
-	s.leds.Suspend()
+	s.suspendLEDs()
 	// While released, the other user's session owns the controller (SVC-09).
 	// Otherwise write even if the connect event is still queued: a closed device
 	// just answers ErrNotConnected, and LED-08 wants the all-off frame.

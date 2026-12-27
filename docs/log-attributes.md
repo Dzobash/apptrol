@@ -116,7 +116,7 @@ Apptrol's own:
 | `apptrol.osd.close_reason` | Why a notification closed: `expired`, `dismissed` (by you), `closed` (by a program) or `undefined` |
 | `apptrol.osd.dropped` | How many log records about on-screen events were left out, because writing the log took too long (warning, `on-screen log records dropped`) |
 | `apptrol.tray.level` | The tray icon's level on `tray icon level changed` (info): `ok`, `warning` or `problem`; the record is written only when the level changes, never for the first level at startup nor when a second condition joins the same level (TRAY-07, ADR 0053) |
-| `apptrol.tray.reason` | The first current tray condition on that record, the same condition the icon's title names: `audio_outage`, `no_config`, `controller_missing` or `reload_rejected`, or `none` when the level is `ok`; `led_output_failing` joins with the LED write fault (#371, ADR 0054) |
+| `apptrol.tray.reason` | The first current tray condition on that record, the same condition the icon's title names: `audio_outage`, `no_config`, `controller_missing`, `led_output_failing` or `reload_rejected`, or `none` when the level is `ok` (ADR 0053, ADR 0054) |
 | `apptrol.session.bus_address` | The system bus Apptrol connected to, to learn when the computer wakes up and whether the screen is locked |
 | `apptrol.session.resend` | After a wake-up, which repeat of sending every LED this is: `1`, `2` or `3` (0.5, 2 and 5 seconds after waking up; debug) |
 | `apptrol.session.id` | logind's id of your graphical login session, whose lock state Apptrol follows; on `apptrol.seat.front` records, the session in front |

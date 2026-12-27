@@ -81,6 +81,9 @@ type fakeController struct {
 	offs  map[mixer.LED]int // how often each LED was turned off
 	calls []string          // "release" (with "lit" if an LED was still on) and "take", in order
 	fail  error             // returned by every SetLED, which then changes nothing
+	// write is asked before every SetLED, outside the lock, so it may also take its
+	// time; its error fails that write (LED-13).
+	write func(mixer.LED) error
 	// noStartConnect keeps the fake controller from reporting itself
 	// connected at start, for tests of a missing controller (TRAY-02).
 	noStartConnect bool
@@ -124,7 +127,22 @@ func (f *fakeController) Run(ctx context.Context, out chan<- mixer.Event) error 
 	}
 }
 
+// failWrites sets what write is from now on; nil lets every write succeed.
+func (f *fakeController) failWrites(write func(mixer.LED) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.write = write
+}
+
 func (f *fakeController) SetLED(l mixer.LED, on bool) error {
+	f.mu.Lock()
+	write := f.write
+	f.mu.Unlock()
+	if write != nil {
+		if err := write(l); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {

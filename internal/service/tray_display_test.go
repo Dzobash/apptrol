@@ -77,9 +77,10 @@ func (e *env) reload(cfg string) {
 }
 
 // The shared notification has three rows of the tray's own table, with their texts and in
-// their order. The audio outage has a notification of its own (OSD-20).
+// their order. The audio outage and LED write fault each have a notification of their own
+// (OSD-20, OSD-31).
 func TestOSD20_SharedProblemsAreTheTraysRows(t *testing.T) {
-	all := trayFacts{noConfig: true, audioOutageDue: true, controllerMissing: true, reloadRejected: true, rejectedReloads: 3}
+	all := trayFacts{noConfig: true, audioOutageDue: true, controllerMissing: true, ledFaultDue: true, reloadRejected: true, rejectedReloads: 3}
 	running := all
 	running.noConfig = false
 	for name, tc := range map[string]struct {
@@ -89,7 +90,7 @@ func TestOSD20_SharedProblemsAreTheTraysRows(t *testing.T) {
 		"none":                    {trayFacts{rejectedReloads: 3}, nil},
 		"all":                     {all, problems{configProblem(3), controllerProblem}},
 		"a configuration runs":    {running, problems{controllerProblem, reloadProblem(3)}},
-		"one with its own":        {trayFacts{audioOutageDue: true}, nil},
+		"ones with their own":     {trayFacts{audioOutageDue: true, ledFaultDue: true}, nil},
 		"no configuration, start": {trayFacts{noConfig: true}, problems{configProblem(0)}},
 	} {
 		if got := sharedProblems(tc.f); !reflect.DeepEqual(got, tc.want) {

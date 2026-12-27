@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -649,6 +650,28 @@ func TestSVC05_LEDWriteFailureIsLoggedOncePerOutage(t *testing.T) {
 	_ = d.SetLED(mixer.LED{Button: mixer.ButtonS, Column: 1}, true)
 	if n := log.count("LED write failed"); n != 2 {
 		t.Errorf("a new outage was not logged again: %d warnings:\n%s", n, log.String())
+	}
+}
+
+// Only errors that mean "the controller is gone" are an unplug; a refused or stalled
+// write is not (LED-13, ADR 0054 section 1).
+func TestLED13_IsUnplug(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{ErrNotConnected, true},
+		{fmt.Errorf("wrapped: %w", ErrNotConnected), true},
+		{&os.PathError{Op: "write", Path: "midi", Err: syscall.ENODEV}, true},
+		{io.EOF, true},
+		{nil, false},
+		{&os.PathError{Op: "write", Path: "midi", Err: os.ErrDeadlineExceeded}, false},
+		{&os.PathError{Op: "write", Path: "midi", Err: syscall.EIO}, false},
+		{errStalled, false},
+	} {
+		if got := IsUnplug(tc.err); got != tc.want {
+			t.Errorf("IsUnplug(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }
 

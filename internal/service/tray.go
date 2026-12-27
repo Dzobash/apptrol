@@ -23,6 +23,10 @@ type trayFacts struct {
 	// after taking the controller back, and while the controller is released
 	// for another user (SVC-09, ADR 0053 section 2).
 	controllerMissing bool
+	// ledFaultDue is true once an LED write fault has lasted 2 s, the same moment
+	// as the display's warning (OSD-31), until the fault ends. Never together with
+	// controllerMissing: a disconnect ends the fault (LED-13, ADR 0054 section 1).
+	ledFaultDue bool
 	// reloadRejected is true after a reload failed — removed, unreadable or
 	// invalid — while the previous valid configuration still runs, until a
 	// reload succeeds (CFG-07, ADR 0051 section 4).
@@ -50,8 +54,7 @@ type trayCondition struct {
 	shared, again bool
 }
 
-// trayConditions is the whole tray rule. ADR 0054 will add a fact and its row,
-// led_output_failing, between controller_missing and reload_rejected (#371).
+// trayConditions is the whole tray rule.
 var trayConditions = []trayCondition{
 	{
 		active: func(f trayFacts) bool { return f.audioOutageDue },
@@ -73,6 +76,15 @@ var trayConditions = []trayCondition{
 		line:   "Controller not connected",
 		reason: "controller_missing",
 		shared: true,
+	},
+	{
+		// Apptrol only knows that the system refuses the writes, not what the
+		// LEDs show (LED-13, ADR 0054 section 3). Its desktop warning has a box
+		// of its own (OSD-31, ADR 0052).
+		active: func(f trayFacts) bool { return f.ledFaultDue },
+		level:  desktop.TrayWarning,
+		line:   "Controller LED output is failing",
+		reason: "led_output_failing",
 	},
 	{
 		// The service raises this only while a valid configuration runs;

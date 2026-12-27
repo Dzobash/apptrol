@@ -114,6 +114,7 @@ func (f *fakeDisplay) Show(m desktop.OSDFeedback) {
 func (f *fakeDisplay) WithdrawQueued()            { f.add("withdraw") }
 func (f *fakeDisplay) WithdrawMute(target string) { f.add("live %s", target) }
 func (f *fakeDisplay) AudioOutage(due bool)       { f.add("outage %v", due) }
+func (f *fakeDisplay) LEDFault(due bool)          { f.add("led fault %v", due) }
 func (f *fakeDisplay) Problems(p []desktop.OSDProblem) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

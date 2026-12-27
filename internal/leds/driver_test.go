@@ -359,3 +359,37 @@ func TestLED11_EndAnswerOnEndsOnlyAMatchingAnswer(t *testing.T) {
 		d.EndAnswerOn(func(string) bool { t.Error("asked without an answer"); return true })
 	})
 }
+
+// Draw says if the frame is complete, failed or was skipped: a partial frame and a
+// skipped one are not complete, and a skipped one is no failure (LED-13, ADR 0054
+// section 1).
+func TestLED13_DrawReportsWhatBecameOfTheFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := errors.New("refused")
+		fail := "M2"
+		d := NewDriver(func(led string, _ bool) error {
+			if led == fail {
+				return refused
+			}
+			return nil
+		})
+		want := func(what string, want Frame) {
+			t.Helper()
+			if got := d.Draw(); got != want {
+				t.Errorf("%s: Draw = %+v, want %+v", what, got, want)
+			}
+		}
+		for _, led := range []string{"M1", "M2", "M3"} {
+			d.Set(led, On)
+		}
+		want("M1 sent, M2 refused", Frame{Err: refused})
+		fail = "M3"
+		want("before the retry", Frame{})
+		<-time.After(step)
+		want("M2 sent, M3 refused", Frame{Err: refused})
+		fail = ""
+		<-time.After(2 * step)
+		want("M3 sent", Frame{Complete: true})
+		want("nothing changed", Frame{Complete: true})
+	})
+}
