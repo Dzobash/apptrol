@@ -25,8 +25,9 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps`
-- [ ] Note the time (`date +%T`)
-- [ ] Run `systemctl --user restart apptrol`
+- [ ] Run `systemctl --user stop apptrol`
+- [ ] Run `docs/testing/release-helper.sh mark` — after the old service has stopped, so the check below reads only the records of the restarted one
+- [ ] Run `systemctl --user start apptrol`
 - [ ] Look at the system tray in the panel
 - [ ] Hover the mouse over the Apptrol icon
 - [ ] Left-click the Apptrol icon
@@ -42,7 +43,7 @@ Scope: release
 - [ ] After the panel restart the normal icon is back
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep 'tray icon'` → `tray icon registered` appears once (debug), and no `tray icon level changed` record appears at all (the first level at startup is not logged)
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep 'tray icon'` → exactly one record, `tray icon registered` (debug), and no `tray icon level changed` record at all (the first level at startup is not logged); a panel restart does not change the watcher's owner, so there is no second registration
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -56,8 +57,9 @@ Scope: release
 
 **Do**
 - [ ] Unplug the controller
-- [ ] Note the time (`date +%T`)
-- [ ] Run `systemctl --user restart apptrol`
+- [ ] Run `systemctl --user stop apptrol`
+- [ ] Run `docs/testing/release-helper.sh mark` — between the two services, so the check below reads only the restarted one
+- [ ] Run `systemctl --user start apptrol`
 - [ ] Watch the system tray from the moment Apptrol starts
 - [ ] Wait until the warning icon appears (after about 5 seconds)
 - [ ] Hover over the tray icon
@@ -69,7 +71,7 @@ Scope: release
 - [ ] After plugging the controller in, the normal icon returns and the tooltip reads `Running` again
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'Apptrol starting|controller connected|tray icon level changed'` → two level records in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none`; compare the wall-clock times: the warning record must be about 5 seconds after `Apptrol starting` (the grace), and the ok record after `controller connected`
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'Apptrol starting|controller connected|tray icon level changed'` → exactly four records, in this order: `Apptrol starting`, `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing`, `controller connected`, `apptrol.tray.level=ok` with `apptrol.tray.reason=none`; compare the wall-clock times: the warning record must be about 5 seconds after `Apptrol starting` (the grace), and the ok record after `controller connected`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -83,7 +85,7 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in, so the normal icon shows
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Unplug the controller
 - [ ] Look at the tray
 - [ ] Hover over the tray icon
@@ -94,7 +96,7 @@ Scope: release
 - [ ] After replugging, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'controller disconnected|controller connected|tray icon level changed'` → two level records in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` within a second of `controller disconnected`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `controller connected`
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'controller disconnected|controller connected|tray icon level changed'` → exactly two level records, in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` within a second of `controller disconnected`, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `controller connected`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -108,7 +110,7 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps --tone both` with the controller plugged in
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Edit `"${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`: add `knob3 = "nothing"` under `[layouts.default]` and save
 - [ ] Move slider 1: the tone behind it still changes, as the previous configuration runs (CFG-07)
 - [ ] Hover over the tray icon
@@ -133,7 +135,7 @@ Scope: release
 - [ ] After the file is back, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'configuration reloaded|configuration file was removed|changed configuration is invalid|tray icon level changed'` → the reload records `the changed configuration is invalid`, `the configuration file was removed; keeping the current settings` and `configuration reloaded` alternate, and the level records are in this order: `warning`/`reload_rejected`, `ok`/`none`, `warning`/`reload_rejected`, `ok`/`none`
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'configuration reloaded|configuration file was removed|changed configuration is invalid|tray icon level changed'` → the reload records `the changed configuration is invalid`, `the configuration file was removed; keeping the current settings` and `configuration reloaded` alternate, and the level records are in this order: `warning`/`reload_rejected`, `ok`/`none`, `warning`/`reload_rejected`, `ok`/`none`
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -147,8 +149,9 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh broken` (invalid on purpose)
-- [ ] Note the time (`date +%T`)
-- [ ] Run `systemctl --user restart apptrol`
+- [ ] Run `systemctl --user stop apptrol`
+- [ ] Run `docs/testing/release-helper.sh mark` — between the two services, so the check below reads only the restarted one
+- [ ] Run `systemctl --user start apptrol`
 - [ ] Look at the system tray
 - [ ] Hover over the Apptrol icon
 - [ ] Correct the file in place without a restart: run
@@ -161,7 +164,7 @@ Scope: release
 - [ ] After the in-place correction, with no restart, the normal icon is back and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'Apptrol starting|configuration reloaded|tray icon level changed'` → exactly one level record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none`, after `configuration reloaded`; the problem level at startup is the first level, so it is never logged
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'Apptrol starting|configuration reloaded|tray icon level changed'` → exactly three records, in this order: `Apptrol starting`, `configuration reloaded`, one level record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none`, after `configuration reloaded`; the problem level at startup is the first level, so it is never logged
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -175,7 +178,7 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service` (to go back, run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`)
 - [ ] Wait 3 seconds
 - [ ] Hover over the tray icon
@@ -195,7 +198,7 @@ Scope: release
 - [ ] When the audio server is back, the normal icon returns and the tooltip reads `Running`
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → the ERROR `lost the connection to the audio server; reconnecting` is expected while the server is down; the level records are, in this order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` about 2 seconds after that ERROR, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after the server is back
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → the ERROR `lost the connection to the audio server; reconnecting` is expected while the server is down; exactly two level records, in this order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` about 2 seconds after that ERROR, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after the server is back
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -209,12 +212,12 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service`
 - [ ] Wait 3 seconds, so the problem icon is shown first
 - [ ] Unplug the controller
 - [ ] Hover over the tray icon
-- [ ] Run `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → so far only the problem record is there
+- [ ] Run `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → so far exactly one level record, the problem one, is there
 - [ ] To go back: run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
 - [ ] Recreate the virtual microphone in place, as the header says:
   ```bash
@@ -231,7 +234,7 @@ Scope: release
 - [ ] The tooltip has two lines, in this order: `Audio server not reachable`, then `Controller not connected`
 
 **Auto-check**
-- [ ] After restoring, `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → the records in order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` (the unplugged controller joins the same level, so no second record), then `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` when the audio server returns, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` when the controller is back
+- [ ] After restoring, `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → exactly three level records, in this order: `apptrol.tray.level=problem` with `apptrol.tray.reason=audio_outage` (the unplugged controller joins the same level, so no second record), then `apptrol.tray.level=warning` with `apptrol.tray.reason=controller_missing` when the audio server returns, then `apptrol.tray.level=ok` with `apptrol.tray.reason=none` when the controller is back
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -284,7 +287,7 @@ Scope: release
 
 **Do**
 - [ ] In the GNOME virtual machine, apply `docs/testing/apply-fixture.sh minimal --tone a` (the virtual machine needs mpv installed; the fixture refuses to start the tone without it)
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] With the AppIndicator extension installed, open the Extensions app, turn the extension on explicitly and note its name and version (so the first half runs with it, whatever its state was)
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] Look at the top bar. If the controller is not attached to the virtual machine, the icon may show as the warning icon after the 5-second grace — record which icon appears
@@ -301,8 +304,8 @@ Scope: release
 - [ ] With the controller attached: slider 1 changes the volume of Test tone A, and M1 lights up
 
 **Auto-check**
-- [ ] Without the extension: `docs/testing/release-helper.sh check --expect-log 'no status notifier watcher; tray icon waits'` → the record appears exactly once (for the restart without the extension; the first half, with the extension, logged none)
-- [ ] Without the extension: `journalctl --user -u apptrol --since <the mark> -o short-precise | grep ERROR` → no `ERROR`
+- [ ] Without the extension: `docs/testing/release-helper.sh check --expect-log 'no status notifier watcher; tray icon waits'` → the record appears at least once; then count it by eye: `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -c 'no status notifier watcher; tray icon waits'` → exactly 1 (for the restart without the extension; the first half, with the extension, logged none)
+- [ ] Without the extension: `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep ERROR` → no `ERROR` (a mark is a journal cursor, not a time, so `--after-cursor` reads it, never `--since`)
 - [ ] In the virtual machine, run `docs/testing/apply-fixture.sh --restore` → your own configuration is back and the test tone stops
 
 **Result:** Pass / Fail / Blocked
@@ -317,7 +320,7 @@ Scope: release
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in, so the normal icon shows
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Run `systemctl --user restart plasma-kded6.service` (`plasma-kded.service` on Plasma 5) — on Plasma the status notifier watcher runs in kded, not in the panel, so this restarts the owner of `org.kde.StatusNotifierWatcher`
 - [ ] Wait for kded to come back
 - [ ] Look at the system tray
@@ -326,7 +329,7 @@ Scope: release
 - [ ] After the watcher restart the normal icon is back: Apptrol registered with the new watcher owner
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep 'tray icon registered'` → `tray icon registered` appears again (debug) after the kded restart
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep 'tray icon registered'` → exactly one record, after the kded restart (debug): the new watcher owner is registered with
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -341,7 +344,7 @@ Scope: release
 **Do**
 - [ ] A second user account exists; otherwise mark this case blocked
 - [ ] Apply `docs/testing/apply-fixture.sh minimal --tone a` with the controller plugged in, so the normal icon shows *(when following [journeys.md](../journeys.md) Pass 4, the combined Switch-User pass has already applied this fixture: do not apply it again, which would restart Apptrol and the tones in the middle of the pass)*
-- [ ] Note the time (`date +%T`)
+- [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] Choose *Switch user* and log in as the second user
 - [ ] Choose *Switch user* again and log in as yourself
 - [ ] Watch the system tray from the moment you are back
@@ -351,7 +354,7 @@ Scope: release
 - [ ] After you are back, the normal icon shows; if the controller is not taken back at once, the warning icon appears only after about 5 seconds (the grace), and the normal icon returns when the controller connects
 
 **Auto-check**
-- [ ] `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'another user is in front; releasing the controller|this user is in front again; taking the controller|tray icon level changed'` → no `warning`/`controller_missing` level record between the two "in front" records; any level record after `this user is in front again; taking the controller` comes only about 5 seconds later (the grace) and is followed by `apptrol.tray.level=ok` with `apptrol.tray.reason=none` on the real connect
+- [ ] `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'another user is in front; releasing the controller|this user is in front again; taking the controller|tray icon level changed'` → no `warning`/`controller_missing` level record between the two "in front" records; any level record after `this user is in front again; taking the controller` comes only about 5 seconds later (the grace) and is followed by `apptrol.tray.level=ok` with `apptrol.tray.reason=none` on the real connect
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

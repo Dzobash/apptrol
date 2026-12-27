@@ -374,14 +374,14 @@ func TestTRAY02_NoValidConfigurationIsAProblemAClearReloadClears(t *testing.T) {
 
 	// A failed reload while no valid configuration runs adds nothing: the
 	// flag is not raised, and no second line joins the Problem (TRAY-02).
+	// The check runs only after the valid reload below has been handled:
+	// both reloads go through the same single event loop, so the failed
+	// one is fully handled by then, and a status it wrongly added would
+	// sit between the first Problem and the final OK. Checking right
+	// after the invalid record would race: the loop logs it before it
+	// touches the tray.
 	e.write("[apps.y]\nname = 2\n")
 	e.waitLog("the changed configuration is invalid")
-	if st := e.desktop.lastTray(); st.Text != trayLineConfig || st.Level != desktop.TrayProblem {
-		t.Errorf("tray status after the failed reload = %+v, want the unchanged Problem", st)
-	}
-	if got := e.desktop.trays(); len(got) != 1 {
-		t.Errorf("the service sent %d tray statuses, want only the first one: %+v", len(got), got)
-	}
 
 	// A valid file clears the Problem (TRAY-02). The fake controller is
 	// connected from the start, so the cleared level is OK.
@@ -391,6 +391,12 @@ func TestTRAY02_NoValidConfigurationIsAProblemAClearReloadClears(t *testing.T) {
 		st := e.desktop.lastTray()
 		return st.Level == desktop.TrayOK && st.Text == "Running" && st.Reason == "none"
 	})
+	got := e.desktop.trays()
+	if len(got) != 2 ||
+		got[0].Level != desktop.TrayProblem || got[0].Text != trayLineConfig || got[0].Reason != "no_config" ||
+		got[1].Level != desktop.TrayOK || got[1].Reason != "none" {
+		t.Errorf("the service sent %d tray statuses, want only the first Problem and the OK after the valid file: %+v", len(got), got)
+	}
 	if got := levelRecords(e.out.String()); got != 1 || !levelRecord(e.out.String(), "ok", "none") {
 		t.Errorf("level records = %d, want exactly one ok/none record:\n%s", got, e.out.String())
 	}

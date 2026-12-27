@@ -35,10 +35,12 @@ var (
 const (
 	watcherA = ":1.5"
 	watcherB = ":1.6"
+	watcherC = ":1.7"
 
 	askForWatcher = "GetNameOwner " + watcherName
 	registerWithA = "RegisterStatusNotifierItem " + watcherA
 	registerWithB = "RegisterStatusNotifierItem " + watcherB
+	registerWithC = "RegisterStatusNotifierItem " + watcherC
 )
 
 // newFakeTray returns a tray on a fake bus as cfg says, with st set and calls
@@ -523,9 +525,11 @@ func TestTRAY07_AFailedRegistrationIsLoggedAndNotRepeated(t *testing.T) {
 		t.Errorf("the failed write is not logged:\n%s", log)
 	}
 	failWrite.Store(nil)
-	tr.follow(watcherOwner{owner: watcherB, seq: 3})
-	expectCall(t, f, registerWithB)
-	expectNoAutoStart(t, f, registerWithB)
+	// Another owner: a repeat that finds the same owner registers nothing
+	// (TRAY-05), so the recovery comes with a new one.
+	tr.follow(watcherOwner{owner: watcherC, seq: 3})
+	expectCall(t, f, registerWithC)
+	expectNoAutoStart(t, f, registerWithC)
 	tr.answered(answer(t, tr))
 	if logged(log, "tray icon registered") != 1 {
 		t.Errorf("not registered after the next owner change:\n%s", log)
@@ -640,6 +644,260 @@ func TestTRAY05_AReplyTakenAfterTheSessionEndedIsNotLogged(t *testing.T) {
 	if n := logged(log, "tray icon registered"); n != 0 {
 		t.Errorf("a reply taken after the session ended was logged (%d records):\n%s", n, log)
 	}
+}
+
+// One change signal cannot be written while the connection stays open: the
+// hosts may be out of date, and the retry timer sends every change signal of
+// the current status once the write goes through (TRAY-06, ADR 0053 §5).
+func TestTRAY06_AFailedAnnouncementIsRepeatedWithEverything(t *testing.T) {
+	failWrite := &atomic.Pointer[string]{}
+	tr, f, _ := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
+	if !tr.export() {
+		t.Fatal("not exported")
+	}
+	member := "NewIcon"
+	failWrite.Store(&member)
+	tr.show(trayMissing) // the first signal, NewIcon, cannot be written
+	if tr.retry == nil {
+		t.Fatal("no retry timer armed after a failed announcement")
+	}
+
+	// The timer's round sends everything of the current status, not the
+	// difference: a host may have read anything in between.
+	failWrite.Store(nil)
+	tr.retryTick()
+	for _, s := range []string{"NewStatus ", "NewIcon ", "NewAttentionIcon ", "NewTitle ", "NewToolTip "} {
+		expectCall(t, f, s)
+	}
+	if tr.announceDue || tr.retry != nil {
+		t.Errorf("announceDue=%v retry=%v after a whole round went through, want both clear", tr.announceDue, tr.retry)
+	}
+	expectNoCall(t, f)
+}
+
+// While the hosts may be out of date, the next status change announces
+// everything of the new status — also a change with no difference, and also
+// a return to the status that failed (OK → Problem fails → OK) (TRAY-06).
+func TestTRAY06_WhileOutOfDateEveryChangeAnnouncesEverything(t *testing.T) {
+	more := trayMissing
+	more.Text += "\nConfiguration reload rejected; previous configuration active"
+	for name, change := range map[string]struct{ from, to TrayStatus }{
+		"back to the old status": {trayRunning, trayRunning},
+		"a small difference":     {trayMissing, more},
+		"the same status again":  {trayOutage, trayOutage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failWrite := &atomic.Pointer[string]{}
+			tr, f, _ := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
+			if !tr.export() {
+				t.Fatal("not exported")
+			}
+			member := "NewIcon"
+			failWrite.Store(&member)
+			tr.show(trayOutage)
+			expectCall(t, f, "NewStatus ") // the round fails at NewIcon
+			failWrite.Store(nil)
+
+			// The change announces everything of the current status, not
+			// the difference to the one whose announcement failed: a host
+			// may have read anything in between. Also the same status
+			// again is announced, unchanged as it is (TRAY-06).
+			tr.show(change.to)
+			for _, s := range []string{"NewStatus ", "NewIcon ", "NewAttentionIcon ", "NewTitle ", "NewToolTip "} {
+				expectCall(t, f, s)
+			}
+			if tr.announceDue || tr.retry != nil {
+				t.Errorf("announceDue=%v retry=%v, want both clear", tr.announceDue, tr.retry)
+			}
+			expectNoCall(t, f)
+		})
+	}
+}
+
+// A failed announcement repairs while the write keeps failing: nothing goes
+// through, the retry timer stays armed, and nothing else is sent (TRAY-06).
+func TestTRAY06_AFailedAnnouncementKeepsTheTimerRunning(t *testing.T) {
+	failWrite := &atomic.Pointer[string]{}
+	tr, f, _ := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
+	if !tr.export() {
+		t.Fatal("not exported")
+	}
+	member := "NewIcon"
+	failWrite.Store(&member)
+	tr.show(trayMissing)
+	tr.retryTick() // the write still fails
+	tr.retryTick()
+	expectCall(t, f, "NewStatus ") // of the first failed round
+	expectCall(t, f, "NewStatus ") // of the second
+	expectNoCall(t, f)             // no round went through, and nothing else is sent
+	if !tr.announceDue || tr.retry == nil {
+		t.Error("the retry timer stopped while the announcement still fails")
+	}
+}
+
+// The owner-change match fails, a watcher that already runs still gets the
+// item, and a match that succeeds late asks the owner again, so a watcher
+// that took over meanwhile is registered with (TRAY-05, ADR 0053 §5).
+func TestTRAY05_AMatchThatSucceedsLateAsksTheOwnerAgain(t *testing.T) {
+	tr, f, _ := newFakeTray(t, fakeConfig{
+		owners: map[string]string{watcherName: watcherA},
+	}, trayRunning)
+	f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	if tr.retry == nil {
+		t.Fatal("no retry timer armed after a failed match")
+	}
+
+	// The match succeeds on the retry, and the owner is asked again: the
+	// watcher has been replaced meanwhile.
+	f.setOwner(watcherName, watcherB)
+	f.setErr("AddMatch", "")
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
+	if tr.retry != nil {
+		t.Error("the retry timer still runs with everything repaired")
+	}
+}
+
+// An owner question that fails is repeated, logged once, and never counts as
+// "no watcher" (TRAY-05, TRAY-07).
+func TestTRAY05_AFailedOwnerQuestionIsRepeatedAndIsNoAbsentWatcher(t *testing.T) {
+	tr, f, log := newFakeTray(t, fakeConfig{}, trayRunning)
+	f.setOwner(watcherName, "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	for _, part := range []string{
+		"tray icon registration failed", "error.type=tray_register_failed",
+		`exception.message="the owner of the status notifier watcher is unknown"`,
+	} {
+		if logged(log, part) != 1 {
+			t.Errorf("the log lacks one %q:\n%s", part, log)
+		}
+	}
+	if logged(log, "no status notifier watcher; tray icon waits") != 0 {
+		t.Errorf("a failed lookup counted as no watcher:\n%s", log)
+	}
+	if tr.retry == nil {
+		t.Fatal("no retry timer armed after a failed owner question")
+	}
+
+	// The repeat finds the watcher and registers; the failure record is
+	// not repeated.
+	f.setOwner(watcherName, watcherA)
+	tr.retryTick()
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	if logged(log, "the owner of the status notifier watcher is unknown") != 1 {
+		t.Errorf("the failure was logged again:\n%s", log)
+	}
+	if tr.retry != nil {
+		t.Error("the retry timer still runs with everything repaired")
+	}
+}
+
+// A repeat that finds the same owner registers nothing and drops no
+// registration that still waits for its answer; a registration that was
+// refused or did not answer is not tried again before the next owner change
+// or reconnect (TRAY-05, ADR 0053 §5).
+func TestTRAY05_ARepeatWithTheSameOwnerRegistersNothing(t *testing.T) {
+	tr, f, log := newFakeTray(t, fakeConfig{
+		owners: map[string]string{watcherName: watcherA},
+		gate:   map[string]chan struct{}{registerWithA: make(chan struct{})},
+	}, trayRunning)
+	f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA) // waiting for its answer
+
+	// The match succeeds on the retry; the owner question finds the same
+	// owner: nothing is registered again, and the pending registration is
+	// not dropped.
+	f.setErr("AddMatch", "")
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	f.mu.Lock()
+	close(f.cfg.gate[registerWithA])
+	f.mu.Unlock()
+	expectNoCall(t, f)
+	tr.answered(answer(t, tr))
+	if n := logged(log, "tray icon registered"); n != 1 {
+		t.Errorf("registered %d times, want once with the pending answer:\n%s", n, log)
+	}
+}
+
+// A failure that repeats is logged once until it succeeds or the connection
+// ends; after a repair, the next failure is a record of its own (TRAY-07).
+func TestTRAY07_AFailureThatRepeatsIsLoggedOnce(t *testing.T) {
+	tr, f, log := newFakeTray(t, fakeConfig{}, trayRunning)
+	f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	f.setOwner(watcherName, "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	tr.retryTick() // the match still fails: no owner is asked
+	expectCall(t, f, "AddMatch "+busName)
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	for _, text := range []string{
+		"changes of the status notifier watcher cannot be followed",
+		"the owner of the status notifier watcher is unknown",
+	} {
+		if n := logged(log, text); n != 1 {
+			t.Errorf("the failure %q was logged %d times, want once:\n%s", text, n, log)
+		}
+	}
+
+	// It succeeds; the next failure, if one comes, is a new record.
+	f.setErr("AddMatch", "")
+	f.setOwner(watcherName, watcherA)
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher() // the match fails again, after the repair
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName) // the same owner registers nothing
+	if n := logged(log, "changes of the status notifier watcher cannot be followed"); n != 2 {
+		t.Errorf("after a repair the next failure was logged %d times in all, want 2:\n%s", n, log)
+	}
+}
+
+// The retry timer stops when nothing is open, and at the end of the session
+// the retry records and sends nothing (TRAY-05, TRAY-06).
+func TestTRAY06_TheRetryStopsWhenAllIsWellAndAtTheEndOfTheSession(t *testing.T) {
+	tr, f, _ := newFakeTray(t, fakeConfig{owners: map[string]string{watcherName: watcherA}}, trayRunning)
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	if tr.retry != nil {
+		t.Error("the retry timer runs with everything working")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	tr2, f2, log2 := newFakeTrayIn(ctx, t, fakeConfig{}, trayRunning)
+	f2.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	tr2.findWatcher()
+	expectCall(t, f2, "AddMatch "+busName)
+	before := logged(log2, "tray icon registration failed")
+	cancel()
+	tr2.retryTick() // the session has ended: nothing is recorded or sent
+	if logged(log2, "tray icon registration failed") != before {
+		t.Errorf("the retry recorded something after the session ended:\n%s", log2)
+	}
+	expectNoCall(t, f2)
 }
 
 // Values set faster than the tray goroutine runs: only the last one is ever

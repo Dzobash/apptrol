@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took the controller back — unplugging it while Apptrol runs warns at once — or a
   configuration reload was rejected and the previous one still runs) or a problem (the
   audio server is unreachable for 2 seconds, or no valid configuration is loaded), and the
-  tooltip names every current reason. No menu (TRAY-01, TRAY-02,
+  tooltip names every current reason. The icon needs a desktop whose panel hosts a
+  StatusNotifierWatcher — GNOME needs the AppIndicator extension for it, and GNOME shows
+  no tooltip for tray icons. No menu (TRAY-01, TRAY-02,
   [ADR 0053](docs/adr/0053-status-tray-icon.md), #346).
 - Problem patterns on the controller's LEDs: a running light across S, M and R
   shows at once when no valid configuration is loaded, and a running light across

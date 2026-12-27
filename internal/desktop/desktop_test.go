@@ -683,7 +683,11 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		switch member {
 		case "AddMatch":
 			// The bus accepts a match rule with an empty reply, so the real
-			// session's subscriptions complete (DESK-02, #328).
+			// session's subscriptions complete (DESK-02, #328); errs can
+			// still answer an error for the tray's own match (TRAY-05).
+			if name, failing := f.cfg.errs["AddMatch"]; failing {
+				fail(name)
+			}
 		case "RegisterStatusNotifierItem":
 			if name, failing := f.cfg.errs[dest]; failing {
 				fail(name)
@@ -749,14 +753,18 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 			}
 			member, _ := call.Headers[dbus.FieldMember].Value().(string)
 			dest, _ := call.Headers[dbus.FieldDestination].Value().(string)
+			// The flags are recorded before the call is announced: a
+			// test that waited for it may read them at once (TRAY-05).
+			key := callKey(member, dest, call.Body)
+			f.mu.Lock()
+			f.flags[key] = call.Flags
+			f.mu.Unlock()
 			select {
 			case calls <- member + " " + dest:
 			case <-done:
 				return
 			}
-			key := callKey(member, dest, call.Body)
 			f.mu.Lock()
-			f.flags[key] = call.Flags
 			gate, gated := f.cfg.gate[key]
 			if !gated && member == "Get" && len(call.Body) >= 2 {
 				if prop, ok := call.Body[1].(string); ok {

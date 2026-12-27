@@ -276,6 +276,22 @@ re-registration (5); tray work off the event loop, with the shared-connection li
 
 ## Notes
 
+- 2026-12-27: review follow-up to section 5. A failed announcement, or a failed watcher
+  discovery (the `AddMatch` or the `GetNameOwner` of the ownership order), is now
+  repaired while the connection lives, by one retry timer in the tray goroutine, fixed
+  at 30 s, with an injectable clock for the tests: it runs only while something below is
+  open and stops when nothing is. While the announcement mark is open, every status
+  change — an unchanged status included — sends all change signals of the item for the
+  current published status, not the difference from the last one, because a host may
+  have read a status in between; the mark clears only when all were sent. The discovery
+  repeats what failed, in the fixed order (match first, the owner question again after a
+  match that succeeded late); a repeat that finds the same owner registers nothing and
+  drops no registration that still waits for its answer, and a failed owner lookup is
+  never an absent watcher. A failure that repeats logs its record once, until it
+  succeeds or the connection ends. A registration the watcher refused or did not answer
+  is still tried again only on the next owner change or reconnect, as section 5 says,
+  and no tray failure closes the shared connection. TRAY-05 and TRAY-06 carry these
+  rules now; `internal/desktop` tests them on the fake bus with the injected clock.
 - 2026-12-27: step 2 is built. The service's part: the 5 s controller grace as one
   timer channel in the event loop (`Options.ControllerGrace`, zero: 5 s, so tests run
   fast), the rejected-reload flag raised only while a valid configuration runs and

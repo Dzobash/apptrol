@@ -1079,7 +1079,17 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   ```
   Before an answer to a registration counts, the slot is looked at: a success from a
   former owner is dropped. A failed registration is logged at debug and tried again only
-  on the next owner change or reconnect. No tray failure ends the session. **Known
+  on the next owner change or reconnect. A failed announcement or a failed watcher
+  discovery is repaired while the connection lives, by one 30 s retry timer in the tray
+  goroutine: while something is open, every status change — an unchanged status
+  included — sends all signals of the item for the current status, because a host may
+  have read one in between, and the failed match or owner question is asked again in the
+  fixed order (match first, and the owner again after a late match); a repeat that
+  finds the same watcher owner registers nothing and drops no registration that still
+  waits for its answer, a failed lookup never counts as "no watcher", a failure that
+  repeats logs its record once until it succeeds or the connection ends, and the timer
+  stops when nothing is open and at the end of the session (TRAY-05, TRAY-06).
+  No tray failure ends the session. **Known
   limit:** godbus sends under one lock, so a stalled bus socket blocks a tray write and
   every other write behind it, media commands and shutdown included (TRAY-06, ADR 0053).
 
@@ -1425,12 +1435,18 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   `SetOutputMute`, a `device = "default"` slider following a default change; the Status line
   through every state, active solo and both playback signals, only changes sent,
   and the flush at shutdown (SVC-13).
-  The tray icon runs under fake clocks (`testing/synctest`): the first status at start,
-  the start grace and its expiry alone, a connect during the grace, a `Resync` that must
+  The tray icon's timing rules run under a fake clock (`testing/synctest`, with a short
+  injected grace): the first status at start, also without any other event, the start
+  grace and its expiry alone, a connect during the grace, a `Resync` that must
   not end it, release and take with only the newest grace timer counting, the unplug at
-  once, every failed reload (invalid, removed, unreadable) and the good one that clears
-  it, the no-configuration Problem, the audio outage when due and its snapshot, the
-  level-change records, and a nil Desktop (TRAY-02, TRAY-07).
+  once, the default grace of 5 s, a stale connect after a release, a failed reload
+  during each grace, the audio outage when due and its snapshot, the
+  level-change records, and a nil Desktop. Two reload tests use real time instead of a
+  fake clock, with the harness's short watcher and save delays and `eventually`
+  polling: every failed reload (invalid, removed, unreadable) and the good one that
+  clears it, and the no-configuration Problem that a failed reload adds nothing to and
+  a valid file clears; their tray history is checked only after a later reload event is
+  fully handled, so no check races the loop (TRAY-02, TRAY-07).
   Output mute tests also cover persistence, outside mute on sliders and knobs,
   re-plug, conflicting matches and ownership transfer.
 - `systemd`: the Status line reaches a unix datagram socket given as `NOTIFY_SOCKET`
@@ -1481,7 +1497,9 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   the tray icon with a fake watcher: late, replaced, silent and refusing watchers, a bus
   restart, and reads while the status changes (TRAY-01, TRAY-05 to TRAY-07). The order of
   owner changes and answers is unit-tested on a fake bus that sends them in a fixed
-  order, without sleeps (QA-11).
+  order, without sleeps (QA-11); the tray's reply deadlines and its 30 s retry timer
+  are injected hooks, so those unit tests also run without real waits, on a fake clock
+  only for the deadlines the test fires itself.
 - `session`: the same private bus stands in for the system bus, with a fake logind that
   sends the sleep signal and offers a user and a graphical session: wake-ups and their
   repeats, a signal from another program, lock, unlock, another session in front, no

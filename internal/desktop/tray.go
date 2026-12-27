@@ -33,6 +33,11 @@ const (
 
 	// noMenu is the path both hosts take as "no menu"; no object is there.
 	noMenu = dbus.ObjectPath("/NO_DBUSMENU")
+
+	// retryDelay is how long the tray goroutine waits before it repeats a
+	// failed announcement or a failed watcher discovery, for as long as the
+	// connection lives (TRAY-05, TRAY-06, ADR 0053 §5).
+	retryDelay = 30 * time.Second
 )
 
 // TrayLevel is the tray icon's level: what a glance tells the owner about
@@ -187,6 +192,18 @@ func traySignals(old, st TrayStatus) []traySignal {
 		out = append(out, traySignal{name: "NewToolTip"})
 	}
 	return out
+}
+
+// trayAllSignals is every change signal of the item for st, sent while the
+// hosts may be out of date because an announcement failed: a host may have
+// read anything in between, so the full set is sent, never a difference
+// (TRAY-06, ADR 0053 §5).
+func trayAllSignals(st TrayStatus) []traySignal {
+	return []traySignal{
+		{"NewStatus", []any{st.Level.itemStatus()}},
+		{name: "NewIcon"}, {name: "NewAttentionIcon"},
+		{name: "NewTitle"}, {name: "NewToolTip"},
+	}
 }
 
 // trayMethods are the item's methods: hosts call them on a click or the wheel,
@@ -345,6 +362,18 @@ type tray struct {
 	// withTimeout is context.WithTimeout; tests that hold back an answer
 	// replace it, so their order does not depend on time (QA-11).
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+
+	// What a failed retry repairs, all on one timer (TRAY-05, TRAY-06,
+	// ADR 0053 §5): announceDue — a change signal could not be sent, so the
+	// hosts may be out of date; matchFailed — the owner-change match is not
+	// in place; ownerFailed — the owner question failed and must be asked
+	// again. retry is the one timer's channel, nil while nothing is open;
+	// retryAfter is time.After, replaced by the tests (QA-11).
+	announceDue bool
+	matchFailed bool
+	ownerFailed bool
+	retry       <-chan time.Time
+	retryAfter  func(time.Duration) <-chan time.Time
 }
 
 // startTray starts the tray goroutine for one connection. stop asks it to end;
@@ -365,7 +394,8 @@ func (b *Bus) startTray(ctx context.Context, conn *dbus.Conn, signals *signalQue
 }
 
 func newTray(ctx context.Context, b *Bus, conn *dbus.Conn, signals *signalQueue) *tray {
-	return &tray{b: b, conn: conn, signals: signals, ctx: ctx, withTimeout: context.WithTimeout}
+	return &tray{b: b, conn: conn, signals: signals, ctx: ctx,
+		withTimeout: context.WithTimeout, retryAfter: time.After}
 }
 
 // run exports and registers the item, then follows the status and the watcher
@@ -401,6 +431,8 @@ func (t *tray) run() {
 			t.follow(t.signals.takeWatcher())
 		case call := <-t.reply:
 			t.answered(call)
+		case <-t.retry:
+			t.retryTick()
 		}
 	}
 }
@@ -439,19 +471,40 @@ func (t *tray) publish(st TrayStatus) {
 // row, only the last one is seen here and nothing changes, and a host that had
 // read Problem in between would keep it, as no signal follows (TRAY-06).
 //
-// A signal that cannot be sent is not tried again: the write failed on the
-// connection itself, and hosts read everything again after the reconnect.
+// While an announcement failed, every change signal of the item is sent for
+// the current status — also without a change — until one whole round of them
+// went through: a host may have read anything in between, so a difference
+// would be wrong (TRAY-06, ADR 0053 §5).
 func (t *tray) show(st TrayStatus) {
 	old := t.shown
-	if st == old {
+	if st == old && !t.announceDue {
 		return
 	}
-	t.publish(st)
-	for _, s := range traySignals(old, st) {
+	if st != old {
+		t.publish(st)
+	}
+	var signals []traySignal
+	if t.announceDue {
+		signals = trayAllSignals(st)
+	} else {
+		signals = traySignals(old, st)
+	}
+	t.sendSignals(signals)
+}
+
+// sendSignals sends the item's change signals and remembers, when one of
+// them could not be sent, that the hosts may be out of date: the one retry
+// timer then sends them all again (TRAY-06).
+func (t *tray) sendSignals(signals []traySignal) {
+	for _, s := range signals {
 		if t.conn.Emit(trayPath, ifaceTray+"."+s.name, s.args...) != nil {
+			t.announceDue = true
+			t.armRetry()
 			return
 		}
 	}
+	t.announceDue = false
+	t.armRetry()
 }
 
 // findWatcher asks who owns the watcher's name. The match comes first, so an
@@ -465,38 +518,103 @@ func (t *tray) show(st TrayStatus) {
 //	answer A number 5  ─┐
 //	A → B    number 7  ─┴► 7 is newer: register with B, never call A
 func (t *tray) findWatcher() {
+	t.addMatch()
+	// Also when the match failed: a watcher that already runs can still
+	// show the icon (TRAY-05).
+	t.askOwner()
+}
+
+// addMatch adds the owner-change match. A failure is logged once and left to
+// the one retry timer, which repeats it for as long as the connection lives
+// (TRAY-05).
+func (t *tray) addMatch() {
 	ctx, cancel := t.withTimeout(t.ctx, callTimeout)
 	err := t.conn.AddMatchSignalContext(ctx,
 		dbus.WithMatchSender(busName), dbus.WithMatchInterface(busName), dbus.WithMatchMember("NameOwnerChanged"),
 		dbus.WithMatchArg(0, watcherName))
 	cancel()
-	if err != nil {
-		// Go on: a watcher that already runs can still show the icon.
+	if err == nil {
+		t.matchFailed = false
+		t.armRetry()
+		return
+	}
+	if !t.matchFailed { // once until it succeeds (TRAY-07)
 		t.failed(errTrayMatch)
 	}
-	ctx, cancel = t.withTimeout(t.ctx, callTimeout)
-	owner, seq, err := askOwner(ctx, t.conn, watcherName)
-	cancel()
-	answer := watcherOwner{owner: owner, seq: seq}
-	if err != nil && errorName(err) != "org.freedesktop.DBus.Error.NameHasNoOwner" {
-		answer = watcherOwner{}
-		t.failed(errTrayOwner)
-	}
-	t.follow(answer, t.signals.takeWatcher())
+	t.matchFailed = true
+	t.armRetry()
 }
 
-// follow acts on the newest of told, if it is newer than what the tray already
-// knew, and reports whether it was: it registers with the new owner, or waits
-// for one. Either way an unanswered registration no longer counts (TRAY-05,
-// ADR 0053 §5).
+// askOwner asks who owns the watcher's name. NameHasNoOwner is an answer —
+// there is no watcher — not a failure; a real failure is logged once and
+// left to the one retry timer, and never counts as "no watcher" (TRAY-05).
+func (t *tray) askOwner() {
+	ctx, cancel := t.withTimeout(t.ctx, callTimeout)
+	owner, seq, err := askOwner(ctx, t.conn, watcherName)
+	cancel()
+	if err == nil || errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" {
+		t.ownerFailed = false
+		t.armRetry()
+		t.follow(watcherOwner{owner: owner, seq: seq}, t.signals.takeWatcher())
+		return
+	}
+	if !t.ownerFailed { // once until it succeeds (TRAY-07)
+		t.failed(errTrayOwner)
+	}
+	t.ownerFailed = true
+	t.armRetry()
+}
+
+// armRetry arms the one retry timer while anything is open — a failed
+// announcement, match or owner question — and stops it when nothing is
+// (TRAY-05, TRAY-06).
+func (t *tray) armRetry() {
+	if t.announceDue || t.matchFailed || t.ownerFailed {
+		if t.retry == nil {
+			t.retry = t.retryAfter(retryDelay)
+		}
+		return
+	}
+	t.retry = nil
+}
+
+// retryTick repeats what failed on this connection, once the retry timer
+// fired: the item's change signals, the owner-change match, the owner
+// question. The discovery keeps its order — match first, then the owner
+// question, asked again after a match that succeeded late — and a
+// registration that was refused or did not answer is not tried again before
+// the next owner change or reconnect (TRAY-05, TRAY-06, ADR 0053 §5).
+func (t *tray) retryTick() {
+	t.retry = nil
+	if t.announceDue {
+		t.sendSignals(trayAllSignals(t.shown))
+	}
+	matchWasFailed := t.matchFailed
+	if t.matchFailed {
+		t.addMatch()
+	}
+	if !t.matchFailed && (t.ownerFailed || matchWasFailed) {
+		t.askOwner()
+	}
+}
+
+// follow acts on the newest of told, if it is newer than what the tray
+// already knew, and reports whether the owner changed: it registers with the
+// new owner, or waits for one. The same owner again — an answer repeated by
+// the retry, or a change that came back — registers nothing and drops no
+// registration that still waits for its answer (TRAY-05, ADR 0053 §5).
 func (t *tray) follow(told ...watcherOwner) bool {
-	known := t.seen.seq
+	known := t.seen
 	for _, w := range told {
 		if w.seq > t.seen.seq {
 			t.seen = w
 		}
 	}
-	if t.seen.seq == known {
+	if known.seq != 0 && t.seen.owner == known.owner {
+		// The newest word, but the same owner: nothing to do. Its number
+		// is kept, so a change older than it does not count later. A word
+		// with no number yet is the first one: it counts, also when it
+		// says there is no watcher.
 		return false
 	}
 	t.dropRegistration()
