@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Problem patterns on the controller's LEDs: a running light across S, M and R
+  shows at once when no valid configuration is loaded, and a running light across
+  M and R starts once an audio server outage has lasted two seconds (the missing
+  configuration wins over the lost audio server, each pattern ends at once when
+  its problem clears, and microphone columns are never covered) (LED-05, LED-11,
+  LED-12, ADR 0051, #100).
 - Marker Set blinks R three times to show the player the media keys control, or
   blinks ▶ when there is no R for that player. This is the new default for every
   configuration that does not set `marker_set`, where Marker Set did nothing before;

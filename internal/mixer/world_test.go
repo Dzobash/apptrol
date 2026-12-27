@@ -16,24 +16,31 @@ type world struct {
 	t *testing.T
 	m *Mixer
 
-	streamVol  map[uint32]float64
-	streamMute map[uint32]bool
-	devVol     map[string]float64
-	devMute    map[string]bool
-	outVol     map[string]float64 // output devices' volume (OUT-01)
-	outMute    map[string]bool    // output devices' mute (OUT-06)
-	released   []string           // output devices released (ReleaseOutput), in order
-	kept       []string           // output devices kept (KeepOutput), in order
-	forgot     []string           // output volumes no longer defended (ForgetOutputVolume), in order
-	leds       map[LED]bool
-	ledBase    map[LED]bool
-	saves      int
-	notices    []Notice
-	commands   []PlayerCommand // media player commands sent
-	launched   []LaunchApp     // apps started
-	holds      []After         // pause delays the service was asked to run
-	controller []Action        // ReleaseController and TakeController, in order
-	last       []Action        // actions of the most recent event
+	streamVol    map[uint32]float64
+	streamMute   map[uint32]bool
+	devVol       map[string]float64
+	devMute      map[string]bool
+	outVol       map[string]float64 // output devices' volume (OUT-01)
+	outMute      map[string]bool    // output devices' mute (OUT-06)
+	released     []string           // output devices released (ReleaseOutput), in order
+	kept         []string           // output devices kept (KeepOutput), in order
+	forgot       []string           // output volumes no longer defended (ForgetOutputVolume), in order
+	leds         map[LED]bool
+	ledBase      map[LED]bool
+	patterns     map[LED]leds.Pattern // the underlying pattern of each LED
+	saves        int
+	notices      []Notice
+	commands     []PlayerCommand // media player commands sent
+	launched     []LaunchApp     // apps started
+	holds        []After         // pause delays the service was asked to run
+	controller   []Action        // ReleaseController and TakeController, in order
+	last         []Action        // actions of the most recent event
+	endedAnswers []EndLEDAnswer  // answer ends the mixer asked for, in order
+
+	// The world's own simple outage model (LED-12): the server was lost and
+	// no snapshot followed, and its newest timer elapsed.
+	audioLost bool
+	outageDue bool
 }
 
 // Standard test setup: the example layout.
@@ -80,7 +87,15 @@ func newWorld(t *testing.T, setup Setup, saved State) *world {
 		devVol: map[string]float64{}, devMute: map[string]bool{}, outVol: map[string]float64{},
 		leds: map[LED]bool{}, ledBase: map[LED]bool{}, outMute: map[string]bool{},
 	}
+	w.init()
 	return w
+}
+
+// init makes the map every world needs besides the mixer's.
+func (w *world) init() {
+	if w.patterns == nil {
+		w.patterns = map[LED]leds.Pattern{}
+	}
 }
 
 // started: a world with the controller connected and the usual streams playing.
@@ -95,9 +110,20 @@ func started(t *testing.T) *world {
 func (w *world) do(evs ...Event) *world {
 	w.t.Helper()
 	w.last = nil
+	w.init()
 	for _, ev := range evs {
+		wasLost := w.audioLost
 		w.forgetGone(ev)
 		w.apply(w.m.Handle(ev))
+		if _, ok := ev.(AudioLost); ok && wasLost {
+			// A further AudioLost in the same outage changes nothing: it
+			// must not start another wait (LED-12, ADR 0051 section 4).
+			for _, a := range w.last {
+				if h, ok := a.(After); ok && h.Reason == WaitAudio {
+					w.t.Fatalf("a further AudioLost in one outage started %v", h)
+				}
+			}
+		}
 	}
 	return w
 }
@@ -148,9 +174,12 @@ func (w *world) apply(acts []Action) {
 		case SetLED:
 			w.ledBase[a.LED] = a.Pattern == leds.On
 			w.leds[a.LED] = w.ledBase[a.LED]
+			w.patterns[a.LED] = a.Pattern
 		case ResendLEDs:
 			maps.Copy(w.leds, w.ledBase)
-		case StartLEDAnswer, EndLEDAnswer:
+		case EndLEDAnswer:
+			w.endedAnswers = append(w.endedAnswers, a)
+		case StartLEDAnswer:
 			// Answer frames are tested in the driver and service.
 		case StateChanged:
 			w.saves++
@@ -218,8 +247,25 @@ func (w *world) forgetGone(ev Event) {
 				delete(w.outVol, n)
 			}
 		}
+		w.audioLost, w.outageDue = false, false // the snapshot closes the outage (LED-12)
 	case StreamMuteChanged: // someone else changed it on the server (MUTE-07)
 		w.streamMute[e.ID] = e.Muted
+	case AudioLost: // the world's own outage model (LED-12)
+		w.audioLost = true
+	case Elapsed:
+		// The outage is due once the newest audio timer elapsed while the
+		// server was lost; an older timer never makes it due.
+		if e.Reason == WaitAudio && w.audioLost {
+			var seq uint64
+			for _, h := range w.holds {
+				if h.Reason == WaitAudio {
+					seq = h.Seq
+				}
+			}
+			if e.Seq == seq {
+				w.outageDue = true
+			}
+		}
 	case StreamVolumeChanged: // the stream now has this volume (PRIO-02, INPUT-04)
 		w.streamVol[e.ID] = e.Volume
 	case DeviceMuteChanged:

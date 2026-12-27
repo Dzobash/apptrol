@@ -64,6 +64,18 @@ type Mixer struct {
 	front          SeatChanged            // whose session is in front at the seat (SVC-08, ADR 0029)
 	released       bool                   // the controller was let go for another user (SVC-09)
 	keptAtLogin    bool                   // the login screen is in front with "keep": nothing changes (SVC-10)
+	// outageDue: the audio outage opened by the first AudioLost has lasted
+	// 2 s without an AudioSnapshot (LED-12, ADR 0051 section 4).
+	outageDue bool
+	// problemShown is the problem pattern the column LEDs show (LED-11,
+	// LED-12, ADR 0051 section 3); problemLogged is the problem whose start
+	// record is still open, and hiddenCovered and hiddenNoColumn say the
+	// not-visible record of that reason was already written for the current
+	// outage (ADR 0051 section 9).
+	problemShown   problem
+	problemLogged  problem
+	hiddenCovered  bool
+	hiddenNoColumn bool
 	// waiting is the saved state, kept unchanged while no valid configuration
 	// is loaded and applied with the first one; nil once applied (STATE-08,
 	// ADR 0025).
@@ -340,6 +352,10 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.endHeld(&a, "controller_disconnected", func(LED) bool { return true })
 		m.applyChange(&a, before, Control{})
 	case AudioSnapshot:
+		// Any snapshot means connected: it ends the outage, its wait and its
+		// pattern (LED-12, ADR 0051 section 4).
+		m.endWait(audioWait)
+		m.outageDue = false
 		m.audioSnapshot(&a, e)
 		m.audioState = audioKnown
 		m.updateSoloFeedback(&a)
@@ -348,8 +364,12 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.syncLEDs(&a, true)
 	case AudioLost:
 		if m.audioState != audioLost {
+			// The first AudioLost opens the outage; later ones before a
+			// snapshot change nothing (LED-12, ADR 0051 section 4).
 			m.audioState = audioLost
+			m.after(&a, audioWait)
 			m.updateSoloFeedback(&a)
+			m.syncLEDs(&a, false)
 		}
 	case StreamAdded:
 		m.streamAdded(&a, e.Stream, e.Volume, e.VolumeKnown, false, nil)
@@ -1009,7 +1029,10 @@ func sortedLEDs(set map[LED]bool) []LED {
 
 // ---- LEDs --------------------------------------------------------------------
 
-// ledStates computes every LED (LED-01 … LED-06).
+// ledStates computes the one pattern of every LED (LED-01 … LED-06), with a
+// problem pattern over the columns that are not microphone columns (LED-11,
+// LED-12, ADR 0051 section 3). Short answers lie above these; the LED driver
+// draws them.
 func (m *Mixer) ledStates() []SetLED {
 	var out []SetLED
 	for col := 1; col <= NumColumns; col++ {
@@ -1040,10 +1063,20 @@ func (m *Mixer) ledStates() []SetLED {
 				r = m.rLit(col, id)
 			}
 		}
+		mp, rp := leds.Steady(mu), leds.Steady(r) // LED-03
+		if !m.isInputColumn(col) {
+			// Microphone columns are never covered (LED-04, ADR 0051 section 3).
+			switch m.problemShown {
+			case problemConfig:
+				s, mp, rp = leds.Running(col), leds.Running(col), leds.Running(col)
+			case problemAudio:
+				s, mp, rp = leds.Off, leds.Running(col), leds.Running(col)
+			}
+		}
 		out = append(out,
 			SetLED{LED{Button: ButtonS, Column: col}, s},
-			SetLED{LED{Button: ButtonM, Column: col}, leds.Steady(mu)},
-			SetLED{LED{Button: ButtonR, Column: col}, leds.Steady(r)}) // LED-03
+			SetLED{LED{Button: ButtonM, Column: col}, mp},
+			SetLED{LED{Button: ButtonR, Column: col}, rp}) // LED-03
 	}
 	for _, t := range AllTransport {
 		on := t == Play && m.mediaKeyPlaying()                        // ▶ lit while the media-key player plays
@@ -1055,6 +1088,7 @@ func (m *Mixer) ledStates() []SetLED {
 // syncLEDs sends changes to the underlying patterns and requests a fresh
 // write of the whole rendered frame on a re-send (LED-07, LED-09).
 func (m *Mixer) syncLEDs(a *actions, resend bool) {
+	m.updateProblem(a)
 	for _, l := range m.ledStates() {
 		if prev, ok := m.ledPatterns[l.LED]; ok && prev == l.Pattern {
 			continue
@@ -1455,6 +1489,10 @@ func contains(m map[string]string, v string) bool {
 func (m *Mixer) configChanged(a *actions, s Setup) {
 	old := m.setup.Assignments
 	oldControlOf := m.controlOf
+	var wasInput [NumColumns + 1]bool
+	for col := 1; col <= NumColumns; col++ {
+		wasInput[col] = m.isInputColumn(col)
+	}
 	talkBefore := m.talkOver()
 	oldModes := map[LED]Mode{} // modes of held buttons
 	for b := range m.held {
@@ -1465,6 +1503,13 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 		oldMax[id] = m.maxVolume(id)
 	}
 	m.setSetup(s)
+	for col := 1; col <= NumColumns; col++ {
+		if !wasInput[col] && m.isInputColumn(col) {
+			// No short answer on a microphone column; the mixer cannot know
+			// whether one still runs there (LED-11, ADR 0051 section 1).
+			a.add(EndLEDAnswer{Column: col})
+		}
+	}
 	// A held state ends when its button's mode or its column's input changes (INPUT-07).
 	m.endHeld(a, "config_changed", func(b LED) bool {
 		c := Control{Slider, b.Column}

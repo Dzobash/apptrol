@@ -104,9 +104,11 @@ Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spoti
 | 2 | [TC-MEDIA-002](cases/media.md#tc-media-002--seeking-a-browser-video-with-the-mouse-does-not-blink-r-and-) | `browser-player` |
 | 3 | [TC-MEDIA-003](cases/media.md#tc-media-003--r-on-an-output-with-a-player-list-plays-and-pauses-that-player) | `output-player` |
 | 4 | [TC-MEDIA-006](cases/media.md#tc-media-006--marker-set-identifies-the-media-key-player-with-three-blinks) | `browser-player` |
+| 5 | [TC-LED-002](cases/led.md#tc-led-002--without-a-valid-configuration-a-running-light-crosses-s-m-and-r) | `broken` (reloaded in place with `two-apps.toml`) |
+| 6 | [TC-LED-003](cases/led.md#tc-led-003--two-seconds-without-the-audio-server-run-a-light-on-m-and-r-never-on-the-microphone) | `full-layout` |
 
 > **Planned 0.4.0 slots** — reserved, not yet cases (no `TC-` ids until the features land):
-> #100 problem LEDs, #31 the on-screen display on KDE & GNOME.
+> #31 the on-screen display on KDE & GNOME.
 
 ## Pass 4 — One combined session pass (Status, launchers, lock screen, suspend & Switch User)
 

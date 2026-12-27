@@ -282,3 +282,80 @@ func TestSVC05_FailedLEDWritesBackOff(t *testing.T) {
 		}
 	})
 }
+
+// The running light moves from column 1 to 8, one tick each, then stays dark
+// for four ticks, on the shared grid; a microphone column's LEDs keep their
+// own pattern (LED-10, LED-12, ADR 0051 section 2).
+func TestLED12_RunningLightCrossesTheColumnsOnTheGrid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		for col := 1; col <= 8; col++ {
+			p := Running(col)
+			if col == 3 {
+				p = On // a microphone column shows LED-04
+			}
+			d.Set("M"+string(rune('0'+col)), p)
+		}
+		d.Draw()
+		wantWrites(t, &writes, write{"M1", true}, write{"M2", false}, write{"M3", true}, write{"M4", false},
+			write{"M5", false}, write{"M6", false}, write{"M7", false}, write{"M8", false})
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"M1", false}, write{"M2", true})
+		drawAfter(t, d, step)
+		wantWrites(t, &writes, write{"M2", false}) // column 3 is not part of it
+		for col := 4; col <= 8; col++ {
+			drawAfter(t, d, step)
+			prev := "M" + string(rune('0'+col-1))
+			if col == 4 {
+				wantWrites(t, &writes, write{"M4", true})
+				continue
+			}
+			wantWrites(t, &writes, write{prev, false}, write{"M" + string(rune('0'+col)), true})
+		}
+		drawAfter(t, d, step) // tick 8: the four dark ticks start
+		wantWrites(t, &writes, write{"M8", false})
+		for range 3 {
+			drawAfter(t, d, step)
+			wantWrites(t, &writes)
+		}
+		drawAfter(t, d, step) // tick 12: column 1 again
+		wantWrites(t, &writes, write{"M1", true})
+	})
+}
+
+func TestLED12_RunningPatternColumns(t *testing.T) {
+	for col := 1; col <= 8; col++ {
+		if got := Running(col).RunningColumn(); got != col {
+			t.Errorf("Running(%d).RunningColumn() = %d", col, got)
+		}
+	}
+	for _, p := range []Pattern{Off, On, Blink} {
+		if p.RunningColumn() != 0 {
+			t.Errorf("%v reported as a running step", p)
+		}
+	}
+	if Running(0) != Off || Running(9) != Off {
+		t.Error("a column outside 1–8 must not run")
+	}
+}
+
+// A column that becomes a microphone column ends an answer on its LEDs only
+// (LED-11, ADR 0051 section 1).
+func TestLED11_EndAnswerOnEndsOnlyAMatchingAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []write
+		d := recordingDriver(&writes)
+		d.Set("R2", Off)
+		d.StartAnswer("R2", Triple)
+		d.Draw()
+		wantWrites(t, &writes, write{"R2", true})
+		d.EndAnswerOn(func(led string) bool { return led == "R5" })
+		d.Draw()
+		wantWrites(t, &writes) // still answering on R2
+		d.EndAnswerOn(func(led string) bool { return led == "R2" })
+		d.Draw()
+		wantWrites(t, &writes, write{"R2", false})
+		d.EndAnswerOn(func(string) bool { t.Error("asked without an answer"); return true })
+	})
+}

@@ -65,6 +65,9 @@ const (
 	KeySoloAppState       = "apptrol.solo.app_state"       // paused or not_running
 	KeySoloPlayerEvidence = "apptrol.solo.player_evidence" // what was reported about a missing player
 
+	KeyProblem    = "apptrol.problem"     // a problem the LEDs show: config_invalid or audio_server_lost (LED-12, ADR 0051)
+	KeyLEDPattern = "apptrol.led_pattern" // the problem's pattern: running_light_smr or running_light_mr (ADR 0051)
+
 	KeyStreamID   = "apptrol.stream.id"       // the audio server's stream index
 	KeyStreamName = "apptrol.stream.app_name" // the stream's application.name
 
