@@ -116,13 +116,17 @@ cancel-back check for `at_login_screen = "release"`).
 
 | Order | Case | Fixture / session |
 |---|---|---|
-| 1 | [TC-SVC-001](cases/svc.md#tc-svc-001--the-status-line-starts-with-the-version-and-says-what-apptrol-is-doing) *(non-Switch-User steps; Switch-User step runs in Order 6)* | `two-apps` |
+| 1 | [TC-SVC-001](cases/svc.md#tc-svc-001--the-status-line-starts-with-the-version-and-says-what-apptrol-is-doing) *(non-Switch-User steps; Switch-User step runs in Order 9)* | `two-apps` |
 | 2 | [TC-SVC-003](cases/svc.md#tc-svc-003--the-status-line-names-an-active-solo) | `two-apps`, tones via `--tone a` / `--tone off` |
-| 3 | [TC-LAUNCH-005](cases/launch.md#tc-launch-005--app-and-command-launchers-start-survive-a-service-restart-and-if_running--skip-skips-a-running-app) | `full-layout` |
-| 4 | [TC-LAUNCH-006](cases/launch.md#tc-launch-006--the-lock-screen-blocks-normal-launchers-and-allows-when_locked--true) | `full-layout`, lock screen |
-| 5 | [TC-LED-001](cases/led.md#tc-led-001--waking-from-suspend-or-hibernate-resends-every-led-within-5-seconds) | `full-layout`, suspend/hibernate |
-| 6 | **Combined Switch-User pass:** [TC-SVC-004](cases/svc.md#tc-svc-004--one-combined-multi-user-and-login-screen-pass-switch-user-at_login_screen-and-an-optional-ssh-second-user) + [TC-MEDIA-001](cases/media.md#tc-media-001--at-the-login-screen-after-switch-user-the-media-buttons-send-nothing) + TC-SVC-001's Switch-User step | `minimal --tone a`, second user account |
-| 7 | Optional: the KDE Discover GUI glance of [TC-NFR-001](cases/nfr.md#tc-nfr-001--the-debian-package-includes-descriptive-text-copyright-and-licenses) | the installed candidate |
+| 3 | The KDE tray icon cases: [TC-TRAY-001](cases/tray.md#tc-tray-001--starting-on-kde-plasma-shows-the-normal-icon-with-the-tooltip-running-clicking-it-does-nothing-a-panel-restart-brings-it-back), [TC-TRAY-002](cases/tray.md#tc-tray-002--a-controller-that-is-missing-at-start-shows-the-warning-icon-only-after-5-seconds-plugging-it-in-returns-the-normal-icon), [TC-TRAY-003](cases/tray.md#tc-tray-003--unplugging-the-controller-while-apptrol-runs-shows-the-warning-icon-at-once), [TC-TRAY-004](cases/tray.md#tc-tray-004--a-rejected-configuration-reload-shows-the-warning-icon-until-a-good-reload-succeeds), [TC-TRAY-006](cases/tray.md#tc-tray-006--a-stopped-audio-server-shows-the-problem-icon-after-about-2-seconds-and-the-normal-icon-returns-when-the-server-returns), [TC-TRAY-007](cases/tray.md#tc-tray-007--with-a-problem-and-a-warning-at-once-the-tooltip-lists-the-problem-line-first), [TC-TRAY-008](cases/tray.md#tc-tray-008--the-warning-icon-and-the-problem-icon-are-told-apart-by-shape-at-the-panels-normal-icon-size-on-a-light-and-on-a-dark-theme) | `two-apps`; TC-TRAY-008 switches the desktop theme and stops the audio server, restoring both at the end |
+| 4 | [TC-TRAY-005](cases/tray.md#tc-tray-005--starting-with-no-valid-configuration-shows-the-problem-icon-correcting-the-file-in-place-returns-the-normal-icon) | `broken`, corrected in place to `two-apps` |
+| 5 | [TC-TRAY-010](cases/tray.md#tc-tray-010--a-watcher-restart-while-apptrol-runs-brings-the-icon-back) | `two-apps`, plasma-kded restart |
+| 6 | [TC-LAUNCH-005](cases/launch.md#tc-launch-005--app-and-command-launchers-start-survive-a-service-restart-and-if_running--skip-skips-a-running-app) | `full-layout` |
+| 7 | [TC-LAUNCH-006](cases/launch.md#tc-launch-006--the-lock-screen-blocks-normal-launchers-and-allows-when_locked--true) | `full-layout`, lock screen |
+| 8 | [TC-LED-001](cases/led.md#tc-led-001--waking-from-suspend-or-hibernate-resends-every-led-within-5-seconds) | `full-layout`, suspend/hibernate |
+| 9 | **Combined Switch-User pass:** [TC-SVC-004](cases/svc.md#tc-svc-004--one-combined-multi-user-and-login-screen-pass-switch-user-at_login_screen-and-an-optional-ssh-second-user) + [TC-MEDIA-001](cases/media.md#tc-media-001--at-the-login-screen-after-switch-user-the-media-buttons-send-nothing) + TC-SVC-001's Switch-User step + [TC-TRAY-011](cases/tray.md#tc-tray-011--switching-to-another-user-and-back-shows-no-warning-for-a-released-controller-then-the-5-second-grace) | `minimal --tone a`, second user account |
+| 10 | [TC-TRAY-009](cases/tray.md#tc-tray-009--on-gnome-the-icon-with-the-appindicator-extension-and-nothing-breaks-without-it) | `minimal --tone a`, the GNOME virtual machine (mpv installed), with and without the AppIndicator extension |
+| 11 | Optional: the KDE Discover GUI glance of [TC-NFR-001](cases/nfr.md#tc-nfr-001--the-debian-package-includes-descriptive-text-copyright-and-licenses) | the installed candidate |
 
 ## Pass 5 — Exploratory session (30 min) and restore
 

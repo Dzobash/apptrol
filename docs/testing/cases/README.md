@@ -111,6 +111,7 @@ leave audio muted or too loud come first.
 | NFR | [nfr.md](nfr.md) | Package descriptions, copyright and license texts |
 | QA | [qa.md](qa.md) | Agent permissions, container restrictions, audit records and real systemd checks |
 | OUT | [out.md](out.md) | Output devices: listing, volume, the default output, M, S and R on output columns *(Phase 1.6)* |
+| TRAY | [tray.md](tray.md) | The status tray icon on KDE Plasma and on GNOME with the AppIndicator extension *(Phase 1.7, planned for 0.4.0)* |
 
 Every row of the old hardware checklist (`H-00` to `H-54` in `docs/testing.md`) is now a
 case in one of these files — find it by its `Was: H-…` line. A release runs the cases in
