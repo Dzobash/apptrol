@@ -779,6 +779,66 @@ func (s *service) updateTray() {
 	s.o.Desktop.SetTray(st)
 }
 
+// rejectedOpen is one microphone column whose direct M-on write failed with a
+// non-unplug error (LED-14, ADR 0054 section 4).
+type rejectedOpen struct {
+	led mixer.LED
+	err error
+}
+
+// gateMicOpens gates deliberate microphone opens on a direct M-on write ahead of
+// the frame while the controller is connected and owned (LED-14, ADR 0054 section 4).
+// Unplug errors are not LED faults: they stop the gate and let the event proceed as
+// for a disconnected controller.
+func (s *service) gateMicOpens(ev mixer.Event) []rejectedOpen {
+	if !s.connected || s.released {
+		return nil
+	}
+	opens := s.m.MicOpens(ev)
+	if len(opens) == 0 {
+		return nil
+	}
+	var rejected []rejectedOpen
+	for _, led := range opens {
+		err := s.leds.WriteOn(led)
+		switch {
+		case err == nil:
+		case rawmidi.IsUnplug(err):
+			return nil
+		default:
+			rejected = append(rejected, rejectedOpen{led: led, err: err})
+		}
+	}
+	return rejected
+}
+
+// logRejectedMicOpen logs one warning for a microphone open that was rejected because
+// M-on could not be written, using LOG-14's attributes and error.type=led_failed
+// (LED-14, LOG-12, ADR 0054 section 4 rule 3). Call after HandleRejectedMicOpens so
+// a ConfigChanged reload has the new layout and target attributes.
+func (s *service) logRejectedMicOpen(ev mixer.Event, led mixer.LED, err error) {
+	about := s.m.About(led)
+	attrs := []any{
+		logattr.KeyLayout, about.Layout,
+		logattr.KeyControl, about.Control,
+	}
+	if about.TargetID != "" {
+		attrs = append(attrs,
+			logattr.KeyAppID, about.TargetID,
+			logattr.KeyApp, about.Name,
+			logattr.KeyAppType, about.Type,
+		)
+	}
+	switch e := ev.(type) {
+	case mixer.ButtonPressed:
+		attrs = append(attrs, logattr.KeyButton, mixer.LED{Button: e.Button, Column: e.Column}.String())
+	case mixer.ButtonReleased:
+		attrs = append(attrs, logattr.KeyButton, mixer.LED{Button: e.Button, Column: e.Column}.String())
+	}
+	attrs = append(attrs, logattr.Error(logattr.ErrLEDFailed, err))
+	s.log.Warn("microphone open rejected; LED output is failing", attrs...)
+}
+
 // handle passes one event to the mixer and carries out its actions. It reports
 // whether the LED frame needs drawing once the batch is handled (LED-10, ADR 0051).
 func (s *service) handle(ev mixer.Event) bool {
@@ -786,14 +846,32 @@ func (s *service) handle(ev mixer.Event) bool {
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
 		s.suspendLEDs()
 	}
-	actions := s.m.Handle(ev)
-	// Before the actions, which write the log (OSD-28).
+	rejected := s.gateMicOpens(ev)
+	var actions []mixer.Action
+	if len(rejected) > 0 {
+		rejectedLEDs := make([]mixer.LED, len(rejected))
+		for i, r := range rejected {
+			rejectedLEDs[i] = r.led
+		}
+		actions = s.m.HandleRejectedMicOpens(ev, rejectedLEDs)
+	} else {
+		actions = s.m.Handle(ev)
+	}
+	// Before the actions and rejection warnings, which write the log (OSD-28).
 	if due := s.m.AudioOutageDue(); due != s.outage {
 		s.outage = due
 		s.o.Display.AudioOutage(due) // the mixer's wait is the 2 s of OSD-22
 	}
+	if len(rejected) > 0 {
+		s.o.Display.MicOpenRejected()
+	}
 	s.withdrawOutcome()
-	draw := false
+	for _, r := range rejected {
+		s.logRejectedMicOpen(ev, r.led, r.err)
+	}
+	// A rejected open triggers one normal Draw() in the same turn so an idle
+	// controller opens the LED write fault (LED-14, ADR 0054 section 4 rule 2).
+	draw := len(rejected) > 0
 	for _, a := range actions {
 		switch a := a.(type) {
 		case mixer.SetLED:
