@@ -85,6 +85,13 @@ func (m *Mixer) hasColumnForPattern() bool {
 // last column and comes back logs nothing, and each `not visible` reason is
 // logged at most once per outage (ADR 0051 section 9). The LEDs follow in
 // ledStates.
+//
+// A pattern is visible when the column LEDs' wanted picture shows it: no
+// higher problem covers it and at least one column can carry it. Whether a
+// controller is connected or released at that moment does not matter: the
+// records describe the problem, the picture is drawn as soon as a controller
+// is back, and connection and release have their own records (ADR 0051
+// section 9).
 func (m *Mixer) updateProblem(a *actions) {
 	top := m.topProblem()
 	shown := top

@@ -112,8 +112,18 @@ func (w *world) do(evs ...Event) *world {
 	w.last = nil
 	w.init()
 	for _, ev := range evs {
+		wasLost := w.audioLost
 		w.forgetGone(ev)
 		w.apply(w.m.Handle(ev))
+		if _, ok := ev.(AudioLost); ok && wasLost {
+			// A further AudioLost in the same outage changes nothing: it
+			// must not start another wait (LED-12, ADR 0051 section 4).
+			for _, a := range w.last {
+				if h, ok := a.(After); ok && h.Reason == WaitAudio {
+					w.t.Fatalf("a further AudioLost in one outage started %v", h)
+				}
+			}
+		}
 	}
 	return w
 }

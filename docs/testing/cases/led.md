@@ -74,9 +74,10 @@ col 8  ○ ○ ○ ○ ○ ○ ○ ● ○ ○ ○  ○      then four dark tick
 - [ ] `docs/testing/release-helper.sh check --allow-errors --expect-log 'problem pattern started apptrol\.component=mixer apptrol\.problem=config_invalid apptrol\.led_pattern=running_light_smr' --expect-log 'problem pattern ended apptrol\.component=mixer apptrol\.problem=config_invalid'` →
   `problem pattern started` with `apptrol.problem=config_invalid` and
   `apptrol.led_pattern=running_light_smr`, then `problem pattern ended` with
-  `apptrol.problem=config_invalid`, each once (`--allow-errors` covers the deliberate
-  `config_invalid` error log from `broken`; the helper matches each record anywhere in
-  the window, so check the order by eye: the start record must come before the end)
+  `apptrol.problem=config_invalid` (`--allow-errors` covers the deliberate
+  `config_invalid` error log from `broken`). The helper only reports that each record
+  appears at least once: count them in the journal by eye, exactly one
+  `problem pattern started` and one `problem pattern ended`, the start before the end
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
@@ -134,10 +135,12 @@ Test: `TestLED12_AudioOutageRunsMAndRAfterTheWait`,
 - [ ] Main outage window (before the second `mark`):
   `docs/testing/release-helper.sh check --allow-errors --expect-log 'problem pattern started apptrol\.component=mixer apptrol\.problem=audio_server_lost apptrol\.led_pattern=running_light_mr' --expect-log 'problem pattern ended apptrol\.component=mixer apptrol\.problem=audio_server_lost'` →
   `problem pattern started` with `apptrol.problem=audio_server_lost` and
-  `apptrol.led_pattern=running_light_mr`, then `problem pattern ended`, each once; the
+  `apptrol.led_pattern=running_light_mr`, then `problem pattern ended`; the
   loss itself is logged as `audio_connection_lost` (`--allow-errors` covers the
-  deliberate audio-server disconnect errors; the helper matches each record anywhere in
-  the window, so check the order by eye: the start record must come before the end)
+  deliberate audio-server disconnect errors). The helper only reports that each
+  record appears at least once: count them in the journal by eye, exactly one
+  `problem pattern started` and one `problem pattern ended`, the start before the end
 - [ ] Short-restart window (after the second `mark`):
-  `docs/testing/release-helper.sh check --allow-errors --forbid-log 'msg="problem pattern started"'` →
-  no premature `problem pattern started` appears during the quick restart
+  `docs/testing/release-helper.sh check --allow-errors --forbid-log 'problem pattern started'` →
+  no premature `problem pattern started` appears during the quick restart (the
+  journal's text format has no `msg=` field, so the pattern is the plain record text)
