@@ -150,7 +150,8 @@ func TestSOLO08_SourceLossInvalidatesWaitAndBlink(t *testing.T) {
 			if m.ledPatterns[led] != leds.Blink {
 				t.Fatal("S did not blink after the full post-reconnect wait")
 			}
-			acts := m.Handle(tc.lost)
+			// The outage's own 2 s wait starts too (LED-12, ADR 0051).
+			acts := slices.DeleteFunc(m.Handle(tc.lost), func(a Action) bool { return a == After{Reason: WaitAudio, Seq: m.waitSeq} })
 			if !slices.Equal(acts, []Action{SetLED{led, leds.On}}) {
 				t.Fatalf("loss should restore steady S without a solo log: %v", acts)
 			}

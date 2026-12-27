@@ -16,24 +16,26 @@ type world struct {
 	t *testing.T
 	m *Mixer
 
-	streamVol  map[uint32]float64
-	streamMute map[uint32]bool
-	devVol     map[string]float64
-	devMute    map[string]bool
-	outVol     map[string]float64 // output devices' volume (OUT-01)
-	outMute    map[string]bool    // output devices' mute (OUT-06)
-	released   []string           // output devices released (ReleaseOutput), in order
-	kept       []string           // output devices kept (KeepOutput), in order
-	forgot     []string           // output volumes no longer defended (ForgetOutputVolume), in order
-	leds       map[LED]bool
-	ledBase    map[LED]bool
-	saves      int
-	notices    []Notice
-	commands   []PlayerCommand // media player commands sent
-	launched   []LaunchApp     // apps started
-	holds      []After         // pause delays the service was asked to run
-	controller []Action        // ReleaseController and TakeController, in order
-	last       []Action        // actions of the most recent event
+	streamVol    map[uint32]float64
+	streamMute   map[uint32]bool
+	devVol       map[string]float64
+	devMute      map[string]bool
+	outVol       map[string]float64 // output devices' volume (OUT-01)
+	outMute      map[string]bool    // output devices' mute (OUT-06)
+	released     []string           // output devices released (ReleaseOutput), in order
+	kept         []string           // output devices kept (KeepOutput), in order
+	forgot       []string           // output volumes no longer defended (ForgetOutputVolume), in order
+	leds         map[LED]bool
+	ledBase      map[LED]bool
+	patterns     map[LED]leds.Pattern // the underlying pattern of each LED
+	saves        int
+	notices      []Notice
+	commands     []PlayerCommand // media player commands sent
+	launched     []LaunchApp     // apps started
+	holds        []After         // pause delays the service was asked to run
+	controller   []Action        // ReleaseController and TakeController, in order
+	last         []Action        // actions of the most recent event
+	endedAnswers []EndLEDAnswer  // answer ends the mixer asked for, in order
 }
 
 // Standard test setup: the example layout.
@@ -80,7 +82,15 @@ func newWorld(t *testing.T, setup Setup, saved State) *world {
 		devVol: map[string]float64{}, devMute: map[string]bool{}, outVol: map[string]float64{},
 		leds: map[LED]bool{}, ledBase: map[LED]bool{}, outMute: map[string]bool{},
 	}
+	w.init()
 	return w
+}
+
+// init makes the map every world needs besides the mixer's.
+func (w *world) init() {
+	if w.patterns == nil {
+		w.patterns = map[LED]leds.Pattern{}
+	}
 }
 
 // started: a world with the controller connected and the usual streams playing.
@@ -95,6 +105,7 @@ func started(t *testing.T) *world {
 func (w *world) do(evs ...Event) *world {
 	w.t.Helper()
 	w.last = nil
+	w.init()
 	for _, ev := range evs {
 		w.forgetGone(ev)
 		w.apply(w.m.Handle(ev))
@@ -148,9 +159,12 @@ func (w *world) apply(acts []Action) {
 		case SetLED:
 			w.ledBase[a.LED] = a.Pattern == leds.On
 			w.leds[a.LED] = w.ledBase[a.LED]
+			w.patterns[a.LED] = a.Pattern
 		case ResendLEDs:
 			maps.Copy(w.leds, w.ledBase)
-		case StartLEDAnswer, EndLEDAnswer:
+		case EndLEDAnswer:
+			w.endedAnswers = append(w.endedAnswers, a)
+		case StartLEDAnswer:
 			// Answer frames are tested in the driver and service.
 		case StateChanged:
 			w.saves++

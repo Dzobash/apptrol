@@ -56,6 +56,15 @@ func (d *Driver[LED]) EndAnswer() {
 	d.answer = shortAnswer[LED]{}
 }
 
+// EndAnswerOn ends the current answer only if on reports true for its LED,
+// e.g. an answer on a column that has just become a microphone column
+// (LED-11, ADR 0051 section 1). Without an answer it does nothing.
+func (d *Driver[LED]) EndAnswerOn(on func(LED) bool) {
+	if d.answer.shape != noAnswer && on(d.answer.led) {
+		d.EndAnswer()
+	}
+}
+
 // Resend forgets the successful writes so the next draw sends the full frame
 // (LED-07, LED-09). The current patterns and the answer's phase survive.
 func (d *Driver[LED]) Resend() {
@@ -106,7 +115,7 @@ func (d *Driver[LED]) Draw() {
 	blinking := false
 	for _, led := range d.order {
 		p := d.patterns[led]
-		blinking = blinking || p == Blink
+		blinking = blinking || p.animated()
 		on := p.lit(gridTick)
 		if d.answer.shape != noAnswer && led == d.answer.led {
 			on = d.answer.shape.lit(answerTick)

@@ -138,7 +138,8 @@ type ResyncStream struct {
 }
 
 // AudioLost reports that the audio adapter started or a connection ended.
-// Only an AudioSnapshot makes stream observations current again (ADR 0051).
+// Only an AudioSnapshot makes stream observations current again, and ends
+// the audio outage the first AudioLost opened (LED-12, ADR 0051).
 type AudioLost struct{}
 
 // StreamAdded reports a playback stream that appeared or changed its properties.
@@ -318,6 +319,9 @@ const (
 	WaitPlayerPause WaitReason = iota + 1
 	// WaitSolo waits for sustained silence on the soloed app (SOLO-08, ADR 0051).
 	WaitSolo
+	// WaitAudio waits, from the first AudioLost of an outage, for an
+	// AudioSnapshot before the audio-server pattern starts (LED-12, ADR 0051).
+	WaitAudio
 	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
 	WaitReasonCount
 )
@@ -441,8 +445,10 @@ type StartLEDAnswer struct {
 	Answer leds.Answer
 }
 
-// EndLEDAnswer ends any running answer. It is harmless when there is none.
-type EndLEDAnswer struct{}
+// EndLEDAnswer ends a running answer on the LEDs of Column (S, M and R), or
+// any running answer when Column is 0. It is harmless when there is none
+// (LED-11, ADR 0051 section 1).
+type EndLEDAnswer struct{ Column int }
 
 // ReleaseController tells the service to let go of the controller: another
 // user's session is in front (SVC-09, ADR 0029). The service turns every LED

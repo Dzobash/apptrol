@@ -67,6 +67,21 @@ func FuzzMixer(f *testing.F) {
 			case 9:
 				ev = AudioSnapshot{Streams: pool[:arg%len(pool)], Devices: devices[:arg%3], Outputs: outs[:arg%3],
 					DefaultOutput: []string{"", speakers.Name, headphones.Name}[arg%3]}
+				switch arg % 7 {
+				case 5: // the audio server goes away (LED-12)
+					ev = AudioLost{}
+				case 6: // the latest outage's 2 s elapse, stale or not
+					var wait *After
+					for i := range w.holds {
+						if w.holds[i].Reason == WaitAudio {
+							wait = &w.holds[i]
+						}
+					}
+					if wait == nil {
+						continue
+					}
+					ev = Elapsed(*wait)
+				}
 			case 10:
 				ev = ButtonPressed{ButtonR, arg % 10}
 			case 11:
@@ -134,6 +149,23 @@ func checkInvariants(t *testing.T, w *world) {
 	}
 	if lit > 1 {
 		t.Fatalf("%d solo LEDs lit", lit)
+	}
+	// A microphone column is never covered by a problem pattern, and its LEDs
+	// keep LED-04: S and R lit, M lit while the mixer does not want the
+	// microphone muted (LED-04, LED-11, ADR 0051 section 3).
+	for col := 1; col <= NumColumns; col++ {
+		if !m.isInputColumn(col) {
+			continue
+		}
+		for _, b := range []ButtonKind{ButtonS, ButtonM, ButtonR} {
+			if p := w.patterns[LED{Button: b, Column: col}]; p.RunningColumn() != 0 {
+				t.Fatalf("%s%d covered by a problem pattern", b, col)
+			}
+		}
+		id := m.setup.Assignments[Control{Slider, col}]
+		if w.led(ButtonM, col) != (!m.effectiveMute(id) && m.blockedInputs[id] == "") {
+			t.Fatalf("M%d does not follow LED-04 over input %q", col, id)
+		}
 	}
 	// Every known stream's audible mute matches the model.
 	for id, s := range m.streams {
