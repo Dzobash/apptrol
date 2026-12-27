@@ -108,7 +108,7 @@ Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spoti
 | 6 | [TC-LED-003](cases/led.md#tc-led-003--two-seconds-without-the-audio-server-run-a-light-on-m-and-r-never-on-the-microphone) | `full-layout` |
 
 > **Planned 0.4.0 slots** — reserved, not yet cases (no `TC-` ids until the features land):
-> #108 the service menu, #31 the on-screen display on KDE & GNOME.
+> #31 the on-screen display on KDE & GNOME.
 
 ## Pass 4 — One combined session pass (Status, launchers, lock screen, suspend & Switch User)
 
