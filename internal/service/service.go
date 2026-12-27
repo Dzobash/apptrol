@@ -174,9 +174,16 @@ type service struct {
 	leds  *leds.Driver[mixer.LED]
 	saver *state.Saver
 	// Wait timers hand Elapsed events back to the loop until actx ends with
-	// the adapters (ADR 0051).
-	events chan<- mixer.Event
-	actx   context.Context
+	// the adapters (ADR 0051). eventsIn, batch, batchPos, queued and
+	// playerEpoch belong to the event loop alone and order queued player
+	// status reports against Play/Pause dispatches (OSD-12).
+	events      chan<- mixer.Event
+	eventsIn    <-chan mixer.Event
+	actx        context.Context
+	batch       []mixer.Event
+	batchPos    int
+	queued      []mixer.Event
+	playerEpoch uint64
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
@@ -218,7 +225,7 @@ func Run(ctx context.Context, o Options) error {
 	if o.ControllerGrace == 0 {
 		o.ControllerGrace = controllerGraceDelay
 	}
-	s := &service{o: o, logs: map[string]*slog.Logger{}}
+	s := &service{o: o, logs: map[string]*slog.Logger{}, playerEpoch: 1}
 	s.log = s.logFor(logattr.Service)
 	ver, _, _ := version.Info()
 	start := []any{logattr.KeyServiceName, "apptrol", logattr.KeyServiceVersion, ver}
@@ -266,7 +273,7 @@ func Run(ctx context.Context, o Options) error {
 	actx, stopAdapters := context.WithCancel(context.Background())
 	defer stopAdapters()
 	events := make(chan mixer.Event, maxBatch)
-	s.events, s.actx = events, actx
+	s.events, s.eventsIn, s.actx = events, events, actx
 	changes := make(chan config.Change, 4)
 	var wg sync.WaitGroup
 	runs := []func(){
@@ -336,20 +343,29 @@ func Run(ctx context.Context, o Options) error {
 					break more
 				}
 			}
-			draw := false
-			for _, e := range Coalesce(batch) {
-				if _, ok := e.(mixer.AudioSnapshot); ok {
-					ledResync = time.After(o.LEDResync)
+			for len(batch) > 0 {
+				s.batch = Coalesce(batch)
+				draw := false
+				for s.batchPos = 0; s.batchPos < len(s.batch); s.batchPos++ {
+					e := s.batch[s.batchPos]
+					if _, ok := e.(mixer.AudioSnapshot); ok {
+						ledResync = time.After(o.LEDResync)
+					}
+					if s.handle(e) {
+						draw = true
+					}
 				}
-				if s.handle(e) {
-					draw = true
+				s.batch = nil
+				if draw {
+					s.drawLEDs()
+				}
+				s.updateStatus()
+				s.updateTray()
+				batch, s.queued = s.queued, nil
+				if len(batch) > 0 && ctx.Err() != nil {
+					break
 				}
 			}
-			if draw {
-				s.drawLEDs()
-			}
-			s.updateStatus()
-			s.updateTray()
 		}
 	}
 }
@@ -840,6 +856,11 @@ func (s *service) do(a mixer.Action) {
 	case mixer.After:
 		s.after(a)
 	case mixer.PlayerCommand:
+		if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
+			// Any status report already in the batch or waiting in events
+			// arrived before this command is sent and must not answer it (OSD-12).
+			s.m.PlayerCommandSent(a, s.markPrequeuedPlayerReports())
+		}
 		err := desktop.ErrCommandDropped // without a desktop, nothing is sent
 		if s.o.Desktop != nil {
 			// Refusals are logged by the adapter when the answer arrives.
@@ -885,6 +906,36 @@ func (s *service) do(a mixer.Action) {
 	case mixer.Notice:
 		s.logFor(logattr.Mixer).Log(context.Background(), a.Level, a.Msg, a.Attrs...)
 	}
+}
+
+// markPrequeuedPlayerReports drains events already buffered before a Play or
+// Pause command is sent, stamps every queued PlayerStatusChanged with the
+// current epoch, and advances to the next epoch returned for the mixer (OSD-12).
+func (s *service) markPrequeuedPlayerReports() uint64 {
+	for range maxBatch {
+		select {
+		case e := <-s.eventsIn:
+			s.queued = append(s.queued, e)
+		default:
+			goto drained
+		}
+	}
+drained:
+	epoch := s.playerEpoch
+	stamp := func(evs []mixer.Event) {
+		for i, ev := range evs {
+			if p, ok := ev.(mixer.PlayerStatusChanged); ok && p.Arrived == 0 {
+				p.Arrived = epoch
+				evs[i] = p
+			}
+		}
+	}
+	if s.batchPos+1 < len(s.batch) {
+		stamp(s.batch[s.batchPos+1:])
+	}
+	stamp(s.queued)
+	s.playerEpoch++
+	return s.playerEpoch
 }
 
 // actionFailed tells the mixer what was not carried out: the outcome that follows would

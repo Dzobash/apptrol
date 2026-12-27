@@ -136,6 +136,12 @@ type Bus struct {
 	// MEDIA-04, ADR 0018, #278).
 	sessionNum uint64
 	osd        *OSD // nil until OSD is called
+
+	// cmdEpoch counts Play and Pause dispatches per D-Bus destination on the
+	// current session, so status signals that arrived before a command was
+	// sent can be marked PreQueued (OSD-12).
+	cmdMu    sync.Mutex
+	cmdEpoch map[string]uint64
 }
 
 // ErrNotConnected is returned by Apply while there is no session bus.
@@ -160,6 +166,30 @@ func (b *Bus) endSession() {
 	b.mu.Lock()
 	b.conn = nil
 	b.mu.Unlock()
+	b.cmdMu.Lock()
+	clear(b.cmdEpoch)
+	b.cmdMu.Unlock()
+}
+
+func (b *Bus) cmdEpochFor(dest string) uint64 {
+	if b == nil || dest == "" {
+		return 0
+	}
+	b.cmdMu.Lock()
+	defer b.cmdMu.Unlock()
+	return b.cmdEpoch[dest]
+}
+
+func (b *Bus) bumpCmdEpoch(dest string) {
+	if dest == "" {
+		return
+	}
+	b.cmdMu.Lock()
+	if b.cmdEpoch == nil {
+		b.cmdEpoch = map[string]uint64{}
+	}
+	b.cmdEpoch[dest]++
+	b.cmdMu.Unlock()
 }
 
 // current returns the current connection, nil while there is none, and its
@@ -209,6 +239,9 @@ func (b *Bus) Apply(a mixer.Action) error {
 		b.log.Debug("media player command dropped; the player was found before the session bus reconnected",
 			logattr.KeyPlayerBusName, cmd.BusName, logattr.KeyPlayerCommand, cmd.Command)
 		return ErrCommandDropped
+	}
+	if cmd.Command == mixer.CommandPlay || cmd.Command == mixer.CommandPause {
+		b.bumpCmdEpoch(commandDest(cmd))
 	}
 	ctx, cancel := context.WithTimeout(conn.Context(), callTimeout)
 	done := make(chan *dbus.Call, 1)
@@ -311,6 +344,7 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 				// between a signal and a later call reply (MEDIA-01, MEDIA-07,
 				// ADR 0018, #254, #277, #278).
 				signals = newSignalQueue()
+				signals.epochOf = b.cmdEpochFor
 				options := []dbus.ConnOption{dbus.WithContext(ctx), dbus.WithSignalHandler(signals)}
 				if osd = b.osdSession(signals); osd != nil {
 					options = append(options, osd.options()...)
@@ -417,10 +451,12 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 // as an older one no longer matters, so it never grows. It is filled under
 // q.mu on inWorker too, so the ordering above holds for it as well.
 type signalQueue struct {
-	mu    sync.Mutex
-	buf   []*dbus.Signal
-	head  int
-	ready chan struct{} // buffered 1; signaled whenever head < len(buf)
+	mu      sync.Mutex
+	buf     []*dbus.Signal
+	epochs  []uint64 // dispatch epoch of each entry in buf at arrival (OSD-12)
+	head    int
+	ready   chan struct{}       // buffered 1; signaled whenever head < len(buf)
+	epochOf func(string) uint64 // nil in tests that do not track dispatch epochs
 
 	watcher      watcherOwner  // newest unread owner change of the tray watcher; zero = none
 	watcherReady chan struct{} // buffered 1; signaled whenever watcher is set
@@ -433,6 +469,10 @@ func newSignalQueue() *signalQueue {
 // DeliverSignal implements dbus.SignalHandler.
 func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
 	watcher, isWatcher := watcherChange(sig)
+	var epoch uint64
+	if !isWatcher && q.epochOf != nil && sig.Path == mprisPath && sig.Name == ifaceProps+".PropertiesChanged" {
+		epoch = q.epochOf(sig.Sender) + 1
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	ready := q.ready
@@ -440,6 +480,7 @@ func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
 		q.watcher, ready = watcher, q.watcherReady
 	} else {
 		q.buf = append(q.buf, sig)
+		q.epochs = append(q.epochs, epoch)
 	}
 	select {
 	case ready <- struct{}{}:
@@ -459,19 +500,36 @@ func (q *signalQueue) takeWatcher() watcherOwner {
 
 // pop removes and returns the oldest queued signal, or (nil, false) if empty.
 func (q *signalQueue) pop() (*dbus.Signal, bool) {
+	sig, _, ok := q.popWithEpoch()
+	return sig, ok
+}
+
+// popWithEpoch removes and returns the oldest queued signal and the command
+// dispatch epoch observed when it arrived (OSD-12).
+func (q *signalQueue) popWithEpoch() (*dbus.Signal, uint64, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.head >= len(q.buf) {
-		return nil, false
+		return nil, 0, false
 	}
 	sig := q.buf[q.head]
+	var epoch uint64
+	if q.head < len(q.epochs) {
+		epoch = q.epochs[q.head]
+	}
 	q.buf[q.head] = nil
 	q.head++
 	if q.head == len(q.buf) {
 		q.buf = nil
+		q.epochs = nil
 		q.head = 0
 	} else if q.head >= 64 && q.head*2 >= len(q.buf) {
 		q.buf = append([]*dbus.Signal(nil), q.buf[q.head:]...)
+		if q.head < len(q.epochs) {
+			q.epochs = append([]uint64(nil), q.epochs[q.head:]...)
+		} else {
+			q.epochs = nil
+		}
 		q.head = 0
 	}
 	if q.head < len(q.buf) {
@@ -480,7 +538,7 @@ func (q *signalQueue) pop() (*dbus.Signal, bool) {
 		default:
 		}
 	}
-	return sig, true
+	return sig, epoch, true
 }
 
 // snapshot returns a shallow copy of the signals currently queued, in arrival
@@ -580,11 +638,11 @@ func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals *s
 		case <-closed:
 			return errors.New("the session bus closed the connection")
 		case <-ready:
-			sig, ok := signals.pop()
+			sig, sigEpoch, ok := signals.popWithEpoch()
 			if !ok {
 				continue
 			}
-			sent = t.signal(sig, emit)
+			sent = t.signalAt(sig, sigEpoch, emit)
 		case <-due:
 			sent = emit(t.retry(next)...)
 		}
@@ -1275,6 +1333,10 @@ func (t *tracker) follows(name, oldOwner string, seq dbus.Sequence) bool {
 // (2.25 s) (MEDIA-01, MEDIA-07, ADR 0018, #278). It returns false when emit
 // does, as the session ends.
 func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool {
+	return t.signalAt(sig, 0, emit)
+}
+
+func (t *tracker) signalAt(sig *dbus.Signal, sigEpoch uint64, emit func(...mixer.Event) bool) bool {
 	switch sig.Name {
 	case busName + ".NameOwnerChanged":
 		var name, oldOwner, newOwner string
@@ -1350,7 +1412,12 @@ func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool 
 		status, _ := v.Value().(string)
 		// Every name of the sender shares the object that sent the change
 		// (MEDIA-01, ADR 0018, #254); sorted, so the events keep one order.
-		var evs []mixer.Event
+		// Check dispatch epoch right before each emit so a Play or Pause sent
+		// after this signal arrived marks even a shared-name follow-up event
+		// PreQueued (OSD-12).
+		stale := func() bool {
+			return sigEpoch != 0 && sigEpoch-1 < t.b.cmdEpochFor(sig.Sender)
+		}
 		repeated := false
 		for _, name := range slices.Sorted(maps.Keys(owned)) {
 			p := t.players[name]
@@ -1368,16 +1435,20 @@ func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool 
 					continue
 				}
 				repeated = true
-				evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status})
+				if !emit(mixer.PlayerStatusChanged{BusName: name, Status: status, PreQueued: stale()}) {
+					return false
+				}
 				continue
 			}
 			p.Status = status
 			t.players[name] = p
 			t.b.log.Debug("playback status changed", logattr.KeyPlayerBusName, name,
 				logattr.KeyPlayerIdentity, p.Identity, logattr.KeyPlayerStatus, status)
-			evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status})
+			if !emit(mixer.PlayerStatusChanged{BusName: name, Status: status, PreQueued: stale()}) {
+				return false
+			}
 		}
-		return emit(evs...)
+		return true
 	}
 	return true
 }

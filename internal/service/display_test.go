@@ -584,3 +584,134 @@ func TestOSD22_TheOutageWarningIsDueAfterTwoSeconds(t *testing.T) {
 		d.want(e.t, "a short outage")
 	})
 }
+
+// A status report already queued before Play or Pause is sent must not consume
+// the wait — neither in the same batch, nor already buffered in events, nor for
+// a shared bus name on the same D-Bus connection (OSD-12).
+func TestOSD12_PreQueuedPlayerReportDoesNotConsumeWait(t *testing.T) {
+	t.Run("same batch repeated Playing before Pause", func(t *testing.T) {
+		var gate chan struct{}
+		var entered chan struct{}
+		prepare := func(e *env) {
+			gate = make(chan struct{}) // in the test's synctest bubble
+			entered = make(chan struct{}, 1)
+			e.audio.err = func(a mixer.Action) error {
+				if v, ok := a.(mixer.SetStreamVolume); ok && v.StreamID == spotify.ID {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+					<-gate
+				}
+				return nil
+			}
+		}
+		displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			bus := e.bus.(*aliveDesktop)
+			const name = "org.mpris.MediaPlayer2.spotify"
+			bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{{BusName: name,
+				Connection: ":1.7", Identity: "Spotify", Status: mixer.StatusPlaying}}}
+			synctest.Wait()
+			d.take()
+
+			// Hold the event loop inside Audio.Apply so Play and a repeated
+			// Playing report are both queued before Pause is dispatched.
+			e.send(slider(1, 100))
+			<-entered
+			e.send(mixer.TransportPressed{Button: mixer.Play})
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPlaying}
+			synctest.Wait()
+			release()
+			synctest.Wait()
+			d.want(e.t, "pre-queued Playing must not answer Pause", "Spotify: 79 %")
+
+			bus.in <- mixer.PlayerStatusChanged{BusName: name, Status: mixer.StatusPaused}
+			synctest.Wait()
+			d.want(e.t, "first report after Pause answers", "Spotify: paused")
+		})
+	})
+
+	t.Run("shared player names pre-queued Playing before Pause", func(t *testing.T) {
+		var gate chan struct{}
+		var entered chan struct{}
+		prepare := func(e *env) {
+			gate = make(chan struct{}) // in the test's synctest bubble
+			entered = make(chan struct{}, 1)
+			e.audio.err = func(a mixer.Action) error {
+				if v, ok := a.(mixer.SetStreamVolume); ok && v.StreamID == spotify.ID {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+					<-gate
+				}
+				return nil
+			}
+		}
+		displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			bus := e.bus.(*aliveDesktop)
+			const a, b = "org.mpris.MediaPlayer2.spotify", "org.mpris.MediaPlayer2.spotify.alias"
+			bus.in <- mixer.PlayerSnapshot{Players: []mixer.Player{
+				{BusName: a, Connection: ":1.9", Identity: "Spotify", Status: mixer.StatusPaused},
+				{BusName: b, Connection: ":1.9", Identity: "Spotify", Status: mixer.StatusPaused},
+			}}
+			synctest.Wait()
+			bus.in <- mixer.PlayerStatusChanged{BusName: a, Status: mixer.StatusPlaying}
+			synctest.Wait()
+			d.take()
+
+			// Hold the loop so R1 (Pause) and the pre-queued peer Playing report
+			// both arrive before Pause is dispatched.
+			e.send(slider(1, 100))
+			<-entered
+			e.send(mixer.ButtonPressed{Button: mixer.ButtonR, Column: 1})
+			bus.in <- mixer.PlayerStatusChanged{BusName: b, Status: mixer.StatusPlaying}
+			synctest.Wait()
+			release()
+			synctest.Wait()
+			d.want(e.t, "pre-queued peer Playing must not answer Pause", "Spotify: 79 %")
+
+			bus.in <- mixer.PlayerStatusChanged{BusName: b, Status: mixer.StatusPaused}
+			synctest.Wait()
+			d.want(e.t, "post-dispatch peer Paused answers", "Spotify: paused")
+		})
+	})
+}
+
+// During hold-to-talk, an outside mute must withdraw queued "live" feedback
+// before the corrective unmute write runs, so it cannot be delivered while the
+// write blocks or if the write fails (OSD-12).
+func TestOSD12_HoldToTalkOutsideMuteWithdrawsLiveBeforeCorrection(t *testing.T) {
+	const cfg = testConfig + "\n[layouts.default.buttons]\nm8 = { mode = \"hold_to_talk\" }\n"
+	var atWrite []string
+	var d *fakeDisplay
+	var failCorrection bool
+	prepare := func(e *env) {
+		d = e.display.(*fakeDisplay)
+		e.audio.err = func(a mixer.Action) error {
+			if m, ok := a.(mixer.SetDeviceMute); ok && m.Device == goxlr.Name && !m.Muted && failCorrection {
+				d.mu.Lock()
+				atWrite = append([]string(nil), d.calls...)
+				d.mu.Unlock()
+				return errors.New("refused")
+			}
+			return nil
+		}
+	}
+	displayTest(t, cfg, prepare, func(e *env, d *fakeDisplay) {
+		d.take()
+		e.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		d.want(e.t, "hold-to-talk live", "Microphone: live")
+		failCorrection = true
+		e.send(mixer.DeviceMuteChanged{Name: goxlr.Name, Muted: true})
+		synctest.Wait()
+		if !reflect.DeepEqual(atWrite, []string{"withdraw"}) {
+			e.t.Errorf("display calls at corrective unmute = %q, want withdrawal first", atWrite)
+		}
+		d.want(e.t, "nothing shown on failed correction")
+	})
+}

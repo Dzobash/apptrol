@@ -352,6 +352,39 @@ type slowLauncher chan func(launcher.Outcome)
 
 func (l slowLauncher) Launch(_ mixer.LaunchApp, report func(launcher.Outcome)) { l <- report }
 
+// watchedSession forwards events from inner to the service and closes unlocked
+// once ScreenChanged{State: ScreenUnlocked} has been handed into the service's
+// event channel, so tests can synchronize with mixer readiness rather than only
+// the display's direct screen callback (OSD-09).
+type watchedSession struct {
+	inner    service.Session
+	unlocked chan struct{}
+	once     sync.Once
+}
+
+func (w *watchedSession) Run(ctx context.Context, out chan<- mixer.Event) error {
+	mid := make(chan mixer.Event)
+	done := make(chan error, 1)
+	go func() { done <- w.inner.Run(ctx, mid) }()
+	for {
+		select {
+		case ev := <-mid:
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return <-done
+			}
+			if sc, ok := ev.(mixer.ScreenChanged); ok && sc.State == mixer.ScreenUnlocked {
+				w.once.Do(func() { close(w.unlocked) })
+			}
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return <-done
+		}
+	}
+}
+
 type realPath struct {
 	logind  *fakeLogind
 	screen  *notifications
@@ -408,6 +441,10 @@ record = { app = "chat", name = "Chat" }
 	p.log = hanging
 	bus := desktop.New(log, addr)
 	osd := bus.OSD()
+	sess := &watchedSession{
+		inner:    New(log, addr, func(s mixer.ScreenState) { osd.SetScreen(s); p.states <- s }),
+		unlocked: make(chan struct{}),
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.stop = cancel
 	done := make(chan struct{})
@@ -416,7 +453,7 @@ record = { app = "chat", name = "Chat" }
 		_ = service.Run(ctx, service.Options{
 			ConfigPath: cfg, StatePath: filepath.Join(dir, "state.json"), Log: log,
 			Audio: p.audio, Desktop: bus, Display: osd, Launcher: p.reports,
-			Session:       New(log, addr, func(s mixer.ScreenState) { osd.SetScreen(s); p.states <- s }),
+			Session:       sess,
 			NewController: func(string) service.Controller { return p.ctl },
 			InstalledApps: func() launcher.Apps { return launcher.Apps{"chat": {ID: "chat", Name: "Chat"}} },
 		})
@@ -428,6 +465,11 @@ record = { app = "chat", name = "Chat" }
 	})
 
 	waitState(t, p.states, mixer.ScreenUnlocked)
+	select {
+	case <-sess.unlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the mixer was not sent ScreenUnlocked")
+	}
 	p.audio.in <- mixer.AudioSnapshot{Streams: []mixer.Stream{{ID: 1, AppName: "music"}}}
 	value := 0
 	eventually(t, "a name on the unlocked screen", func() bool { // until everything is connected
@@ -444,7 +486,12 @@ record = { app = "chat", name = "Chat" }
 func TestIntegration_OSD09_ALauncherThatFinishesAfterTheLockShowsNoName(t *testing.T) {
 	p := startRealPath(t)
 	p.ctl.in <- mixer.TransportPressed{Button: mixer.Record}
-	report := <-p.reports
+	var report func(launcher.Outcome)
+	select {
+	case report = <-p.reports:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the launcher was not started")
+	}
 
 	p.audio.busy.Lock()
 	release := sync.OnceFunc(p.audio.busy.Unlock)
@@ -453,7 +500,11 @@ func TestIntegration_OSD09_ALauncherThatFinishesAfterTheLockShowsNoName(t *testi
 		<-p.audio.applies
 	}
 	p.slider(64)
-	<-p.audio.applies // the event loop waits in Apply
+	select {
+	case <-p.audio.applies: // the event loop waits in Apply
+	case <-time.After(5 * time.Second):
+		t.Fatal("the event loop did not enter Audio.Apply")
+	}
 	p.logind.lock(true)
 	waitState(t, p.states, mixer.ScreenLocked)
 	report(launcher.Outcome{Result: launcher.Started, Name: launcher.ShownName{Text: "Chat", Source: launcher.NameFromConfig}})

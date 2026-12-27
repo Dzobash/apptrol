@@ -239,9 +239,18 @@ type PlayerAdded struct{ Player Player }
 type PlayerRemoved struct{ BusName string }
 
 // PlayerStatusChanged reports a player's new PlaybackStatus.
+//
+// Arrived, when non-zero, is the service's dispatch epoch in which the report
+// was already queued before a Play or Pause command was sent; PreQueued marks
+// a signal that the desktop adapter had already received before such a command
+// was sent to that player. Neither prevents the mixer from updating playback
+// state or LEDs, only from answering a wait started by a later command
+// (OSD-12).
 type PlayerStatusChanged struct {
-	BusName string
-	Status  string
+	BusName   string
+	Status    string
+	Arrived   uint64
+	PreQueued bool
 }
 
 // ActionFailed reports that the audio server did not take Action, or that a player's

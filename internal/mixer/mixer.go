@@ -704,6 +704,7 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 		return // not ours (CTRL-06)
 	}
 	s.muteFailed, s.gone = false, false // a read says what it is (OSD-12)
+	m.contradictMute(s.target, e.Muted)
 	if s.muteKnown && s.muteSent == e.Muted {
 		return // already so
 	}
@@ -755,6 +756,7 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 			a.add(MicrophoneLive{TargetID: id}) // whatever follows from it (OSD-15)
 		}
 		delete(m.deviceMuteFailed, e.Name)
+		m.contradictMute(id, e.Muted)
 		if sent, ok := m.deviceMuteSent[e.Name]; ok && sent == e.Muted {
 			return
 		}

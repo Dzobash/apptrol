@@ -484,10 +484,12 @@ func TestOSD12_AnOutcomeEndsWhenItIsNotTrueAnyMore(t *testing.T) {
 		{"mute, the app ends", muted, func(w *world) { w.do(StreamRemoved{ID: spotify.ID}) }, true},
 		{"mute, the server goes", muted, func(w *world) { w.do(AudioLost{}) }, true},
 		{"mute, another app is soloed", muted, func(w *world) { w.press(ButtonS, 2) }, false},
+		{"mute under solo, unmuted outside", func(w *world) { w.press(ButtonS, 2); muted(w) },
+			func(w *world) { w.do(StreamMuteChanged{ID: spotify.ID, Muted: false}) }, true},
 		{"unmute, another app is soloed", func(w *world) { muted(w); muted(w) }, func(w *world) { w.press(ButtonS, 2) }, true},
 		{"live, the controller goes", talk, func(w *world) { w.do(ControllerDisconnected{}) }, true},
 		{"live, the microphone goes", talk, func(w *world) { w.do(DeviceRemoved{Name: goxlr.Name}) }, true},
-		{"live, muted outside", talk, func(w *world) { w.do(DeviceMuteChanged{Name: goxlr.Name, Muted: true}) }, false},
+		{"live, muted outside", talk, func(w *world) { w.do(DeviceMuteChanged{Name: goxlr.Name, Muted: true}) }, true},
 		{"talk-over, the controller goes", func(w *world) { w.press(ButtonS, 8) },
 			func(w *world) { w.do(ControllerDisconnected{}) }, true},
 		{"solo, a reload", func(w *world) { w.press(ButtonS, 1) }, func(w *world) { w.do(ConfigChanged{Setup: testSetup()}) }, true},
@@ -778,4 +780,64 @@ func TestOSD12_AFailedVolumeEndsOnlyItsOwnKindOfDevice(t *testing.T) {
 	w.wantOutcome("a failed microphone volume keeps the output's outcome", &out)
 	w.do(ActionFailed{Action: SetOutputVolume{Device: shared.Name}})
 	w.wantOutcome("the output's own failed volume withdraws it", nil)
+}
+
+// A status report queued before Play or Pause was sent must not consume the
+// wait: only the first report arriving after command dispatch answers it,
+// including across shared bus names on one D-Bus connection (OSD-12).
+func TestOSD12_PreQueuedStatusReportDoesNotConsumeWait(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	sp.Connection, sp.Status = ":1.7", StatusPlaying
+	w.do(PlayerSnapshot{Players: []Player{sp}})
+	w.shows()
+
+	w.press(ButtonR, 1)
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandSent(pause, 2)
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 1})
+	w.wantShown("a repeated report queued before dispatch")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, PreQueued: true})
+	w.wantShown("a desktop-prequeued repeated report")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, Arrived: 2})
+	w.wantShown("the first report after dispatch answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 2})
+	w.wantShown("the wait is over")
+
+	// Shared player names on one D-Bus connection share one wait: a pre-queued
+	// Playing report for a second bus name must not answer the Pause sent to
+	// the first, while a post-dispatch Paused report on either name does.
+	w = started(t)
+	a := player("spotify", "Spotify", "spotify")
+	b := player("spotify.alias", "Spotify", "spotify")
+	a.Connection, a.Status = ":1.9", StatusPaused
+	b.Connection, b.Status = ":1.9", StatusPaused
+	w.do(PlayerSnapshot{Players: []Player{a, b}})
+	w.do(PlayerStatusChanged{BusName: a.BusName, Status: StatusPlaying})
+	w.shows()
+
+	w.press(ButtonR, 1)
+	w.m.PlayerCommandSent(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause}, 2)
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPlaying, Arrived: 1})
+	w.wantShown("pre-queued peer name report does not consume wait")
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused, Arrived: 2})
+	w.wantShown("post-dispatch peer name report answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+}
+
+// During hold-to-talk, an outside mute disproves a waiting "live" outcome even
+// though the mixer immediately asks the audio server to unmute again (OSD-12).
+func TestOSD12_HoldToTalkOutsideMuteWithdrawsLiveOutcome(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
+	w.press(ButtonM, 8)
+	live := Feedback{Kind: FeedbackHeld, Button: "M8", Name: "Microphone"}
+	w.wantOutcome("hold-to-talk live waits", &live)
+
+	w.do(DeviceMuteChanged{Name: goxlr.Name, Muted: true})
+	if !w.m.OutcomeOver() {
+		t.Error("OutcomeOver = false, want true so live is withdrawn before corrective unmute")
+	}
+	w.wantOutcome("live outcome is cleared until settled", nil)
+	if w.devMute[goxlr.Name] {
+		t.Error("corrective unmute was not issued")
+	}
 }
