@@ -1036,6 +1036,10 @@ func (m *Mixer) endHeld(a *actions, reason string, end func(LED) bool) {
 // c is the control the change came from, for the log; without one (a
 // disconnect, a reload, stopping) the log names the input column of talk-over.
 func (m *Mixer) applyChange(a *actions, before talkOverState, c Control) {
+	m.applyChangeButton(a, before, c, "")
+}
+
+func (m *Mixer) applyChangeButton(a *actions, before talkOverState, c Control, button string) {
 	after := m.talkOver()
 	logAt := func(st talkOverState) Control {
 		if c.Valid() {
@@ -1043,12 +1047,20 @@ func (m *Mixer) applyChange(a *actions, before talkOverState, c Control) {
 		}
 		return Control{Slider, st.col}
 	}
+	extra := []any{logattr.KeyTalkOver, before.percent}
+	if button != "" {
+		extra = append(extra, logattr.KeyButton, button)
+	}
 	switch {
 	case after.same(before):
 	case !after.on:
-		a.notice(slog.LevelInfo, "talk-over off", m.about(logAt(before), logattr.KeyTalkOver, before.percent)...)
+		a.notice(slog.LevelInfo, "talk-over off", m.about(logAt(before), extra...)...)
 	default:
-		a.notice(slog.LevelInfo, "talk-over on", m.about(logAt(after), logattr.KeyTalkOver, after.percent)...)
+		onExtra := []any{logattr.KeyTalkOver, after.percent}
+		if button != "" {
+			onExtra = append(onExtra, logattr.KeyButton, button)
+		}
+		a.notice(slog.LevelInfo, "talk-over on", m.about(logAt(after), onExtra...)...)
 		if !before.on {
 			m.logUnknownPositions(a)
 		}

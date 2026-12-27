@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Dzobash/apptrol/internal/leds"
+	"github.com/Dzobash/apptrol/internal/logattr"
 )
 
 // Tests for the pure microphone-open question and the rejected-open handling
@@ -79,6 +80,7 @@ type mixerState struct {
 	deviceFor   map[string]string
 	blocked     map[string]string
 	muteSent    map[string]bool
+	muteFailed  map[string]bool
 	ledPatterns map[LED]leds.Pattern
 	front       SeatChanged
 	released    bool
@@ -109,6 +111,7 @@ func captureState(m *Mixer) mixerState {
 		deviceFor:   maps.Clone(m.deviceFor),
 		blocked:     maps.Clone(m.blockedInputs),
 		muteSent:    maps.Clone(m.deviceMuteSent),
+		muteFailed:  maps.Clone(m.deviceMuteFailed),
 		ledPatterns: maps.Clone(m.ledPatterns),
 		front:       m.front,
 		released:    m.released,
@@ -133,6 +136,10 @@ func TestLED14_MicOpensIsPure(t *testing.T) {
 	// reloadOpens would make a held-to-talk-muted microphone live (M back to
 	// mode mute), so the reload simulation runs its full path in these worlds.
 	reloadOpens := testSetup()
+	reloadSwitchDevice := testSetup()
+	switchMic := reloadSwitchDevice.Targets["mic"]
+	switchMic.Match = []string{"webcam"}
+	reloadSwitchDevice.Targets["mic"] = switchMic
 
 	battery := []Event{
 		ButtonPressed{ButtonM, 8},
@@ -144,6 +151,7 @@ func TestLED14_MicOpensIsPure(t *testing.T) {
 		ButtonReleased{ButtonM, 8},
 		ButtonReleased{ButtonR, 8},
 		ConfigChanged{reloadOpens},
+		ConfigChanged{reloadSwitchDevice},
 		ConfigChanged{testSetup()},
 		ControllerDisconnected{},
 		DeviceRemoved{Name: goxlr.Name},
@@ -163,11 +171,16 @@ func TestLED14_MicOpensIsPure(t *testing.T) {
 		name  string
 		build func(t *testing.T) *Mixer
 	}{
-		{"mic live", func(t *testing.T) *Mixer { return started(t).m }},
+		{"mic live with failed mute", func(t *testing.T) *Mixer {
+			w := started(t)
+			w.m.deviceMuteFailed[goxlr.Name] = true
+			return w.m
+		}},
 		{"cough held and M muted", func(t *testing.T) *Mixer {
 			w := started(t)
 			w.press(ButtonS, 8)
 			w.press(ButtonM, 8)
+			w.m.deviceMuteFailed[goxlr.Name] = true
 			return w.m
 		}},
 		{"hold-to-talk with M held", func(t *testing.T) *Mixer {
@@ -502,6 +515,23 @@ func TestLED14_MicOpensButtonReleasedNonCough(t *testing.T) {
 			t.Errorf("MicOpens = %v, want nothing", got)
 		}
 	})
+	t.Run("explicit cough and hold_to_talk combination", func(t *testing.T) {
+		// Direct Setup callers can bypass config validation and combine cough
+		// with hold_to_talk; neither pressing M during an active cough nor
+		// releasing S while M is up opens the microphone (LED-14, ADR 0054).
+		w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}, s8: {Mode: ModeCough}}, State{})
+		w.press(ButtonS, 8)
+		if got := w.m.MicOpens(ButtonPressed{ButtonM, 8}); len(got) != 0 {
+			t.Errorf("MicOpens(M press during cough) = %v, want nothing", got)
+		}
+		if got := w.m.MicOpens(ButtonReleased{ButtonS, 8}); len(got) != 0 {
+			t.Errorf("MicOpens(S release with M up) = %v, want nothing", got)
+		}
+		w.press(ButtonM, 8)
+		if got := w.m.MicOpens(ButtonReleased{ButtonS, 8}); !slices.Equal(got, []LED{m8}) {
+			t.Errorf("MicOpens(S release with M held) = %v, want [M8]", got)
+		}
+	})
 	t.Run("app, unassigned and out-of-range columns", func(t *testing.T) {
 		w := started(t)
 		for _, ev := range []Event{
@@ -760,6 +790,38 @@ func TestLED14_MicOpensConfigChangedRenamed(t *testing.T) {
 			t.Errorf("MicOpens = %v, want [M8]", got)
 		}
 	})
+	t.Run("disconnected muted target renamed and moved with same match opens", func(t *testing.T) {
+		w := started(t)
+		w.press(ButtonM, 8)
+		w.do(DeviceRemoved{Name: goxlr.Name})
+		setup := testSetup()
+		setup.Targets["voice"] = Target{ID: "voice", Name: "Voice", Kind: Input, Match: []string{"GoXLR"}, TalkOverVolume: DefaultTalkOverVolume}
+		delete(setup.Targets, "mic")
+		delete(setup.Assignments, Control{Slider, 8})
+		setup.Assignments[Control{Slider, 7}] = "voice"
+		if got := w.m.MicOpens(ConfigChanged{setup}); !slices.Equal(got, []LED{m7}) {
+			t.Errorf("MicOpens = %v, want [M7]", got)
+		}
+	})
+	t.Run("disconnected default muted target renamed and moved opens", func(t *testing.T) {
+		setup := testSetup()
+		mic := setup.Targets["mic"]
+		mic.FollowsDefault = true
+		mic.Match = nil
+		setup.Targets["mic"] = mic
+		w := newWorld(t, setup, State{})
+		w.do(ControllerConnected{})
+		w.do(AudioSnapshot{Streams: []Stream{spotify}})
+		w.press(ButtonM, 8)
+		next := testSetup()
+		next.Targets["voice"] = Target{ID: "voice", Name: "Voice", Kind: Input, FollowsDefault: true, TalkOverVolume: DefaultTalkOverVolume}
+		delete(next.Targets, "mic")
+		delete(next.Assignments, Control{Slider, 8})
+		next.Assignments[Control{Slider, 7}] = "voice"
+		if got := w.m.MicOpens(ConfigChanged{next}); !slices.Equal(got, []LED{m7}) {
+			t.Errorf("MicOpens = %v, want [M7]", got)
+		}
+	})
 	t.Run("held cough whose match changes device opens", func(t *testing.T) {
 		w := started(t)
 		w.press(ButtonS, 8)
@@ -799,6 +861,19 @@ func TestLED14_MicOpensConfigChangedBlocked(t *testing.T) {
 			t.Errorf("MicOpens = %v, want [M8]", got)
 		}
 	})
+	t.Run("blocked hold_to_talk takes over live device and changes to mute does not open", func(t *testing.T) {
+		setup := twoMicSetup()
+		setup.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
+		w := newWorld(t, setup, State{}) // slider 7 owns goxlr live
+		w.do(ControllerConnected{})
+		w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr, webcam}})
+		if w.micMuted() || w.m.blockedInputs["mic"] == "" {
+			t.Fatal("test setup: expected live slider 7 owner blocking slider 8")
+		}
+		if got := w.m.MicOpens(ConfigChanged{testSetup()}); len(got) != 0 {
+			t.Errorf("MicOpens = %v, want nothing when taking over an already-live device", got)
+		}
+	})
 	t.Run("hold_to_talk to mute while still blocked does not open", func(t *testing.T) {
 		setup := twoMicSetup()
 		setup.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
@@ -810,15 +885,28 @@ func TestLED14_MicOpensConfigChangedBlocked(t *testing.T) {
 			t.Errorf("MicOpens = %v, want nothing while blocked", got)
 		}
 	})
-	t.Run("muted app replaced by an unowned input does not open", func(t *testing.T) {
+	t.Run("muted app replaced by input matching previously unowned device opens", func(t *testing.T) {
 		setup := testSetup()
 		setup.Assignments[Control{Slider, 8}] = "spare"
 		delete(setup.Targets, "mic")
 		w := newWorld(t, setup, State{Muted: map[Control]bool{{Slider, 8}: true}})
 		w.do(ControllerConnected{})
 		w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr, webcam}})
+		// goxlr is already discovered and unowned, so its server mute state is
+		// unknown and chooseDevices queues SetDeviceMute(false) (LED-14).
+		if got := w.m.MicOpens(ConfigChanged{testSetup()}); !slices.Equal(got, []LED{m8}) {
+			t.Errorf("MicOpens = %v, want [M8] for a previously unowned capture device", got)
+		}
+	})
+	t.Run("muted app replaced by input with no matching device does not open", func(t *testing.T) {
+		setup := testSetup()
+		setup.Assignments[Control{Slider, 8}] = "spare"
+		delete(setup.Targets, "mic")
+		w := newWorld(t, setup, State{Muted: map[Control]bool{{Slider, 8}: true}})
+		w.do(ControllerConnected{})
+		w.do(AudioSnapshot{Streams: []Stream{spotify}})
 		if got := w.m.MicOpens(ConfigChanged{testSetup()}); len(got) != 0 {
-			t.Errorf("MicOpens = %v, want nothing: the input was not a muted microphone before", got)
+			t.Errorf("MicOpens = %v, want nothing when no capture device matches", got)
 		}
 	})
 	t.Run("muted app unmuted by a reload does not open", func(t *testing.T) {
@@ -870,32 +958,45 @@ func TestLED14_MicOpensConfigChangedMultiColumn(t *testing.T) {
 	}
 }
 
-// TestLED14_MicOpensConfigChangedLoginScreen covers the reload that itself
-// releases the controller (LED-14, ADR 0054 section 4): with at_login_screen
-// changing from keep to release while the login screen is in front, the
-// controller is no longer owned after the reload, so nothing is gated — and
-// the question must not panic.
+// TestLED14_MicOpensConfigChangedLoginScreen covers reloads changing
+// at_login_screen from keep to release while the login screen is in front
+// (LED-14, ADR 0054 section 4): configChanged runs applyChange before
+// decideController, so a concurrent hold_to_talk -> mute change still unmutes
+// while owned and must be gated; a cough ended only by the release is not.
 func TestLED14_MicOpensConfigChangedLoginScreen(t *testing.T) {
-	setup := testSetup()
-	setup.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
-	w := newWorld(t, setup, State{})
-	w.do(ControllerConnected{})
-	w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr, webcam}})
-	w.do(SeatChanged{Front: FrontLoginScreen}) // "keep": the controller stays
-	if w.m.released {
-		t.Fatal("test setup: the controller was released")
-	}
-	next := testSetup()
-	next.ReleaseAtLoginScreen = true // "release"
-	if got := w.m.MicOpens(ConfigChanged{next}); len(got) != 0 {
-		t.Errorf("MicOpens = %v, want nothing: the reload releases the controller", got)
-	}
+	t.Run("keep to release with hold_to_talk to mute opens", func(t *testing.T) {
+		setup := testSetup()
+		setup.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
+		w := newWorld(t, setup, State{})
+		w.do(ControllerConnected{})
+		w.do(AudioSnapshot{Streams: []Stream{spotify}, Devices: []Device{goxlr, webcam}})
+		w.do(SeatChanged{Front: FrontLoginScreen}) // "keep": the controller stays
+		if w.m.released {
+			t.Fatal("test setup: the controller was released")
+		}
+		next := testSetup()
+		next.ReleaseAtLoginScreen = true // "release"
+		if got := w.m.MicOpens(ConfigChanged{next}); !slices.Equal(got, []LED{m8}) {
+			t.Errorf("MicOpens = %v, want [M8]: applyChange runs before ReleaseController", got)
+		}
+	})
+	t.Run("keep to release during cough without mode change does not open", func(t *testing.T) {
+		w := started(t)
+		w.press(ButtonS, 8)
+		w.do(SeatChanged{Front: FrontLoginScreen}) // "keep": cough stays held
+		next := testSetup()
+		next.ReleaseAtLoginScreen = true // "release": ends cough via release only
+		if got := w.m.MicOpens(ConfigChanged{next}); len(got) != 0 {
+			t.Errorf("MicOpens = %v, want nothing: only release ends the cough", got)
+		}
+	})
 }
 
 // TestLED14_MicOpensConfigChangedFirstLoad covers the first valid
 // configuration after a start without one (LED-14, ADR 0054 section 4,
-// STATE-08 ADR 0025): there is no previous microphone state to open from, so
-// the answer is nothing — with or without a saved mute.
+// STATE-08 ADR 0025): without a discovered device or with a saved mute,
+// nothing opens; with a discovered unowned device and no saved mute,
+// chooseDevices queues SetDeviceMute(false) so the column must be gated.
 func TestLED14_MicOpensConfigChangedFirstLoad(t *testing.T) {
 	t.Run("with a saved mute", func(t *testing.T) {
 		m := NewWithoutConfig(State{Muted: map[Control]bool{{Slider, 8}: true}})
@@ -903,10 +1004,24 @@ func TestLED14_MicOpensConfigChangedFirstLoad(t *testing.T) {
 			t.Errorf("MicOpens = %v, want nothing on the first config load", got)
 		}
 	})
-	t.Run("without a saved mute", func(t *testing.T) {
+	t.Run("without a saved mute and no discovered device", func(t *testing.T) {
 		m := NewWithoutConfig(State{})
 		if got := m.MicOpens(ConfigChanged{testSetup()}); len(got) != 0 {
 			t.Errorf("MicOpens = %v, want nothing on the first config load", got)
+		}
+	})
+	t.Run("with a discovered unowned device and no saved mute opens", func(t *testing.T) {
+		m := NewWithoutConfig(State{})
+		m.Handle(AudioSnapshot{Devices: []Device{goxlr}})
+		if got := m.MicOpens(ConfigChanged{testSetup()}); !slices.Equal(got, []LED{m8}) {
+			t.Errorf("MicOpens = %v, want [M8] for discovered unowned device", got)
+		}
+	})
+	t.Run("with a discovered unowned device and saved mute does not open", func(t *testing.T) {
+		m := NewWithoutConfig(State{Muted: map[Control]bool{{Slider, 8}: true}})
+		m.Handle(AudioSnapshot{Devices: []Device{goxlr}})
+		if got := m.MicOpens(ConfigChanged{testSetup()}); len(got) != 0 {
+			t.Errorf("MicOpens = %v, want nothing when saved mute keeps the mic muted", got)
 		}
 	})
 }
@@ -1054,6 +1169,9 @@ func TestLED14_RejectedButtonReleasedCough(t *testing.T) {
 	}
 	w.wantVolume(spotify.ID, 1)
 	w.wantNotice(slog.LevelInfo, "talk-over off")
+	if got := w.noticeAttr("talk-over off", logattr.KeyButton); got != "S8" {
+		t.Errorf("talk-over off button = %v, want S8 (LOG-14)", got)
+	}
 	if !w.micMuted() {
 		t.Error("the microphone went live although the open was rejected")
 	}

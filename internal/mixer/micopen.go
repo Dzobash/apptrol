@@ -21,9 +21,11 @@ import (
 //   - ButtonPressed on M in mode mute when muted only by M (not coughing)
 //   - ButtonPressed on M in mode hold_to_talk when M is not already held
 //   - ButtonReleased on S in mode cough while held[S] is set and M is not muted
-//   - ConfigChanged that would make a muted microphone live on a slider column
-//     after the reload (unless the reload itself releases the controller for
-//     the login screen)
+//   - ConfigChanged that would make a muted microphone, or a previously unowned
+//     capture device whose server mute state is unknown, live on a slider
+//     column after the reload (including a reload that also changes
+//     at_login_screen to "release", because applyChange runs before
+//     decideController; a cough ended only by the release is not reported)
 func (m *Mixer) MicOpens(ev Event) []LED {
 	switch e := ev.(type) {
 	case ButtonPressed:
@@ -44,7 +46,7 @@ func (m *Mixer) MicOpens(ev Event) []LED {
 				return []LED{mb}
 			}
 		case ModeHoldToTalk:
-			if !m.held[mb] && !m.muted[c] {
+			if !m.held[mb] && !m.muted[c] && !m.coughHeld(e.Column) {
 				return []LED{mb}
 			}
 		}
@@ -56,7 +58,8 @@ func (m *Mixer) MicOpens(ev Event) []LED {
 		c := Control{Slider, e.Column}
 		id := m.setup.Assignments[c]
 		sb := LED{Button: ButtonS, Column: e.Column}
-		if m.blockedInputs[id] != "" || !m.held[sb] || m.mode(sb) != ModeCough || m.muted[c] {
+		if m.blockedInputs[id] != "" || !m.held[sb] || m.mode(sb) != ModeCough || m.muted[c] ||
+			(m.holdToTalk(e.Column) && !m.held[LED{Button: ButtonM, Column: e.Column}]) {
 			return nil
 		}
 		return []LED{{Button: ButtonM, Column: e.Column}}
@@ -115,7 +118,7 @@ func (m *Mixer) HandleRejectedMicOpens(ev Event, rejected []LED) []Action {
 		m.muted[c] = true
 		a.notice(slog.LevelInfo, "cough off", m.about(c, logattr.KeyButton, sb.String())...)
 		a.notice(slog.LevelInfo, "muted", m.about(c, logattr.KeyButton, sb.String())...)
-		m.applyChange(&a, before, c)
+		m.applyChangeButton(&a, before, c, sb.String())
 		m.heldFeedback(&a, sb)
 		a.add(StateChanged{})
 	case ConfigChanged:
@@ -129,12 +132,11 @@ func (m *Mixer) HandleRejectedMicOpens(ev Event, rejected []LED) []Action {
 // so reload open detection stays aligned with the real reload rules without
 // mutating m (LED-14, ADR 0054 section 4).
 func (m *Mixer) micOpensOnReload(s Setup) []LED {
-	// If this reload itself releases the controller (at_login_screen changing
-	// from "keep" to "release" while the login screen is in front), the
-	// controller is no longer owned after the reload.
-	if !m.released && (m.front.Front == FrontOtherUser || (m.front.Front == FrontLoginScreen && s.ReleaseAtLoginScreen)) {
-		return nil
-	}
+	// configChanged runs applyChange before decideController, so a reload that
+	// both changes at_login_screen from "keep" to "release" and changes a mode
+	// (e.g. hold_to_talk -> mute) still unmutes the device before releasing the
+	// controller. A cough that only the release itself ends stays held here and
+	// is not reported.
 	sim := m.cloneForReload()
 	var a actions
 	old := m.setup.Assignments
@@ -149,7 +151,7 @@ func (m *Mixer) micOpensOnReload(s Setup) []LED {
 
 	// Record whether each device held before the reload was muted so renaming
 	// a target ID or handing the device to another input still counts as
-	// opening a muted microphone.
+	// opening a muted microphone — and a live prior owner is never gated.
 	oldDevMuted := map[string]bool{}
 	for id, dev := range m.deviceFor {
 		if dev != "" {
@@ -167,23 +169,52 @@ func (m *Mixer) micOpensOnReload(s Setup) []LED {
 		if sim.blockedInputs[newID] != "" || sim.effectiveMute(newID) {
 			continue
 		}
-		if m.wasMutedMic(col, newID, sim.deviceFor[newID], oldDevMuted) {
+		if m.wasMutedMic(col, newID, sim.deviceFor[newID], sim, oldDevMuted) {
 			opens = append(opens, LED{Button: ButtonM, Column: col})
 		}
 	}
 	return opens
 }
 
-func (m *Mixer) wasMutedMic(col int, newID, newDev string, oldDevMuted map[string]bool) bool {
-	if newDev != "" && oldDevMuted[newDev] {
+func (m *Mixer) coughHeld(col int) bool {
+	sb := LED{Button: ButtonS, Column: col}
+	return m.held[sb] && m.mode(sb) == ModeCough
+}
+
+func (m *Mixer) wasMutedMic(col int, newID, newDev string, sim *Mixer, oldDevMuted map[string]bool) bool {
+	if newDev != "" {
+		if wasMuted, hadOwner := oldDevMuted[newDev]; hadOwner {
+			return wasMuted
+		}
+		// Previously unowned device: the mixer does not know its server mute
+		// state, and chooseDevices will queue SetDeviceMute(false).
 		return true
 	}
 	if _, existed := m.controlOf[newID]; existed {
 		return m.setup.Targets[newID].Kind == Input && m.effectiveMute(newID)
 	}
-	if newDev == "" {
-		c := Control{Slider, col}
-		if oldID, ok := m.setup.Assignments[c]; ok && m.setup.Targets[oldID].Kind == Input && m.deviceFor[oldID] == "" && m.effectiveMute(oldID) {
+	return m.wasUnavailableMutedMic(col, sim.setup.Targets[newID], sim.fragments[newID])
+}
+
+// wasUnavailableMutedMic matches a newly named target with no attached device
+// back to a previously muted, unavailable input target — either on the same
+// slider column, or moved to another column with the same match or default rule.
+func (m *Mixer) wasUnavailableMutedMic(col int, newTarget Target, newFrags []string) bool {
+	c := Control{Slider, col}
+	if oldID, ok := m.setup.Assignments[c]; ok && m.setup.Targets[oldID].Kind == Input && m.deviceFor[oldID] == "" && m.effectiveMute(oldID) {
+		return true
+	}
+	for oldID, oldTarget := range m.setup.Targets {
+		if oldTarget.Kind != Input || m.deviceFor[oldID] != "" {
+			continue
+		}
+		if _, assigned := m.controlOf[oldID]; !assigned || !m.effectiveMute(oldID) {
+			continue
+		}
+		if oldTarget.FollowsDefault != newTarget.FollowsDefault {
+			continue
+		}
+		if newTarget.FollowsDefault || (len(newFrags) > 0 && slices.Equal(m.fragments[oldID], newFrags)) {
 			return true
 		}
 	}
