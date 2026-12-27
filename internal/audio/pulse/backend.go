@@ -1600,14 +1600,21 @@ func (b *Backend) recordVolumeWant(id uint32, v float64) {
 	b.volWant[id] = append(q, volumeWant{volume: clamped, until: now.Add(ownVolume)})
 }
 
-// outsideDeviceMute is outsideStreamMute for capture devices.
+// outsideDeviceMute is outsideStreamMute for capture devices. An open guard
+// window suppresses a change; sourceEvent reaches this log only when ownership
+// was answered, the guard is not released, and no control has set a mute.
+// Log the decision after releasing mu (INPUT-09, LOG-15, ADR 0038).
 func (b *Backend) outsideDeviceMute(name string, muted bool) bool {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if g := b.devGuard[name]; g != nil && time.Now().Before(g.until) {
+		b.mu.Unlock()
+		b.log.Debug("input mute change not taken over: the new-input guard window is open",
+			logattr.KeyDeviceName, name, logattr.KeyMuted, muted)
 		return false
 	}
-	return outsideMute(b.devMuteWant, name, muted)
+	outside := outsideMute(b.devMuteWant, name, muted)
+	b.mu.Unlock()
+	return outside
 }
 
 // outsideOutputMute reports whether an output's mute changing to muted was
