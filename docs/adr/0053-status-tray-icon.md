@@ -111,11 +111,11 @@ for the Phase 3 menu — a documented limit, not a reason to add a menu now.
 
 ```text
               ┌───────────────────────────────┐
-              │ outage due?  no valid config? │── yes ──▶ PROBLEM  (red ×, NeedsAttention)
+              │ outage due?  no valid config? │── yes ──▶ PROBLEM  (red tile with ×, NeedsAttention)
               └───────────────┬───────────────┘
                               no
               ┌───────────────┴───────────────┐
-              │ controller missing?           │── yes ──▶ WARNING  (yellow !, Active)
+              │ controller missing?           │── yes ──▶ WARNING  (amber tile with !, Active)
               │ reload rejected?              │
               └───────────────┬───────────────┘
                               no

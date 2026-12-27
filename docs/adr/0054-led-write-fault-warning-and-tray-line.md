@@ -18,7 +18,7 @@ At a glance:
 
 | # | Question | Decided | Section |
 |---|---|---|---|
-| D1 | Tray level and priority-table slot | A: `Warning` (yellow `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
+| D1 | Tray level and priority-table slot | A: `Warning` (the amber tile's dark `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
 | D2 | Notification urgency, `expire_timeout` and lock screen | A: normal urgency, daemon default `expire_timeout`, dismissible, unchanged across `locked`/`inactive`/`unknown` | 2 |
 | D3 | When do the notification and tray line appear? | A: after 2 s without a complete frame delivered (both surfaces share that moment); section 4's mic gate is immediate | 1 |
 | D4 | Rejected microphone open while the fault lasts | A: if the notification was not yet confirmed shown (no daemon / error), try again on the next rejected open; once shown and gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |

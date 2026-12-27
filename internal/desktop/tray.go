@@ -217,9 +217,13 @@ func (p trayProps) Get(iface, name string) (dbus.Variant, *dbus.Error) {
 	return v, nil
 }
 
-// GetAll returns every property, all of the same snapshot (TRAY-01).
+// GetAll returns every property, all of the same snapshot (TRAY-01). An
+// empty interface name asks for the properties of the whole object, as the
+// D-Bus specification's org.freedesktop.DBus.Properties allows, and the
+// item's own interface is the only one that has any; every other name is
+// still unknown.
 func (p trayProps) GetAll(iface string) (map[string]dbus.Variant, *dbus.Error) {
-	if iface != ifaceTray {
+	if iface != ifaceTray && iface != "" {
 		return nil, dbus.NewError("org.freedesktop.DBus.Error.UnknownInterface", []any{"unknown interface"})
 	}
 	return *p.published.Load(), nil

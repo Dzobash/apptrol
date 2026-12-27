@@ -13,8 +13,8 @@ import (
 // The status tray icon's images (TRAY-04, ADR 0053 §4): the mark at 16, 24 and
 // 32 px, and, for the two problem states, drawing D, "logo + sign": a full
 // rounded tile with the simplified logo and the level's sign. This file has
-// no D-Bus code; the StatusNotifierItem that serves the pixmaps is built on
-// top of it later (ADR 0053 §5).
+// no D-Bus code; the StatusNotifierItem that serves the pixmaps is in
+// tray.go (ADR 0053 §5).
 
 // trayImage is the tray icon's image: the plain mark, the warning tile or
 // the problem tile (ADR 0053 §2, §4).

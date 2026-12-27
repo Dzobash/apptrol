@@ -3,7 +3,9 @@ package desktop
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -186,6 +188,48 @@ func TestTRAY01_IntrospectionMatchesTheProperties(t *testing.T) {
 	}
 	if len(described) != len(properties) {
 		t.Errorf("%d properties described, want %d", len(described), len(properties))
+	}
+}
+
+// An empty interface name asks for the item's properties like the item's own
+// interface, as the D-Bus specification's org.freedesktop.DBus.Properties
+// allows; an unknown property of the item and any other interface are still
+// refused (TRAY-01).
+func TestTRAY01_AnEmptyInterfaceNameIsAcceptedLikeTheItemInterface(t *testing.T) {
+	tr, _, _ := newFakeTray(t, fakeConfig{}, trayRunning)
+	if !tr.export() {
+		t.Fatal("not exported")
+	}
+	p := trayProps{&tr.published}
+	named, err := p.GetAll(ifaceTray)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := p.GetAll("")
+	if err != nil {
+		t.Fatalf(`GetAll("") = %v, want the item's properties`, err)
+	}
+	if !slices.Equal(slices.Sorted(maps.Keys(named)), slices.Sorted(maps.Keys(empty))) {
+		t.Errorf(`GetAll("") returned %d properties, want the same as GetAll(%q)`, len(empty), ifaceTray)
+	}
+	for _, iface := range []string{ifaceTray, ""} {
+		v, err := p.Get(iface, "Status")
+		if err != nil {
+			t.Errorf("Get(%q, Status) = %v, want no error", iface, err)
+			continue
+		}
+		if got, want := v.Value(), trayRunning.Level.itemStatus(); got != want {
+			t.Errorf("Get(%q, Status) = %v, want %v", iface, got, want)
+		}
+	}
+	if _, err := p.Get("", "NoSuchProperty"); err == nil || err.Name != "org.freedesktop.DBus.Error.UnknownProperty" {
+		t.Errorf(`Get("", "NoSuchProperty") = %v, want UnknownProperty`, err)
+	}
+	if _, err := p.GetAll("org.example.None"); err == nil || err.Name != "org.freedesktop.DBus.Error.UnknownInterface" {
+		t.Errorf(`GetAll("org.example.None") = %v, want UnknownInterface`, err)
+	}
+	if _, err := p.Get("org.example.None", "Status"); err == nil || err.Name != "org.freedesktop.DBus.Error.UnknownInterface" {
+		t.Errorf(`Get("org.example.None", "Status") = %v, want UnknownInterface`, err)
 	}
 }
 
@@ -442,6 +486,49 @@ func TestTRAY07_AFailedRegistrationIsLoggedAndNotRepeated(t *testing.T) {
 	tr.answered(answer(t, tr))
 	if logged(log, "tray icon registered") != 1 {
 		t.Errorf("not registered after the next owner change:\n%s", log)
+	}
+}
+
+// soonExpired is a withTimeout hook whose deadline passes at once: a call
+// made under it reaches the watcher, then the deadline and not the watcher
+// answers it, and the test waits for no clock of its own (QA-11).
+func soonExpired(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, 10*time.Millisecond)
+}
+
+// The watcher stays silent past the registration's deadline: the failure is
+// recorded with the timeout's fixed text and not tried again until the owner
+// changes; the new owner is registered with again (TRAY-05, TRAY-07, ADR
+// 0053 §5).
+func TestTRAY07_AnUnansweredRegistrationTimesOut(t *testing.T) {
+	tr, f, log := newFakeTray(t, fakeConfig{
+		owners: map[string]string{watcherName: watcherA},
+		gate:   map[string]chan struct{}{registerWithA: make(chan struct{})},
+	}, trayRunning)
+	tr.withTimeout = soonExpired
+	tr.follow(watcherOwner{owner: watcherA, seq: 1})
+	expectCall(t, f, registerWithA)
+	call := answer(t, tr)
+	if !errors.Is(call.Err, context.DeadlineExceeded) {
+		t.Fatalf("the unanswered registration failed with %v, want the deadline", call.Err)
+	}
+	tr.answered(call)
+	expectNoCall(t, f)
+	for _, part := range []string{"level=DEBUG", "tray icon registration failed", "error.type=tray_register_failed",
+		`exception.message="the status notifier watcher did not answer in time"`} {
+		if logged(log, part) != 1 {
+			t.Errorf("the log lacks one %q:\n%s", part, log)
+		}
+	}
+
+	// What happens next: nothing is sent by itself, and the next owner
+	// change is registered with again.
+	tr.withTimeout = noTimeout
+	tr.follow(watcherOwner{owner: watcherB, seq: 2})
+	expectCall(t, f, registerWithB)
+	tr.answered(answer(t, tr))
+	if n := logged(log, "tray icon registered"); n != 1 {
+		t.Errorf("registered %d times with the new owner, want 1:\n%s", n, log)
 	}
 }
 

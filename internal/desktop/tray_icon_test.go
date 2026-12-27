@@ -11,7 +11,7 @@ import (
 )
 
 // The tray icon's image tests (TRAY-04, ADR 0053 §4). They check the images
-// only: the D-Bus item that serves them is a later part of #346.
+// only; the D-Bus item that serves them is in tray.go.
 
 // TestTRAY04_TheEmbeddedPNGsMatchTheBrandOriginals fails when a copy in
 // internal/desktop/trayicons drifts from its original in
