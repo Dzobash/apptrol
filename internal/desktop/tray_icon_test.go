@@ -36,23 +36,24 @@ func TestTRAY04_TheEmbeddedPNGsMatchTheBrandOriginals(t *testing.T) {
 
 // TestTRAY04_PixmapsComeIn16_24_32Order checks the sizes hosts receive, their
 // order and the a(iiay) data length, and that every call returns fresh memory
-// (TRAY-04, ADR 0053 §4).
+// (TRAY-04, ADR 0053 §4). The sizes are written out: a size added to or
+// removed from the served set fails here, not only in the production table.
 func TestTRAY04_PixmapsComeIn16_24_32Order(t *testing.T) {
 	for _, img := range []trayImage{trayImageNormal, trayImageWarning, trayImageProblem} {
 		pixmaps, err := trayPixmaps(img)
 		if err != nil {
 			t.Fatalf("image %d: %v", img, err)
 		}
-		if len(pixmaps) != len(trayIconSizes) {
-			t.Fatalf("image %d: got %d pixmaps, want %d", img, len(pixmaps), len(trayIconSizes))
+		if len(pixmaps) != 3 {
+			t.Fatalf("image %d: got %d pixmaps, want 3", img, len(pixmaps))
 		}
-		for k, s := range trayIconSizes {
+		for k, want := range []int{16, 24, 32} {
 			pm := pixmaps[k]
-			if pm.Width != int32(s.pixels) || pm.Height != int32(s.pixels) {
-				t.Errorf("image %d: pixmap %d is %dx%d, want %dx%d", img, k, pm.Width, pm.Height, s.pixels, s.pixels)
+			if pm.Width != int32(want) || pm.Height != int32(want) {
+				t.Errorf("image %d: pixmap %d is %dx%d, want %dx%d", img, k, pm.Width, pm.Height, want, want)
 			}
-			if want := int(pm.Width) * int(pm.Height) * 4; len(pm.Data) != want {
-				t.Errorf("image %d: pixmap %d holds %d bytes, want %d", img, k, len(pm.Data), want)
+			if got := int(pm.Width) * int(pm.Height) * 4; len(pm.Data) != got {
+				t.Errorf("image %d: pixmap %d holds %d bytes, want %d", img, k, len(pm.Data), got)
 			}
 		}
 	}
@@ -71,6 +72,45 @@ func TestTRAY04_PixmapsComeIn16_24_32Order(t *testing.T) {
 	}
 	if again[0].Data[0] != before {
 		t.Error("a later result shares memory with an earlier one")
+	}
+}
+
+// TestTRAY04_EachLevelShowsItsOwnImage pins the level to its image and the
+// image to its tile color, both written out here: a swapped Warning and
+// Problem image or mapping fails, whatever the drawing does (TRAY-04, ADR
+// 0053 §4). The tile color is read as the pixmap's most common one: the
+// tile covers the whole square, so where the logo is drawn does not matter.
+func TestTRAY04_EachLevelShowsItsOwnImage(t *testing.T) {
+	for _, tc := range []struct {
+		level TrayLevel
+		image trayImage
+		tile  color.NRGBA // ADR 0053 §4: the amber tile, the red tile
+	}{
+		{TrayOK, trayImageNormal, color.NRGBA{}}, // the mark: no tile to check
+		{TrayWarning, trayImageWarning, color.NRGBA{A: 0xff, R: 0xff, G: 0xc4, B: 0x00}},
+		{TrayProblem, trayImageProblem, color.NRGBA{A: 0xff, R: 0xe0, G: 0x1b, B: 0x24}},
+	} {
+		if got := tc.level.image(); got != tc.image {
+			t.Errorf("%v shows image %d, want %d (TRAY-04)", tc.level, got, tc.image)
+		}
+		if tc.level == TrayOK {
+			continue
+		}
+		pm := mustTrayPixmaps(t, tc.image)[0] // the 16 px pixmap
+		counts := map[color.NRGBA]int{}
+		for i := 0; i+3 < len(pm.Data); i += 4 {
+			counts[color.NRGBA{A: pm.Data[i], R: pm.Data[i+1], G: pm.Data[i+2], B: pm.Data[i+3]}]++
+		}
+		var best color.NRGBA
+		for c, n := range counts {
+			if n > counts[best] {
+				best = c
+			}
+		}
+		if best != tc.tile {
+			t.Errorf("%v's 16 px image is mostly NRGBA{%02x,%02x,%02x,%02x}, want the level's tile %v (TRAY-04)",
+				tc.level, best.A, best.R, best.G, best.B, tc.tile)
+		}
 	}
 }
 

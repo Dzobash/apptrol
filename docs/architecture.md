@@ -1038,8 +1038,12 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
 
   The **controller grace** (5 s, `Options.ControllerGrace`, zero: the default) runs from
   the service's start and from every `TakeController`. Only a real `ControllerConnected`
-  ends it early — not the LED resend's `Resync` event, not while released — a release
-  cancels it, and when it expires the level is evaluated again without any other event,
+  ends it early — not the LED resend's `Resync` event, not while released, and not one
+  whose release count is not the service's own: the controller adapter stamps how many
+  times the controller had been let go into every connect, and a connect of an already
+  released session can still be waiting in the queue, where it must count for nothing.
+  A release cancels the grace, and when it expires the level is evaluated again without
+  any other event,
   so a controller missing from the start warns after 5 s and a later unplug at once. The
   service keeps one timer channel in the event loop, like the LED resync, and only the
   newest one is selected: a still-pending older timer can never end a newer grace. No
@@ -1362,6 +1366,12 @@ configuration and stopping keep their short texts.
 
 The first row that applies, from the bottom up, is shown: stopping beats everything,
 then a released controller, then a missing configuration, then the controller.
+A connect counts only when it names the releases the service has carried out: the
+controller adapter writes its own release count into every `ControllerConnected`, so a
+queued connect of an already released session — the seat can change twice before it
+arrives, and after a release no disconnect would correct it — counts for nothing, for
+the Status line and the tray's grace alike (TRAY-02, SVC-09). Repeated `Resync` events
+of the LED resend count for nothing either.
 Only a changed text is sent, so repeated "controller connected" events of the LED resend
 cost nothing. Writing to systemd's socket has no time limit and blocks when systemd stops
 reading, so the loop never writes: `SetStatus` hands the text to a sender goroutine and

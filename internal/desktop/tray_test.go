@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,13 +44,19 @@ const (
 // newFakeTray returns a tray on a fake bus as cfg says, with st set and calls
 // that wait for the test, not for a clock (QA-11).
 func newFakeTray(t *testing.T, cfg fakeConfig, st TrayStatus) (*tray, *fake, *syncBuffer) {
+	return newFakeTrayIn(t.Context(), t, cfg, st)
+}
+
+// newFakeTrayIn is newFakeTray with the tray's own context, for tests that
+// end the session themselves.
+func newFakeTrayIn(ctx context.Context, t *testing.T, cfg fakeConfig, st TrayStatus) (*tray, *fake, *syncBuffer) {
 	t.Helper()
 	log := &syncBuffer{}
 	f := fakeBus(t, cfg)
 	b := New(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})), "")
 	b.startSession(f.conn)
 	b.SetTray(st)
-	tr := newTray(t.Context(), b, f.conn, f.queue)
+	tr := newTray(ctx, b, f.conn, f.queue)
 	tr.withTimeout = noTimeout
 	t.Cleanup(tr.dropRegistration)
 	return tr, f, log
@@ -65,6 +72,19 @@ func expectCall(t *testing.T, f *fake, want string) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("no message, want %q", want)
+	}
+}
+
+// expectNoAutoStart requires that the call the fake bus saw, named as
+// expectCall names it, was made with NO_AUTO_START, so an unowned or exiting
+// watcher is never activated (TRAY-05, DESK-03).
+func expectNoAutoStart(t *testing.T, f *fake, call string) {
+	t.Helper()
+	f.mu.Lock()
+	flags, ok := f.flags[call]
+	f.mu.Unlock()
+	if !ok || flags&dbus.FlagNoAutoStart == 0 {
+		t.Errorf("the call %q was made without NO_AUTO_START (flags %v)", call, flags)
 	}
 }
 
@@ -225,6 +245,18 @@ func TestTRAY01_AnEmptyInterfaceNameIsAcceptedLikeTheItemInterface(t *testing.T)
 	if _, err := p.Get("", "NoSuchProperty"); err == nil || err.Name != "org.freedesktop.DBus.Error.UnknownProperty" {
 		t.Errorf(`Get("", "NoSuchProperty") = %v, want UnknownProperty`, err)
 	}
+	// The object's other interfaces are valid but have no properties: an
+	// empty map, as the specification's Properties allows (TRAY-01).
+	for _, iface := range []string{ifaceProps, ifaceIntrospect, "org.freedesktop.DBus.Peer"} {
+		all, err := p.GetAll(iface)
+		if err != nil {
+			t.Errorf("GetAll(%q) = %v, want no error", iface, err)
+			continue
+		}
+		if len(all) != 0 {
+			t.Errorf("GetAll(%q) = %d properties, want none", iface, len(all))
+		}
+	}
 	if _, err := p.GetAll("org.example.None"); err == nil || err.Name != "org.freedesktop.DBus.Error.UnknownInterface" {
 		t.Errorf(`GetAll("org.example.None") = %v, want UnknownInterface`, err)
 	}
@@ -248,6 +280,7 @@ func TestTRAY06_NoIconBeforeTheFirstStatus(t *testing.T) {
 	expectCall(t, f, "AddMatch "+busName)
 	expectCall(t, f, "GetNameOwner "+busName)
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	stop()
 	waitClosed(t, stopped)
 }
@@ -280,6 +313,7 @@ func TestTRAY05_ExportedBeforeItRegisters(t *testing.T) {
 	}
 	close(gate)
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	cancel()
 	waitClosed(t, stopped)
 }
@@ -295,6 +329,7 @@ func TestTRAY05_AnOwnerAppearingBeforeTheAnswerIsRegisteredOnce(t *testing.T) {
 	expectCall(t, f, "AddMatch "+busName)
 	expectCall(t, f, "GetNameOwner "+busName)
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	// The change itself is older than the answer; its wake finds nothing new.
 	if tr.follow(tr.signals.takeWatcher()) {
 		t.Error("the change from before the answer was acted on again")
@@ -320,6 +355,7 @@ func TestTRAY05_TheNewestOwnerWinsInEitherOrder(t *testing.T) {
 			tr, f, _ := newFakeTray(t, fakeConfig{}, trayRunning)
 			tr.follow(told...)
 			expectCall(t, f, registerWithB)
+			expectNoAutoStart(t, f, registerWithB)
 			if tr.follow(older) {
 				t.Error("an older word on the owner was acted on")
 			}
@@ -348,11 +384,13 @@ func TestTRAY05_ASuccessFromAFormerOwnerDoesNotCount(t *testing.T) {
 	expectCall(t, f, "AddMatch "+busName)
 	expectCall(t, f, "GetNameOwner "+busName)
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	tr.answered(answer(t, tr))
 	if n := logged(log, "tray icon registered"); n != 0 {
 		t.Errorf("the former owner's answer counted; log:\n%s", log)
 	}
 	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
 	tr.answered(answer(t, tr))
 	if n := logged(log, "tray icon registered"); n != 1 {
 		t.Errorf("registered %d times, want 1; log:\n%s", n, log)
@@ -367,10 +405,12 @@ func TestTRAY05_AnOwnerChangeWithAnAnswerOutstanding(t *testing.T) {
 	tr, f, log := newFakeTray(t, fakeConfig{gate: map[string]chan struct{}{registerWithA: gate}}, trayRunning)
 	tr.follow(watcherOwner{owner: watcherA, seq: 1})
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	old := tr.reply
 
 	tr.follow(watcherOwner{owner: watcherB, seq: 2})
 	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
 	if tr.reply == old {
 		t.Fatal("the new registration shares the old one's answer")
 	}
@@ -411,6 +451,7 @@ func TestTRAY05_NoWatcherThenALateOne(t *testing.T) {
 		tr.follow(tr.signals.takeWatcher())
 	}
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	expectNoCall(t, f)
 	if n := logged(log, "no status notifier watcher; tray icon waits"); n != 1 {
 		t.Errorf("logged %d times, want once per connection:\n%s", n, log)
@@ -460,6 +501,7 @@ func TestTRAY07_AFailedRegistrationIsLoggedAndNotRepeated(t *testing.T) {
 	}, trayRunning)
 	tr.follow(watcherOwner{owner: watcherA, seq: 1})
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 	tr.answered(answer(t, tr))
 	expectNoCall(t, f)
 	for _, part := range []string{"level=DEBUG", "tray icon registration failed", "error.type=tray_register_failed",
@@ -483,18 +525,43 @@ func TestTRAY07_AFailedRegistrationIsLoggedAndNotRepeated(t *testing.T) {
 	failWrite.Store(nil)
 	tr.follow(watcherOwner{owner: watcherB, seq: 3})
 	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
 	tr.answered(answer(t, tr))
 	if logged(log, "tray icon registered") != 1 {
 		t.Errorf("not registered after the next owner change:\n%s", log)
 	}
 }
 
-// soonExpired is a withTimeout hook whose deadline passes at once: a call
-// made under it reaches the watcher, then the deadline and not the watcher
-// answers it, and the test waits for no clock of its own (QA-11).
-func soonExpired(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, 10*time.Millisecond)
+// soonExpired is a withTimeout hook whose deadline the test fires itself:
+// the registration is made under it, and cancel — not a clock — ends the
+// wait with DeadlineExceeded, so the test waits for no time of its own
+// (QA-11).
+func soonExpired(_ context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	ctx := &expiredContext{done: make(chan struct{})}
+	return ctx, ctx.expire
 }
+
+// expiredContext is a context whose deadline has passed once expire was
+// called: Done closes and Err reports DeadlineExceeded, as a timed-out
+// context would.
+type expiredContext struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (c *expiredContext) expire() { c.once.Do(func() { close(c.done) }) }
+
+func (*expiredContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *expiredContext) Done() <-chan struct{}     { return c.done }
+func (c *expiredContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+func (*expiredContext) Value(any) any { return nil }
 
 // The watcher stays silent past the registration's deadline: the failure is
 // recorded with the timeout's fixed text and not tried again until the owner
@@ -508,6 +575,8 @@ func TestTRAY07_AnUnansweredRegistrationTimesOut(t *testing.T) {
 	tr.withTimeout = soonExpired
 	tr.follow(watcherOwner{owner: watcherA, seq: 1})
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	tr.cancel() // the deadline passes when the test says so, not by a clock
 	call := answer(t, tr)
 	if !errors.Is(call.Err, context.DeadlineExceeded) {
 		t.Fatalf("the unanswered registration failed with %v, want the deadline", call.Err)
@@ -526,9 +595,50 @@ func TestTRAY07_AnUnansweredRegistrationTimesOut(t *testing.T) {
 	tr.withTimeout = noTimeout
 	tr.follow(watcherOwner{owner: watcherB, seq: 2})
 	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
 	tr.answered(answer(t, tr))
 	if n := logged(log, "tray icon registered"); n != 1 {
 		t.Errorf("registered %d times with the new owner, want 1:\n%s", n, log)
+	}
+}
+
+// A successful reply that the tray takes only after the connection closed is
+// not a registration: it is not logged, as failed() already says for the
+// errors (TRAY-05, TRAY-07).
+func TestTRAY05_AReplyTakenAfterTheConnectionClosedIsNotLogged(t *testing.T) {
+	tr, f, log := newFakeTray(t, fakeConfig{owners: map[string]string{watcherName: watcherA}}, trayRunning)
+	tr.follow(watcherOwner{owner: watcherA, seq: 1})
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	call := answer(t, tr)
+	if call.Err != nil {
+		t.Fatalf("the registration failed early: %v", call.Err)
+	}
+	if err := f.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tr.answered(call)
+	if n := logged(log, "tray icon registered"); n != 0 {
+		t.Errorf("a reply taken after the connection closed was logged (%d records):\n%s", n, log)
+	}
+}
+
+// The same for a reply the tray takes after its session ended, for example at
+// shutdown (TRAY-05, TRAY-07).
+func TestTRAY05_AReplyTakenAfterTheSessionEndedIsNotLogged(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	tr, f, log := newFakeTrayIn(ctx, t, fakeConfig{owners: map[string]string{watcherName: watcherA}}, trayRunning)
+	tr.follow(watcherOwner{owner: watcherA, seq: 1})
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	call := answer(t, tr)
+	if call.Err != nil {
+		t.Fatalf("the registration failed early: %v", call.Err)
+	}
+	cancel()
+	tr.answered(call)
+	if n := logged(log, "tray icon registered"); n != 0 {
+		t.Errorf("a reply taken after the session ended was logged (%d records):\n%s", n, log)
 	}
 }
 
@@ -595,6 +705,7 @@ func TestTRAY06_AWithheldAnswerHoldsNothingUp(t *testing.T) {
 	expectCall(t, f, "AddMatch "+busName)
 	expectCall(t, f, "GetNameOwner "+busName)
 	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
 
 	tr.b.SetTray(trayOutage)
 	for _, name := range []string{"NewStatus ", "NewIcon ", "NewAttentionIcon ", "NewTitle ", "NewToolTip "} {

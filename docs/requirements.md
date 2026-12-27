@@ -376,8 +376,9 @@ to retaining balance through zero for a live device (ADR 0039).
 Designed in [ADR 0053](adr/0053-status-tray-icon.md), accepted 2026-12-19
 ([#346](https://github.com/Dzobash/apptrol/issues/346)), and amended by
 [ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md), accepted 2026-12-25
-(built after #100, #346 and #31). Implementation pending. The menu stays in Phase 3
-(ADR 0021).
+(built after #100, #346 and #31). The status icon is built for `0.4.0`; only its
+`led_output_failing` line (LED-13) waits for the last of those three. The menu stays
+in Phase 3 (ADR 0021).
 
 | ID | Requirement | Level |
 |---|---|---|

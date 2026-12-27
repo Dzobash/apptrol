@@ -1081,7 +1081,13 @@ record = { app = "discord" }
 					return
 				}
 
-				e.send(mixer.ControllerConnected{})
+				// The disconnect case had no release; after the take, the
+				// connect names the release the service carried out (TRAY-02).
+				connect := mixer.ControllerConnected{}
+				if action == "release" {
+					connect = mixer.ControllerConnected{Releases: 1}
+				}
+				e.send(connect)
 				synctest.Wait()
 				e.ctl.mu.Lock()
 				defer e.ctl.mu.Unlock()
@@ -1746,7 +1752,7 @@ func TestSVC13_StatusLineFollowsTheController(t *testing.T) {
 	e.send(mixer.ControllerConnected{Resync: true})
 	e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
 	e.waitStatus(statusLine("controller not found")) // until the controller connects again
-	e.send(mixer.ControllerConnected{})
+	e.send(mixer.ControllerConnected{Releases: 1})   // the new session's connect, after the release (TRAY-02)
 	e.waitStatus(statusLine("controller connected · 3 controls assigned"))
 }
 

@@ -220,13 +220,26 @@ func (p trayProps) Get(iface, name string) (dbus.Variant, *dbus.Error) {
 // GetAll returns every property, all of the same snapshot (TRAY-01). An
 // empty interface name asks for the properties of the whole object, as the
 // D-Bus specification's org.freedesktop.DBus.Properties allows, and the
-// item's own interface is the only one that has any; every other name is
-// still unknown.
+// item's own interface is the only one that has any; the other interfaces
+// the object really exports have none, so they return an empty map, and
+// every other name is still unknown.
 func (p trayProps) GetAll(iface string) (map[string]dbus.Variant, *dbus.Error) {
-	if iface != ifaceTray && iface != "" {
-		return nil, dbus.NewError("org.freedesktop.DBus.Error.UnknownInterface", []any{"unknown interface"})
+	switch iface {
+	case ifaceTray, "":
+		return *p.published.Load(), nil
+	case ifaceProps, ifaceIntrospect, "org.freedesktop.DBus.Peer":
+		return map[string]dbus.Variant{}, nil
 	}
-	return *p.published.Load(), nil
+	return nil, dbus.NewError("org.freedesktop.DBus.Error.UnknownInterface", []any{"unknown interface"})
+}
+
+// noChangedSignal marks every property with the D-Bus annotation that says
+// no PropertiesChanged signal follows a change: the item announces its own
+// signals instead (TRAY-01, ADR 0053 §1 and §5). The attribute godbus's
+// introspect package does not know is written as this annotation, which the
+// specification defines as its equal.
+var noChangedSignal = []introspect.Annotation{
+	{Name: "org.freedesktop.DBus.Property.EmitsChangedSignal", Value: "false"},
 }
 
 // trayIntrospection describes the item's object; the watcher checks that the
@@ -245,23 +258,23 @@ var trayIntrospection = introspect.NewIntrospectable(&introspect.Node{Interfaces
 			{Name: "NewIcon"}, {Name: "NewAttentionIcon"}, {Name: "NewTitle"}, {Name: "NewToolTip"},
 		},
 		Properties: []introspect.Property{
-			{Name: "Category", Type: "s", Access: "read"},
-			{Name: "Id", Type: "s", Access: "read"},
-			{Name: "Title", Type: "s", Access: "read"},
-			{Name: "Status", Type: "s", Access: "read"},
-			{Name: "WindowId", Type: "i", Access: "read"},
-			{Name: "ItemIsMenu", Type: "b", Access: "read"},
-			{Name: "Menu", Type: "o", Access: "read"},
-			{Name: "IconName", Type: "s", Access: "read"},
-			{Name: "IconThemePath", Type: "s", Access: "read"},
-			{Name: "IconPixmap", Type: "a(iiay)", Access: "read"},
-			{Name: "OverlayIconName", Type: "s", Access: "read"},
-			{Name: "OverlayIconPixmap", Type: "a(iiay)", Access: "read"},
-			{Name: "AttentionIconName", Type: "s", Access: "read"},
-			{Name: "AttentionIconPixmap", Type: "a(iiay)", Access: "read"},
-			{Name: "IconAccessibleDesc", Type: "s", Access: "read"},
-			{Name: "AttentionAccessibleDesc", Type: "s", Access: "read"},
-			{Name: "ToolTip", Type: "(sa(iiay)ss)", Access: "read"},
+			{Name: "Category", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "Id", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "Title", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "Status", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "WindowId", Type: "i", Access: "read", Annotations: noChangedSignal},
+			{Name: "ItemIsMenu", Type: "b", Access: "read", Annotations: noChangedSignal},
+			{Name: "Menu", Type: "o", Access: "read", Annotations: noChangedSignal},
+			{Name: "IconName", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "IconThemePath", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "IconPixmap", Type: "a(iiay)", Access: "read", Annotations: noChangedSignal},
+			{Name: "OverlayIconName", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "OverlayIconPixmap", Type: "a(iiay)", Access: "read", Annotations: noChangedSignal},
+			{Name: "AttentionIconName", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "AttentionIconPixmap", Type: "a(iiay)", Access: "read", Annotations: noChangedSignal},
+			{Name: "IconAccessibleDesc", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "AttentionAccessibleDesc", Type: "s", Access: "read", Annotations: noChangedSignal},
+			{Name: "ToolTip", Type: "(sa(iiay)ss)", Access: "read", Annotations: noChangedSignal},
 		},
 	},
 	{
@@ -525,7 +538,12 @@ func (t *tray) answered(call *dbus.Call) {
 	t.dropRegistration()
 	switch {
 	case call.Err == nil:
-		t.b.log.Debug("tray icon registered")
+		// The reply may be taken only after the connection closed or the
+		// session ended: it does not count then, as failed() says (TRAY-05,
+		// TRAY-07).
+		if t.ctx.Err() == nil && t.conn.Context().Err() == nil {
+			t.b.log.Debug("tray icon registered")
+		}
 	case errors.Is(call.Err, context.DeadlineExceeded):
 		t.failed(errTrayTimeout)
 	case errorName(call.Err) != "":

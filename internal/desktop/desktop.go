@@ -314,8 +314,13 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 			if conn != nil {
 				_ = conn.Close()
 			}
-			// After Close, which ends every call and write the tray goroutine
-			// may still be in, so this wait adds none of its own (TRAY-06).
+			// A write that hangs is not ended by Close: in godbus it
+			// holds the connection's read lock, which Close needs, so
+			// this wait can last until the service's outer limit
+			// (3 s) — the known limit of the shared session-bus
+			// socket, which blocks every writer behind one stalled
+			// write, media commands and shutdown included (TRAY-06,
+			// ADR 0017, ADR 0018).
 			<-trayStopped
 			if ctx.Err() != nil {
 				return ctx.Err()

@@ -33,8 +33,15 @@ type TransportPressed struct{ Button TransportButton }
 
 // ControllerConnected reports that the controller (re)appeared; all LEDs are
 // sent. Resync marks the repeats sent shortly after a connect, because the
-// controller ignores LED messages while it starts up (LED-07).
-type ControllerConnected struct{ Resync bool }
+// controller ignores LED messages while it starts up (LED-07). Releases is how
+// many times the controller had been let go when this session began: the
+// controller adapter fills it in, and the service compares it with its own
+// count to tell a queued connect of an already released session from one that
+// still counts (TRAY-02, ADR 0053 section 2). The mixer ignores it.
+type ControllerConnected struct {
+	Resync   bool
+	Releases uint64
+}
 
 // ControllerDisconnected reports that the controller is gone. Held states
 // end: their release would never arrive (INPUT-07).

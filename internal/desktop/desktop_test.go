@@ -540,6 +540,9 @@ type fake struct {
 
 	mu  sync.Mutex
 	cfg fakeConfig // owners, errs and before change while the test runs
+	// flags has the D-Bus flags of the last call the bus saw for each call
+	// key, so tests can require NO_AUTO_START on registrations (TRAY-05).
+	flags map[string]dbus.Flags
 }
 
 // setOwner makes GetNameOwner answer owner for name; "" is no owner.
@@ -630,7 +633,7 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	if cfg.gate == nil {
 		cfg.gate = map[string]chan struct{}{}
 	}
-	f := &fake{cfg: cfg}
+	f := &fake{cfg: cfg, flags: map[string]dbus.Flags{}}
 	apptrol, bus := net.Pipe()
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -753,6 +756,7 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 			}
 			key := callKey(member, dest, call.Body)
 			f.mu.Lock()
+			f.flags[key] = call.Flags
 			gate, gated := f.cfg.gate[key]
 			if !gated && member == "Get" && len(call.Body) >= 2 {
 				if prop, ok := call.Body[1].(string); ok {

@@ -281,7 +281,13 @@ re-registration (5); tray work off the event loop, with the shared-connection li
   fast), the rejected-reload flag raised only while a valid configuration runs and
   cleared by a successful reload, the outage fact of #100's `Mixer.AudioOutageDue`, and
   the calls to `Bus.SetTray` — the first status once at start, then only changes, with
-  the level-change record of section 6. The fake-watcher tests this section asks for
+  the level-change record of section 6. A connect now ends the grace only when it names
+  the releases the service has carried out: the controller adapter stamps its own
+  release count into every `ControllerConnected` (the mixer ignores it), so a queued
+  connect of an already released session — the seat can change twice before it
+  arrives — neither ends the newer grace nor says the controller is there, for which
+  no disconnect would correct it after a release (SVC-09, ADR 0029).
+  The fake-watcher tests this section asks for
   exist: the late watcher, an owner that appears before the `GetNameOwner` answer, a
   silent watcher replaced by a new one, the reconnect, level changes, no watcher,
   refused and failed registrations, the withheld answer that holds nothing up, and the

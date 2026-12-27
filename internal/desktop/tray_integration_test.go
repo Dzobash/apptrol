@@ -87,6 +87,14 @@ func (h *harness) item(conn *dbus.Conn) map[string]dbus.Variant {
 	return all
 }
 
+// The image each level of these tests' statuses must show, written out here
+// so a swapped mapping or image fails in the integration tests too (TRAY-04).
+var statusImages = map[TrayLevel]trayImage{
+	TrayOK:      trayImageNormal,
+	TrayWarning: trayImageWarning,
+	TrayProblem: trayImageProblem,
+}
+
 // checkItem compares every property that depends on the status with st.
 func checkItem(t *testing.T, all map[string]dbus.Variant, st TrayStatus) {
 	t.Helper()
@@ -105,7 +113,7 @@ func checkItem(t *testing.T, all map[string]dbus.Variant, st TrayStatus) {
 	if tip.Title != "Apptrol" || tip.Text != st.Text || tip.IconName != "" || len(tip.IconPixmap) != 0 {
 		t.Errorf("ToolTip = %+v, want Apptrol: %q", tip, st.Text)
 	}
-	want, err := trayPixmaps(st.Level.image())
+	want, err := trayPixmaps(statusImages[st.Level])
 	if err != nil {
 		t.Fatal(err)
 	}

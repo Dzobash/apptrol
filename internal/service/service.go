@@ -180,11 +180,14 @@ type service struct {
 	// The tray icon (TRAY-02, ADR 0053 sections 2, 5 and 6): the status sent
 	// last, so only a change goes out, whether any was sent yet, the one
 	// timer channel of the running controller grace (nil: none runs) and the
-	// rejected-reload flag. Only the event loop touches them.
+	// rejected-reload flag. Only the event loop touches them. releases counts
+	// the service's own ReleaseController actions, to compare with the
+	// number every ControllerConnected carries (TRAY-02).
 	tray           desktop.TrayStatus
 	traySent       bool
 	grace          <-chan time.Time
 	reloadRejected bool
+	releases       uint64
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -566,12 +569,18 @@ func (s *service) configChanged(ch config.Change) {
 // own resend of the LEDs is not one, so it cannot say the controller is back.
 // Only a plain connect counts: the controller's LED resends (Resync) come from
 // their own goroutine and can arrive after the disconnect, and nothing would
-// correct the Status line afterwards. While the controller is let go, a late
-// event from it does not change that either (SVC-09).
+// correct the Status line afterwards. A connect also counts only when it names
+// the releases the service has carried out (the controller adapter stamps its
+// own count into every ControllerConnected): a connect of an already released
+// session can still wait in the queue — the seat can change twice before it
+// arrives — and it would otherwise say the controller is there, with nothing
+// to correct it: after a release the adapter sends no disconnect (TRAY-02,
+// SVC-09). While the controller is let go, a late event from it does not
+// change that either (SVC-09).
 func (s *service) trackController(ev mixer.Event) {
 	switch e := ev.(type) {
 	case mixer.ControllerConnected:
-		if !e.Resync {
+		if !e.Resync && e.Releases == s.releases {
 			s.connected = !s.released
 			// Only a real connect ends the controller grace early: not the
 			// LED resend's own event, and not while the controller is
@@ -808,6 +817,7 @@ func (s *service) do(a mixer.Action) {
 		// LEDs first: once let go, the other user's Apptrol owns them (SVC-09).
 		s.ledsOff()
 		s.ctl.Release()
+		s.releases++
 		s.released, s.connected = true, false
 		// A released controller is no warning, and its grace is over
 		// (TRAY-02, ADR 0053 section 2).

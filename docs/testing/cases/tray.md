@@ -8,9 +8,13 @@ the desktop with the controller (KDE Plasma) and in a GNOME virtual machine, aga
 candidate package. Stopping the audio server in these cases means
 `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service`: stopping
 `pipewire-pulse` alone does not last, because systemd's socket activation starts it again
-as soon as Apptrol reconnects. Stopping the audio server also drops the fixture's test
-tones and virtual microphone (`apptrol-test-mic`) until
-`docs/testing/apply-fixture.sh --restore` is run.
+as soon as Apptrol reconnects. Stopping the audio server also drops the fixture's
+runtime `pactl` modules — the test tones and the virtual microphone (`apptrol-test-mic`)
+— while the fixture's module file keeps their old IDs, so a later fixture would skip
+the microphone and `--restore` could unload other modules. Every case that stops the
+audio server therefore recreates the microphone in place with the step of
+[TC-LED-003](led.md#tc-led-003--two-seconds-without-the-audio-server-run-a-light-on-m-and-r-never-on-the-microphone)
+in `led.md`, which also writes the fresh module IDs into the file.
 
 ### TC-TRAY-001 — Starting on KDE Plasma shows the normal icon with the tooltip "Running"; clicking it does nothing; a panel restart brings it back
 
@@ -103,15 +107,23 @@ Type: Manual
 Scope: release
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps --tone both` with the controller plugged in
 - [ ] Note the time (`date +%T`)
-- [ ] Edit `~/.config/apptrol/config.toml`: add `knob3 = "nothing"` under `[layouts.default]` and save
+- [ ] Edit `"${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`: add `knob3 = "nothing"` under `[layouts.default]` and save
+- [ ] Move slider 1: the tone behind it still changes, as the previous configuration runs (CFG-07)
 - [ ] Hover over the tray icon
 - [ ] Remove the line and save
 - [ ] Hover over the tray icon again
-- [ ] Move the configuration file away: `mv ~/.config/apptrol/config.toml ~/.config/apptrol/config.toml.bak`
+- [ ] Move the configuration file away, to a unique temporary folder whose path the command prints — never to a fixed `.bak` name, which could overwrite a backup of yours:
+  ```bash
+  bak="$(mktemp -d)" && echo "moved to $bak" && \
+  mv "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml" "$bak/config.toml"
+  ```
 - [ ] Hover over the tray icon
-- [ ] Put it back: `mv ~/.config/apptrol/config.toml.bak ~/.config/apptrol/config.toml`
+- [ ] Put it back from that folder:
+  ```bash
+  mv "<the printed folder>/config.toml" "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"
+  ```
 - [ ] Hover over the tray icon again
 
 **See & Hear**
@@ -139,7 +151,8 @@ Scope: release
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] Look at the system tray
 - [ ] Hover over the Apptrol icon
-- [ ] Correct the file in place without a restart: run `cp docs/testing/fixtures/two-apps.toml ~/.config/apptrol/config.toml` while Apptrol runs (the running service reloads the file on save; `apply-fixture.sh` cannot be used here because it stops and starts the service). `apply-fixture.sh --restore` still works afterwards: the first apply saved your own `config.toml` as `config.toml.before-test`
+- [ ] Correct the file in place without a restart: run
+  `cp docs/testing/fixtures/two-apps.toml "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"` while Apptrol runs (the running service reloads the file on save; `apply-fixture.sh` cannot be used here because it stops and starts the service). `apply-fixture.sh --restore` still works afterwards: the first apply saved your own `config.toml` as `config.toml.before-test`
 - [ ] Wait a few seconds
 - [ ] Hover over the tray icon again
 
@@ -167,6 +180,13 @@ Scope: release
 - [ ] Wait 3 seconds
 - [ ] Hover over the tray icon
 - [ ] Run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
+- [ ] Recreate the virtual microphone in place, as the header says:
+  ```bash
+  {
+    pactl load-module module-null-sink sink_name=apptrol-test-mic-sink
+    pactl load-module module-remap-source master=apptrol-test-mic-sink.monitor source_name=apptrol-test-mic
+  } >"$XDG_RUNTIME_DIR/apptrol-test/modules"
+  ```
 - [ ] Wait a few seconds
 - [ ] Hover over the tray icon again
 
@@ -196,6 +216,13 @@ Scope: release
 - [ ] Hover over the tray icon
 - [ ] Run `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'lost the connection to the audio server|tray icon level changed'` → so far only the problem record is there
 - [ ] To go back: run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
+- [ ] Recreate the virtual microphone in place, as the header says:
+  ```bash
+  {
+    pactl load-module module-null-sink sink_name=apptrol-test-mic-sink
+    pactl load-module module-remap-source master=apptrol-test-mic-sink.monitor source_name=apptrol-test-mic
+  } >"$XDG_RUNTIME_DIR/apptrol-test/modules"
+  ```
 - [ ] Wait until the warning icon shows (reconnecting to the audio server can take up to 5 seconds)
 - [ ] Plug the controller back in
 
@@ -230,6 +257,13 @@ Scope: release
 - [ ] Switch the theme to the dark variant
 - [ ] Look at the problem icon again
 - [ ] Run `systemctl --user start pipewire-pulse.socket pipewire-pulse.service`
+- [ ] Recreate the virtual microphone in place, as the header says:
+  ```bash
+  {
+    pactl load-module module-null-sink sink_name=apptrol-test-mic-sink
+    pactl load-module module-remap-source master=apptrol-test-mic-sink.monitor source_name=apptrol-test-mic
+  } >"$XDG_RUNTIME_DIR/apptrol-test/modules"
+  ```
 - [ ] Switch the theme back to the one you started with
 
 **See & Hear**
@@ -251,13 +285,15 @@ Scope: release
 **Do**
 - [ ] In the GNOME virtual machine, apply `docs/testing/apply-fixture.sh minimal --tone a` (the virtual machine needs mpv installed; the fixture refuses to start the tone without it)
 - [ ] Note the time (`date +%T`)
+- [ ] With the AppIndicator extension installed, open the Extensions app, turn the extension on explicitly and note its name and version (so the first half runs with it, whatever its state was)
 - [ ] Run `systemctl --user restart apptrol`
-- [ ] With the AppIndicator extension installed, open the Extensions app and note the extension's name and version
 - [ ] Look at the top bar. If the controller is not attached to the virtual machine, the icon may show as the warning icon after the 5-second grace — record which icon appears
-- [ ] Disable the extension (or test in a GNOME session without it)
+- [ ] Turn the extension off (or test in a GNOME session without it)
+- [ ] Run `docs/testing/release-helper.sh mark` — the records of the second half start here, so the restart's own `tray icon waits` line is counted alone
 - [ ] Run `systemctl --user restart apptrol`
 - [ ] Run `systemctl --user status apptrol`
 - [ ] If the controller is attached to the virtual machine: move slider 1, then press M1
+- [ ] Restore the extension's original state (on or off, as you found it)
 
 **See & Hear**
 - [ ] With the extension: record in Notes whether the icon appears in the top bar at all (a menu-less icon may not show — this is unknown today) and the extension's version; GNOME shows no tooltip for tray icons
@@ -265,7 +301,8 @@ Scope: release
 - [ ] With the controller attached: slider 1 changes the volume of Test tone A, and M1 lights up
 
 **Auto-check**
-- [ ] Without the extension: `journalctl --user -u apptrol --since <the noted time> -o short-precise | grep -E 'tray icon|ERROR'` → at debug, `no status notifier watcher; tray icon waits` once, and no `ERROR`
+- [ ] Without the extension: `docs/testing/release-helper.sh check --expect-log 'no status notifier watcher; tray icon waits'` → the record appears exactly once (for the restart without the extension; the first half, with the extension, logged none)
+- [ ] Without the extension: `journalctl --user -u apptrol --since <the mark> -o short-precise | grep ERROR` → no `ERROR`
 - [ ] In the virtual machine, run `docs/testing/apply-fixture.sh --restore` → your own configuration is back and the test tone stops
 
 **Result:** Pass / Fail / Blocked
@@ -303,7 +340,7 @@ Scope: release
 
 **Do**
 - [ ] A second user account exists; otherwise mark this case blocked
-- [ ] Apply `docs/testing/apply-fixture.sh minimal` with the controller plugged in, so the normal icon shows
+- [ ] Apply `docs/testing/apply-fixture.sh minimal --tone a` with the controller plugged in, so the normal icon shows *(when following [journeys.md](../journeys.md) Pass 4, the combined Switch-User pass has already applied this fixture: do not apply it again, which would restart Apptrol and the tones in the middle of the pass)*
 - [ ] Note the time (`date +%T`)
 - [ ] Choose *Switch user* and log in as the second user
 - [ ] Choose *Switch user* again and log in as yourself

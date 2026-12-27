@@ -396,6 +396,171 @@ func TestTRAY02_NoValidConfigurationIsAProblemAClearReloadClears(t *testing.T) {
 	}
 }
 
+// A connect of an already released session can still wait in the queue: the
+// seat can change twice before it arrives. It must not say the controller is
+// there — after a release the adapter sends no disconnect, so nothing would
+// correct it. With the controller absent, the tray shows the missing
+// controller after the grace, and the Status line never says connected
+// (TRAY-02, SVC-09, SVC-13).
+func TestTRAY02_AStaleConnectDoesNotSayTheControllerIsThere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := trayEnvAbsent(t)
+		e.status = &fakeStatus{}
+		e.controllerGrace = 400 * time.Millisecond
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+
+		// The queued order: release, take, and only then the connect of
+		// the session that began before the release (TRAY-02).
+		e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser, SessionID: "c2"})
+		e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+		e.send(mixer.ControllerConnected{Releases: 0})
+		synctest.Wait()
+		if e.ctl.callList() != "release, take" {
+			t.Fatalf("controller calls = %q, want release, take", e.ctl.callList())
+		}
+		if strings.Contains(e.status.last(), "controller connected") {
+			t.Fatalf("the stale connect was counted, status = %q", e.status.last())
+		}
+
+		// After the grace the tray warns about the missing controller, and
+		// the Status line says the controller was not found (TRAY-02,
+		// SVC-13).
+		<-time.After(500 * time.Millisecond)
+		synctest.Wait()
+		if st := e.desktop.lastTray(); st.Level != desktop.TrayWarning || st.Reason != "controller_missing" {
+			t.Fatalf("tray status after the grace = %+v, want the controller warning", st)
+		}
+		if e.status.last() != statusLine("controller not found") {
+			t.Errorf("status line = %q, want controller not found", e.status.last())
+		}
+		if !levelRecord(e.out.String(), "warning", "controller_missing") {
+			t.Errorf("no warning record:\n%s", e.out.String())
+		}
+	})
+}
+
+// The same queue with the controller present: the stale connect counts for
+// nothing, and the new session's connect — which names the release the
+// service carried out — connects (TRAY-02, SVC-09).
+func TestTRAY02_TheNewSessionsConnectCountsAfterATakeBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := trayEnvAbsent(t)
+		e.status = &fakeStatus{}
+		e.controllerGrace = 400 * time.Millisecond
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+
+		e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser, SessionID: "c2"})
+		e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+		e.send(mixer.ControllerConnected{Releases: 0}) // the old session's connect
+		synctest.Wait()
+		if strings.Contains(e.status.last(), "controller connected") {
+			t.Fatalf("the stale connect was counted, status = %q", e.status.last())
+		}
+
+		e.send(mixer.ControllerConnected{Releases: 1}) // the new session's connect
+		synctest.Wait()
+		if st := e.desktop.lastTray(); st.Level != desktop.TrayOK || st.Text != "Running" {
+			t.Fatalf("tray status after the new connect = %+v, want OK / Running", st)
+		}
+		if e.status.last() != statusLine("controller connected · 3 controls assigned") {
+			t.Errorf("status line = %q, want controller connected", e.status.last())
+		}
+
+		// The connect ended the take's grace: no warning ever.
+		<-time.After(500 * time.Millisecond)
+		synctest.Wait()
+		if st := e.desktop.lastTray(); st.Level != desktop.TrayOK {
+			t.Errorf("tray level %v well after the connect, want OK", st.Level)
+		}
+		if levelRecords(e.out.String()) != 0 {
+			t.Errorf("level records logged, want none:\n%s", e.out.String())
+		}
+	})
+}
+
+// The default grace is 5 s: with the Options default (zero), a controller
+// that is missing from the start warns after five seconds of the fake clock,
+// and not before (TRAY-02, ADR 0053 section 2). A literal, not
+// controllerGraceDelay: a changed constant must fail here.
+func TestTRAY02_TheDefaultGraceIsFiveSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := trayEnvAbsent(t) // e.controllerGrace stays zero: the default applies
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+		<-time.After(5*time.Second - 100*time.Millisecond)
+		synctest.Wait()
+		if st := e.desktop.lastTray(); st.Level != desktop.TrayOK {
+			t.Fatalf("tray level %v before the default 5 s grace ended, want OK", st.Level)
+		}
+		<-time.After(150 * time.Millisecond)
+		synctest.Wait()
+		if st := e.desktop.lastTray(); st.Level != desktop.TrayWarning || st.Reason != "controller_missing" {
+			t.Fatalf("tray status after the default grace = %+v, want the controller warning", st)
+		}
+	})
+}
+
+// A failed reload warns during every controller grace — at start, while
+// released, and after a take-back — with the reload's line alone, and a
+// successful reload clears it again (TRAY-02, CFG-07).
+func TestTRAY02_AFailedReloadWarnsDuringEveryGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := trayEnvAbsent(t)
+		e.controllerGrace = 2 * time.Second // covers the whole walk
+		e.run()
+		defer e.stop()
+		synctest.Wait()
+		rejected := func(when string) {
+			st := e.desktop.lastTray()
+			if st.Level != desktop.TrayWarning || st.Text != trayLineReload || st.Reason != "reload_rejected" {
+				t.Fatalf("%s: tray status = %+v, want the reload warning alone", when, st)
+			}
+		}
+		ok := func(when string) {
+			st := e.desktop.lastTray()
+			if st.Level != desktop.TrayOK || st.Text != "Running" {
+				t.Fatalf("%s: tray status = %+v, want OK / Running", when, st)
+			}
+		}
+		fail := func() {
+			if err := os.Remove(e.cfg); err != nil {
+				t.Fatal(err)
+			}
+			<-time.After(100 * time.Millisecond) // the watcher polls every 10 ms
+			synctest.Wait()
+		}
+		good := func() {
+			e.write(testConfig)
+			<-time.After(100 * time.Millisecond)
+			synctest.Wait()
+		}
+
+		fail() // during the start grace
+		rejected("during the start grace")
+		good()
+		ok("after the good reload, still in the start grace")
+
+		e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser, SessionID: "c2"})
+		synctest.Wait()
+		fail() // while released
+		rejected("while released")
+		good()
+		ok("after the good reload, still released")
+
+		e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
+		synctest.Wait()
+		fail() // during the take's grace
+		rejected("during the take's grace")
+		good()
+		ok("after the good reload, still in the take's grace")
+	})
+}
+
 // The audio outage becomes the tray's Problem when it is due — the same
 // moment as LED-12 — and a snapshot clears it (TRAY-02, LED-12, ADR 0051).
 func TestTRAY02_AudioOutageBecomesAProblemAndClearsOnASnapshot(t *testing.T) {
