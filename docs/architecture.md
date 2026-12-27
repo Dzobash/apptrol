@@ -1083,10 +1083,15 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   discovery is repaired while the connection lives, by one 30 s retry timer in the tray
   goroutine: while something is open, every status change — an unchanged status
   included — sends all signals of the item for the current status, because a host may
-  have read one in between, and the failed match or owner question is asked again in the
-  fixed order (match first, and the owner again after a late match); a repeat that
-  finds the same watcher owner registers nothing and drops no registration that still
-  waits for its answer, a failed lookup never counts as "no watcher", a failure that
+  have read one in between, and the failed match is repeated first, with the owner
+  question asked again on every tick, whatever the match gave — also while it keeps
+  failing, for a watcher that already runs can still show the icon. A real
+  owner-change signal newer than what the tray knew always counts, also to the same
+  owner — a watcher that released and re-took its name has lost the item — and
+  registers again, exactly once; only a repeated owner answer that names the known
+  owner, with no newer signal among the words taken with it, changes nothing and drops
+  no registration that still waits for its answer, and a failed lookup never counts as
+  "no watcher". A failure that
   repeats logs its record once until it succeeds or the connection ends, and the timer
   stops when nothing is open and at the end of the session (TRAY-05, TRAY-06).
   No tray failure ends the session. **Known

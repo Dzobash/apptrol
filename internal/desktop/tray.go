@@ -307,11 +307,13 @@ var trayIntrospection = introspect.NewIntrospectable(&introspect.Node{Interfaces
 
 // watcherOwner is who owned the watcher's name, by its unique name ("" for
 // nobody), as told by the message with the arrival number seq: a
-// NameOwnerChanged or the answer to GetNameOwner. The zero value tells nothing
-// (TRAY-05, ADR 0053 §5).
+// NameOwnerChanged signal or the answer to GetNameOwner, with answer telling
+// the two apart (TRAY-05, ADR 0053 §5). The zero value is a change signal, so
+// the words the bus delivers need no marking.
 type watcherOwner struct {
-	owner string
-	seq   dbus.Sequence
+	owner  string
+	seq    dbus.Sequence
+	answer bool
 }
 
 // watcherChange returns what sig says about the watcher's owner; false when it
@@ -555,7 +557,7 @@ func (t *tray) askOwner() {
 	if err == nil || errorName(err) == "org.freedesktop.DBus.Error.NameHasNoOwner" {
 		t.ownerFailed = false
 		t.armRetry()
-		t.follow(watcherOwner{owner: owner, seq: seq}, t.signals.takeWatcher())
+		t.follow(watcherOwner{owner: owner, seq: seq, answer: true}, t.signals.takeWatcher())
 		return
 	}
 	if !t.ownerFailed { // once until it succeeds (TRAY-07)
@@ -580,29 +582,35 @@ func (t *tray) armRetry() {
 
 // retryTick repeats what failed on this connection, once the retry timer
 // fired: the item's change signals, the owner-change match, the owner
-// question. The discovery keeps its order — match first, then the owner
-// question, asked again after a match that succeeded late — and a
-// registration that was refused or did not answer is not tried again before
-// the next owner change or reconnect (TRAY-05, TRAY-06, ADR 0053 §5).
+// question. The match is repeated first, and the owner is asked again
+// whatever the match gave — also while it keeps failing: a watcher that
+// already runs can still show the icon, and the same owner changes nothing,
+// so this is safe (TRAY-05). A registration that was refused or did not
+// answer is not tried again before the next owner change or reconnect
+// (TRAY-05, TRAY-06, ADR 0053 §5).
 func (t *tray) retryTick() {
 	t.retry = nil
 	if t.announceDue {
 		t.sendSignals(trayAllSignals(t.shown))
 	}
-	matchWasFailed := t.matchFailed
+	ask := t.matchFailed || t.ownerFailed
 	if t.matchFailed {
 		t.addMatch()
 	}
-	if !t.matchFailed && (t.ownerFailed || matchWasFailed) {
+	if ask {
 		t.askOwner()
 	}
 }
 
-// follow acts on the newest of told, if it is newer than what the tray
-// already knew, and reports whether the owner changed: it registers with the
-// new owner, or waits for one. The same owner again — an answer repeated by
-// the retry, or a change that came back — registers nothing and drops no
-// registration that still waits for its answer (TRAY-05, ADR 0053 §5).
+// follow acts on the words taken — a real owner-change signal, or the answer
+// to the owner question — and reports whether it acted: it registers with the
+// new owner, or waits for one. A change signal newer than anything the tray
+// knew always counts, also to the same owner: a watcher that released and
+// re-took its name has lost the item, so the waiting registration is dropped
+// and the item registers again — however many words say so, exactly once.
+// Only an answer that names the known owner, with no newer signal among the
+// words taken with it, changes nothing and drops no registration that still
+// waits for its answer (TRAY-05, ADR 0053 §5).
 func (t *tray) follow(told ...watcherOwner) bool {
 	known := t.seen
 	for _, w := range told {
@@ -610,11 +618,16 @@ func (t *tray) follow(told ...watcherOwner) bool {
 			t.seen = w
 		}
 	}
-	if known.seq != 0 && t.seen.owner == known.owner {
-		// The newest word, but the same owner: nothing to do. Its number
-		// is kept, so a change older than it does not count later. A word
-		// with no number yet is the first one: it counts, also when it
-		// says there is no watcher.
+	act := known.seq == 0 // the first word ever counts, also with no watcher
+	for _, w := range told {
+		if !w.answer && w.seq > known.seq {
+			act = true // a newer signal: the same owner registers again
+		}
+	}
+	if !act && t.seen.owner != known.owner {
+		act = true
+	}
+	if !act {
 		return false
 	}
 	t.dropRegistration()

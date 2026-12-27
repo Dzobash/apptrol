@@ -35,12 +35,10 @@ var (
 const (
 	watcherA = ":1.5"
 	watcherB = ":1.6"
-	watcherC = ":1.7"
 
 	askForWatcher = "GetNameOwner " + watcherName
 	registerWithA = "RegisterStatusNotifierItem " + watcherA
 	registerWithB = "RegisterStatusNotifierItem " + watcherB
-	registerWithC = "RegisterStatusNotifierItem " + watcherC
 )
 
 // newFakeTray returns a tray on a fake bus as cfg says, with st set and calls
@@ -525,11 +523,11 @@ func TestTRAY07_AFailedRegistrationIsLoggedAndNotRepeated(t *testing.T) {
 		t.Errorf("the failed write is not logged:\n%s", log)
 	}
 	failWrite.Store(nil)
-	// Another owner: a repeat that finds the same owner registers nothing
-	// (TRAY-05), so the recovery comes with a new one.
-	tr.follow(watcherOwner{owner: watcherC, seq: 3})
-	expectCall(t, f, registerWithC)
-	expectNoAutoStart(t, f, registerWithC)
+	// The same owner's next change registers again: the watcher has lost
+	// the item when it released and re-took its name (TRAY-05).
+	tr.follow(watcherOwner{owner: watcherB, seq: 3})
+	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
 	tr.answered(answer(t, tr))
 	if logged(log, "tray icon registered") != 1 {
 		t.Errorf("not registered after the next owner change:\n%s", log)
@@ -836,6 +834,103 @@ func TestTRAY05_ARepeatWithTheSameOwnerRegistersNothing(t *testing.T) {
 	}
 }
 
+// A watcher that releases its name and takes it back while the tray goroutine
+// is busy leaves only the newest change in the slot: "" → A, the same owner.
+// The signal is newer than what the tray knew, so it still counts — the
+// watcher has lost the item — and the item registers again (TRAY-05).
+func TestTRAY05_AWatcherThatReleasesAndRetakesItsNameRegistersAgain(t *testing.T) {
+	tr, f, _ := newFakeTray(t, fakeConfig{owners: map[string]string{watcherName: watcherA}}, trayRunning)
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	tr.answered(answer(t, tr))
+
+	// Both changes arrive while the goroutine is busy: the slot keeps only
+	// the newest one, back to the same owner.
+	left := ownerSignal(watcherName, watcherA, "")
+	left.Sequence = dbus.Sequence(1 << 20)
+	back := ownerSignal(watcherName, "", watcherA)
+	back.Sequence = dbus.Sequence(1<<20 + 1)
+	tr.signals.DeliverSignal("", "", left)
+	tr.signals.DeliverSignal("", "", back)
+	w := tr.signals.takeWatcher()
+	if w.owner != watcherA || w.seq != back.Sequence {
+		t.Fatalf("the slot kept %+v, want only the newest change", w)
+	}
+	if !tr.follow(w) {
+		t.Fatal("the collapsed change to the same owner counted for nothing")
+	}
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+}
+
+// A change signal and the answer to the owner question, both naming the owner
+// the tray already knows, with the answer the newer word: the signal still
+// means "register again", and the item registers exactly once more, never
+// twice (TRAY-05).
+func TestTRAY05_AChangeSignalAndAnAnswerToTheSameOwnerRegisterOnce(t *testing.T) {
+	tr, f, _ := newFakeTray(t, fakeConfig{}, trayRunning)
+	tr.follow(watcherOwner{owner: watcherA, seq: 5})
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+
+	// follow's words are the answer and the queued signal, as askOwner
+	// takes them.
+	tr.follow(watcherOwner{owner: watcherA, seq: 10, answer: true},
+		watcherOwner{owner: watcherA, seq: 9})
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+	expectNoCall(t, f) // once, never twice
+}
+
+// The match keeps failing, but the owner question is asked on every tick
+// anyway: a watcher that already runs can still show the icon once its owner
+// answers (TRAY-05).
+func TestTRAY05_WhileTheMatchKeepsFailingTheOwnerIsAskedAgain(t *testing.T) {
+	tr, f, _ := newFakeTray(t, fakeConfig{}, trayRunning)
+	f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	f.setOwner(watcherName, "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+
+	// The match still fails: the owner is asked again, and fails again.
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+
+	// The owner answers on the next tick: registered, without a match.
+	f.setOwner(watcherName, watcherA)
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+}
+
+// While the match keeps failing, a watcher that is replaced is still found:
+// the owner question on the tick answers with the new owner (TRAY-05).
+func TestTRAY05_WhileTheMatchKeepsFailingANewOwnerIsRegistered(t *testing.T) {
+	tr, f, _ := newFakeTray(t, fakeConfig{owners: map[string]string{watcherName: watcherA}}, trayRunning)
+	f.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
+	tr.findWatcher()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithA)
+	expectNoAutoStart(t, f, registerWithA)
+
+	// The watcher is replaced while the match still fails: the next tick's
+	// owner question names the new owner, and only that one is called.
+	f.setOwner(watcherName, watcherB)
+	tr.retryTick()
+	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
+	expectCall(t, f, registerWithB)
+	expectNoAutoStart(t, f, registerWithB)
+}
+
 // A failure that repeats is logged once until it succeeds or the connection
 // ends; after a repair, the next failure is a record of its own (TRAY-07).
 func TestTRAY07_AFailureThatRepeatsIsLoggedOnce(t *testing.T) {
@@ -845,10 +940,12 @@ func TestTRAY07_AFailureThatRepeatsIsLoggedOnce(t *testing.T) {
 	tr.findWatcher()
 	expectCall(t, f, "AddMatch "+busName)
 	expectCall(t, f, "GetNameOwner "+busName)
-	tr.retryTick() // the match still fails: no owner is asked
+	tr.retryTick() // the match still fails: the owner is asked anyway, and fails too
 	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
 	tr.retryTick()
 	expectCall(t, f, "AddMatch "+busName)
+	expectCall(t, f, "GetNameOwner "+busName)
 	for _, text := range []string{
 		"changes of the status notifier watcher cannot be followed",
 		"the owner of the status notifier watcher is unknown",
