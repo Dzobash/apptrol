@@ -19,6 +19,17 @@ and ADR 0053 (status tray icon). Built in Phase 1.7 after #100, #346 and #31.
 Section 2 is adjusted where it cited a rule that no longer exists: after an error the
 notification is tried again every 30 s, not on the next rejected open.
 
+**2026-12-28:** sections 1 to 4 are built
+([#371](https://github.com/Dzobash/apptrol/issues/371)): the 2 s LED write fault, tray
+line and desktop warning (LED-13, OSD-31, TRAY-02, TRAY-03, TRAY-07), `Driver.WriteOn`,
+pure mixer open detection and rejected-open handling (`Mixer.MicOpens`,
+`Mixer.HandleRejectedMicOpens`), and the service's per-press/reload M-on gate with
+`Display.MicOpenRejected` repeat (LED-14). On `ConfigChanged`, previously unowned capture
+devices whose initial server mute state is unknown are gated fail-closed so a newly
+assigned microphone never goes live with a dark M LED. The write-side unplug errors
+(`ENODEV`/`EOF`) are inferred from the read side and have not been checked on real
+hardware; desktop and hardware trials remain open.
+
 At a glance:
 
 | # | Question | Decided | Section |

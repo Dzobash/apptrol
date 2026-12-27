@@ -1029,17 +1029,16 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   texts and wakes the tray goroutine through a one-slot channel; it never blocks, and of
   several values set in a row only the last counts. Without a first call there is no item
   and no D-Bus traffic for it. The service calls it after every event batch, on every
-  configuration change and when the controller grace expires, only when the status
-  changed; the first status goes out once at start, and nothing is sent during shutdown.
+  configuration change, when the controller grace expires, when an LED write fault
+  becomes due and after every LED draw, only when the status changed; the first status
+  goes out once at start, and nothing is sent during shutdown.
 
   The service builds the status from the same read-only facts as the Status line
   (SVC-13, ADR 0015): the mixer's `AudioOutageDue` and `Waiting`, plus its own
-  controller state, grace channel and rejected-reload flag, through the pure rule in
-  `internal/service/tray.go` — Problem (audio outage due, no valid configuration) wins
-  over Warning (controller missing, reload rejected), and the first current condition
-  names the title and the log record's reason. The LED write fault's warning line
-  (ADR 0054) joins with
-  [#371](https://github.com/Dzobash/apptrol/issues/371).
+  controller state, grace channel, LED write fault and rejected-reload flag, through the
+  pure rule in `internal/service/tray.go` — Problem (audio outage due, no valid
+  configuration) wins over Warning (controller missing, LED output failing, reload
+  rejected), and the first current condition names the title and the log record's reason.
 
   The **controller grace** (5 s, `Options.ControllerGrace`, zero: the default) runs from
   the service's start and from every `TakeController`. Only a real `ControllerConnected`
@@ -1168,6 +1167,11 @@ M pressed ──► mixer ──► SetStreamMute, Feedback{muted, confirmed}
   (OSD-28).
 - **The audio warning** follows the mixer's `AudioOutageDue`, the same 2 s wait as the
   running light (LED-12, OSD-22). The display has no clock of its own for it.
+- **The LED warning** follows the service's LED write fault, in the same pass of the
+  event loop as the tray line (LED-13, OSD-31, [below](#led-write-fault-and-microphone-open-gate)).
+  Every rejected microphone open (LED-14) reports `MicOpenRejected` before the warning
+  is logged (OSD-28), so once the warning was shown and gone the first rejected open
+  shows it once more.
 - **The shared problem notification** (`No valid configuration`, `Controller not
   connected`, `Configuration reload rejected; previous configuration active`) comes from
   the tray's own table and facts (`trayConditions`, `sharedProblems`) in the same
@@ -1177,8 +1181,6 @@ M pressed ──► mixer ──► SetStreamMute, Feedback{muted, confirmed}
 
 Not connected:
 
-- The **LED warning** and its repeat after a rejected microphone open: the detection of
-  ADR 0054 does not exist yet (#371).
 - **Menu pages** (OSD-12) and a **held Cycle** (OSD-10): neither exists yet.
 
 **How it is sent:**
@@ -1246,6 +1248,54 @@ frame resets the delay, so a controller that takes one write and stalls on the
 next keeps backing off (SVC-05, ADR 0051). The driver stops waking when there
 is no animation or write to retry, and suspends while the controller is
 disconnected or released (LED-10, ADR 0051).
+
+### LED write fault and microphone open gate
+
+`Driver.Draw` returns a `Frame`: complete, failed with an error, or neither, when it was
+skipped until the next retry. From this the service learns whether the controller still
+takes LED writes (`drawLEDs`, LED-13, ADR 0054):
+
+```text
+no fault ── a frame fails ──▶ open ── 2 s ──▶ due: tray line and on-screen warning
+    ▲                          │                    │
+    └── a complete frame, a disconnect, a release or the end of Apptrol
+```
+
+- One timer channel in the event loop measures the 2 s. More failures do not restart it.
+- A skipped frame, a frame that fails halfway or a single good write changes nothing.
+- An error that means "unplugged" (`rawmidi.IsUnplug`) opens no fault, because
+  `ControllerDisconnected` follows. A disconnect ends a fault at once, so the tray changes
+  from one warning to the other without the 5 s grace.
+- The driver keeps its retry times. A controller that takes writes again after the retry
+  at about 1.5 s is noticed only at the next one, about 3.1 s after the first failure;
+  until then the warning shows.
+
+While the controller is connected and owned, deliberate microphone opens (`mode = "mute"`
+M unmute, `hold_to_talk` M press, `cough` S release, and `ConfigChanged` reloads that
+would make a muted or previously unowned microphone live on a slider column) are gated
+immediately before `Mixer.Handle` (LED-14, ADR 0054 section 4):
+
+```text
+event ──► Mixer.MicOpens(ev) ──► Driver.WriteOn(M) per column
+                                      ├── nil       ──► Mixer.Handle(ev)
+                                      ├── IsUnplug  ──► Mixer.Handle(ev) (no latch/warn)
+                                      └── error     ──► Mixer.HandleRejectedMicOpens
+                                                        + Display.MicOpenRejected
+                                                        + WARN log + one Draw()
+```
+
+- `Driver.WriteOn` writes M-on directly ahead of the frame (even during backoff), caches a
+  success, deletes the cache entry on failure so the follow-up `Draw()` writes M again and
+  opens the LED-13 fault on an idle controller, and leaves the retry schedule unchanged.
+- Rejected M presses leave no held state; rejected cough S releases (model A1) and
+  reloads latch a saved user mute (`m.muted[c] = true`) without transiently unmuting or
+  starting talk-over.
+- Muting, app and output controls, volume moves, solo, standalone S `talk_over`, guard
+  defence, `AudioSnapshot` recovery, and coughs ended by disconnect, release, device
+  switch or stop never wait on MIDI.
+
+Apptrol only knows whether the system accepted a write. It cannot see a broken LED, the
+LED mode "Internal", or a controller that takes the writes and ignores them.
 
 ### Show the media-key player
 
@@ -1584,6 +1634,12 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   clears it, and the no-configuration Problem that a failed reload adds nothing to and
   a valid file clears; their tray history is checked only after a later reload event is
   fully handled, so no check races the loop (TRAY-02, TRAY-07).
+  The LED write fault and microphone open gate run under the same fake clocks with a
+  controller that refuses chosen writes: due at 2 s on both surfaces, recovery before and
+  after, partial and skipped frames, unplug errors, disconnect, release and stop,
+  immediate per-press/reload gating, A1 cough and reload saved-mute latching, backoff
+  writes, `MicOpenRejected` before a hanging warning log, and random plays against state
+  oracles (`led_fault_test.go`, `led_mic_gate_test.go`, LED-13, LED-14, OSD-31).
   Output mute tests also cover persistence, outside mute on sliders and knobs,
   re-plug, conflicting matches and ownership transfer.
 - `systemd`: the Status line reaches a unix datagram socket given as `NOTIFY_SOCKET`
