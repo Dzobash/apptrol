@@ -8,8 +8,9 @@ D2 A, D3 A, D4 A, D5 A, D6 A, D7 A, D8 B (30 s), D9 A.
 
 Covers [#100](https://github.com/Dzobash/apptrol/issues/100),
 [#101](https://github.com/Dzobash/apptrol/issues/101),
-[#103](https://github.com/Dzobash/apptrol/issues/103) and
-[#108](https://github.com/Dzobash/apptrol/issues/108) (Phase 1.7, 0.4.0). Builds on
+[#103](https://github.com/Dzobash/apptrol/issues/103) (Phase 1.7, 0.4.0) and
+[#108](https://github.com/Dzobash/apptrol/issues/108) (moved to 0.7.0 on 2026-12-27,
+was Phase 1.7, 0.4.0). Builds on
 ADR 0006 (mute and solo), ADR 0015 (the mixer has no clock), ADR 0019 and ADR 0020
 (buttons), ADR 0023 (LEDs after sleep), ADR 0024 and ADR 0030 (screen states),
 ADR 0033 (R and ▶ ignore short pauses) and ADR 0045 (a player list on outputs). Leaves
@@ -904,6 +905,7 @@ new answer on R or ▶ replaces it). Unchanged: LAUNCH-13 … LAUNCH-15, MEDIA-1
 5  #108 menu, part 1      transport releases; held buttons; Cycle as modifier;
                           open/leave/idle; page 1; LED-11's menu part, BTN-02, BTN-03
 6  #108 menu, later pages Health, Apps (each its own PR)
+   PRs 5 and 6 (#108) now come in 0.7.0, not 0.4.0 (moved on 2026-12-27).
 ```
 
 PR 1 comes first because every later one needs it, and it can be checked on its own:
