@@ -200,9 +200,9 @@ func TestIntegration_TRAY05_LateAndNewWatchers(t *testing.T) {
 	checkItem(t, second.registered(h), trayRunning)
 }
 
-// A watcher that never answers does not keep the next one waiting, and its
-// late answer does not count as a registration (TRAY-05, ADR 0053 §8).
-func TestIntegration_TRAY05_ANewWatcherWhileTheOldOneIsSilent(t *testing.T) {
+// A watcher that never answers does not keep the next one waiting. The unit
+// tests cover its late answer (TRAY-05, ADR 0053 §8).
+func TestIntegration_TRAY05_ANewWatcherDoesNotWaitForTheOldOne(t *testing.T) {
 	requireBus(t)
 	hold := make(chan struct{})
 	silent := newWatcher(t, connect(t), dbus.NameFlagAllowReplacement, hold, nil)
@@ -212,11 +212,10 @@ func TestIntegration_TRAY05_ANewWatcherWhileTheOldOneIsSilent(t *testing.T) {
 	next := newWatcher(t, connect(t), dbus.NameFlagReplaceExisting, nil, nil)
 	next.registered(h)
 	h.waitForLog("tray icon registered")
-	close(hold)
-	h.item(next.conn) // the connection still answers
 	if n := h.count("tray icon registered"); n != 1 {
 		t.Errorf("registered %d times, want 1; log:\n%s", n, h.log.String())
 	}
+	close(hold)
 }
 
 // The bus restarts while the watcher still owes its answer. On the new

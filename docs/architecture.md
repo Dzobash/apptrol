@@ -1081,10 +1081,11 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   former owner is dropped. A failed registration is logged at debug and tried again only
   on the next owner change or reconnect. A failed announcement or a failed watcher
   discovery is repaired while the connection lives, by one 30 s retry timer in the tray
-  goroutine: while something is open, every status change — an unchanged status
-  included — sends all signals of the item for the current status, because a host may
-  have read one in between, and one that fails does not hold back the others; and the failed match is repeated first, with the owner
-  question asked again on every tick, whatever the match gave — also while it keeps
+  goroutine: the timer runs while an announcement or discovery is open. While an
+  announcement is open, every status change — an unchanged status included — sends all
+  signals of the item for the current status, because a host may have read one in
+  between, and one that fails does not hold back the others. The failed match is
+  repeated first, with the owner question asked again on every tick, whatever the match gave — also while it keeps
   failing, for a watcher that already runs can still show the icon. A real
   owner-change signal newer than what the tray knew always counts, also to the same
   owner — a watcher that released and re-took its name has lost the item — and

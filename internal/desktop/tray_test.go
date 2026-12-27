@@ -645,6 +645,22 @@ func TestTRAY05_AReplyTakenAfterTheSessionEndedIsNotLogged(t *testing.T) {
 	}
 }
 
+// A queued watcher-gone word handled after the session ended neither logs nor
+// registers (TRAY-06).
+func TestTRAY06_FollowAfterTheSessionEndedDoesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	tr, f, log := newFakeTrayIn(ctx, t, fakeConfig{}, trayRunning)
+	cancel()
+	before := log.String()
+	if tr.follow(watcherOwner{seq: 1}) {
+		t.Error("a watcher-gone word was acted on after the session ended")
+	}
+	if got := log.String(); got != before {
+		t.Errorf("logged after the session ended:\n%s", got)
+	}
+	expectNoCall(t, f)
+}
+
 // One change signal cannot be written while the connection stays open: the
 // hosts may be out of date, and the retry timer sends every change signal of
 // the current status once the write goes through (TRAY-06, ADR 0053 §5).
@@ -678,13 +694,14 @@ func TestTRAY06_AFailedAnnouncementIsRepeatedWithEverything(t *testing.T) {
 }
 
 // While the hosts may be out of date, the next status change announces
-// everything of the new status — also a change with no difference, and also
-// a return to the status that failed (OK → Problem fails → OK) (TRAY-06).
+// everything of the new status — also a change with no difference, a return
+// to the status that failed (OK → Problem fails → OK), and a tooltip-only
+// change inside Warning (TRAY-06).
 func TestTRAY06_WhileOutOfDateEveryChangeAnnouncesEverything(t *testing.T) {
 	more := trayMissing
 	more.Text += "\nConfiguration reload rejected; previous configuration active"
 	for name, change := range map[string]struct{ from, to TrayStatus }{
-		"back to the old status": {trayRunning, trayRunning},
+		"back to the old status": {trayOutage, trayRunning},
 		"a small difference":     {trayMissing, more},
 		"the same status again":  {trayOutage, trayOutage},
 	} {
@@ -696,9 +713,17 @@ func TestTRAY06_WhileOutOfDateEveryChangeAnnouncesEverything(t *testing.T) {
 			}
 			member := "NewIcon"
 			failWrite.Store(&member)
-			tr.show(trayOutage)
-			for _, s := range []string{"NewStatus ", "NewAttentionIcon ", "NewTitle ", "NewToolTip "} {
-				expectCall(t, f, s) // all but NewIcon
+			// The failed publication leaves from published, so the next
+			// change starts from the intended status. Consume every signal
+			// except NewIcon, whose write fails.
+			tr.show(change.from)
+			for _, s := range traySignals(trayRunning, change.from) {
+				if s.name != "NewIcon" {
+					expectCall(t, f, s.name+" ")
+				}
+			}
+			if !tr.announceDue {
+				t.Fatal("the failed publication did not leave the announcement mark open")
 			}
 			failWrite.Store(nil)
 
@@ -768,6 +793,7 @@ func TestTRAY06_ASignalThatKeepsFailingHoldsNoOtherBack(t *testing.T) {
 // ADR 0053 §5).
 func TestTRAY06_TheGoroutineRepairsEvery30Seconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const delay = 30 * time.Second
 		failWrite := &atomic.Pointer[string]{}
 		tr, f, _ := newFakeTray(t, fakeConfig{failWrite: failWrite}, trayRunning)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -795,16 +821,16 @@ func TestTRAY06_TheGoroutineRepairsEvery30Seconds(t *testing.T) {
 		failWrite.Store(&member)
 		tr.b.SetTray(trayMissing)
 		want("the change", "NewAttentionIcon", "NewTitle", "NewToolTip")
-		time.Sleep(retryDelay - time.Nanosecond)
+		time.Sleep(delay - time.Nanosecond)
 		want("before 30 seconds")
 		time.Sleep(time.Nanosecond)
 		want("the first repair", "NewStatus", "NewAttentionIcon", "NewTitle", "NewToolTip")
 		failWrite.Store(&none)
-		time.Sleep(retryDelay - time.Nanosecond)
+		time.Sleep(delay - time.Nanosecond)
 		want("before 60 seconds")
 		time.Sleep(time.Nanosecond)
 		want("the second repair", "NewStatus", "NewIcon", "NewAttentionIcon", "NewTitle", "NewToolTip")
-		time.Sleep(10 * retryDelay)
+		time.Sleep(10 * delay)
 		want("after the repair")
 	})
 }
@@ -1108,6 +1134,7 @@ func TestTRAY06_TheRetryStopsWhenAllIsWellAndAtTheEndOfTheSession(t *testing.T) 
 	f2.setErr("AddMatch", "org.freedesktop.DBus.Error.AccessDenied")
 	tr2.findWatcher()
 	expectCall(t, f2, "AddMatch "+busName)
+	expectCall(t, f2, "GetNameOwner "+busName)
 	before := logged(log2, "tray icon registration failed")
 	cancel()
 	tr2.retryTick() // the session has ended: nothing is recorded or sent
