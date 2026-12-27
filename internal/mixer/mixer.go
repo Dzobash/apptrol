@@ -427,7 +427,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 	case DefaultInputChanged:
 		m.defaultInputChanged(&a, e.Name)
 	case ConfigChanged:
-		m.configChanged(&a, e.Setup)
+		m.configChanged(&a, e.Setup, nil)
 	case PlayerSnapshot, DesktopDisconnected, PlayerAdded, PlayerRemoved, PlayerStatusChanged:
 		m.playersChanged(&a, e)
 	case ActionFailed:
@@ -1544,7 +1544,7 @@ func contains(m map[string]string, v string) bool {
 // configChanged applies a new setup (CFG-06). Positions stay (they are
 // physical). A user mute stays only if the control keeps the same target; solo
 // ends if its column changes.
-func (m *Mixer) configChanged(a *actions, s Setup) {
+func (m *Mixer) configChanged(a *actions, s Setup, latchCols map[int]bool) {
 	old := m.setup.Assignments
 	oldControlOf := m.controlOf
 	var wasInput [NumColumns + 1]bool
@@ -1552,10 +1552,7 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 		wasInput[col] = m.isInputColumn(col)
 	}
 	talkBefore := m.talkOver()
-	oldModes := map[LED]Mode{} // modes of held buttons
-	for b := range m.held {
-		oldModes[b] = m.mode(b)
-	}
+	oldModes := m.heldModes() // modes of held buttons
 	oldMax := map[string]float64{}
 	for id := range m.setup.Targets {
 		oldMax[id] = m.maxVolume(id)
@@ -1570,19 +1567,9 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 			a.add(EndLEDAnswer{Column: col})
 		}
 	}
-	// A held state ends when its button's mode or its column's input changes (INPUT-07).
-	m.endHeld(a, "config_changed", func(b LED) bool {
-		c := Control{Slider, b.Column}
-		return old[c] != m.setup.Assignments[c] || oldModes[b] != m.mode(b)
-	})
-	m.dropHoldToTalkMutes()
+	m.applyReloadHeldAndMutes(a, old, oldModes)
 	// maxChanged: the target's max_volume changed, so its volume must be set again.
 	maxChanged := func(id string) bool { return id != "" && oldMax[id] != m.maxVolume(id) }
-	for c := range m.muted {
-		if old[c] != m.setup.Assignments[c] {
-			delete(m.muted, c)
-		}
-	}
 	if m.solo != 0 {
 		c := Control{Slider, m.solo}
 		id, ok := m.setup.Assignments[c]
@@ -1596,6 +1583,15 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 		// start, before the streams and inputs get their volumes (STATE-08, ADR 0025).
 		m.restore(*m.waiting)
 		m.waiting = nil
+	}
+	// Latch rejected reload opens as saved user mutes before stream, device,
+	// and talk-over updates run so they never unmute or duck apps (LED-14, ADR 0054).
+	for col := 1; col <= NumColumns; col++ {
+		if latchCols[col] {
+			c := Control{Slider, col}
+			m.muted[c] = true
+			a.notice(slog.LevelInfo, "muted", m.about(c)...)
+		}
 	}
 	for _, info := range m.sortedStreams() {
 		before, beforeControl := info.target, oldControlOf[info.target]
