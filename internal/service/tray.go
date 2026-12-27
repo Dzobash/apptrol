@@ -1,0 +1,110 @@
+package service
+
+import (
+	"strings"
+
+	"github.com/Dzobash/apptrol/internal/desktop"
+)
+
+// trayFacts are the service's own status facts that decide the tray icon's
+// level and text (TRAY-02, TRAY-03, ADR 0053 section 2). The service sets
+// them from what the mixer exposes read-only (ADR 0015); the tray rule only
+// reads them.
+type trayFacts struct {
+	// audioOutageDue is true once 2 s have passed after the first
+	// mixer.AudioLost without an AudioSnapshot, the same moment as LED-12
+	// (ADR 0051), until a snapshot arrives.
+	audioOutageDue bool
+	// noConfig is true while the mixer waits for a valid configuration,
+	// SVC-13's "waiting for a valid configuration".
+	noConfig bool
+	// controllerMissing is true while no controller is connected and no grace
+	// runs. It stays false during the service's 5 s grace after start and
+	// after taking the controller back, and while the controller is released
+	// for another user (SVC-09, ADR 0053 section 2).
+	controllerMissing bool
+	// reloadRejected is true after a reload failed — removed, unreadable or
+	// invalid — while the previous valid configuration still runs, until a
+	// reload succeeds (CFG-07, ADR 0051 section 4).
+	reloadRejected bool
+}
+
+// trayReasonNone is the reason of a status with no current condition, the
+// fixed value the level-change log record carries (ADR 0053 section 6).
+const trayReasonNone = "none"
+
+// trayCondition is one row of the tray rule: the fact that raises it, its
+// level, its fixed line and its reason (TRAY-02, TRAY-03, ADR 0053 sections
+// 2, 3 and 6). The rows are in priority order, Problem first, so the first
+// current row gives the title's line and the reason.
+type trayCondition struct {
+	active func(trayFacts) bool
+	level  desktop.TrayLevel
+	line   string
+	reason string
+}
+
+// trayConditions is the whole tray rule. ADR 0054 will add a fact and its row,
+// led_output_failing, between controller_missing and reload_rejected (#371).
+var trayConditions = []trayCondition{
+	{
+		active: func(f trayFacts) bool { return f.audioOutageDue },
+		level:  desktop.TrayProblem,
+		line:   "Audio server not reachable",
+		reason: "audio_outage",
+	},
+	{
+		active: func(f trayFacts) bool { return f.noConfig },
+		level:  desktop.TrayProblem,
+		line:   "No valid configuration",
+		reason: "no_config",
+	},
+	{
+		active: func(f trayFacts) bool { return f.controllerMissing },
+		level:  desktop.TrayWarning,
+		line:   "Controller not connected",
+		reason: "controller_missing",
+	},
+	{
+		// The service raises this only while a valid configuration runs;
+		// checking noConfig here too keeps a rejected reload that outlives
+		// its configuration out of the text (TRAY-02, ADR 0053 section 2).
+		active: func(f trayFacts) bool { return f.reloadRejected && !f.noConfig },
+		level:  desktop.TrayWarning,
+		line:   "Configuration reload rejected; previous configuration active",
+		reason: "reload_rejected",
+	},
+}
+
+// trayStatus turns the service's status facts into the tray's level and text
+// (TRAY-02, TRAY-03, ADR 0053 sections 2 and 3). Problem wins over Warning,
+// and every current line is listed once, in priority order: Text has them all,
+// for the tooltip's description, and Title only the first (desktop.TrayStatus).
+func trayStatus(f trayFacts) desktop.TrayStatus {
+	level := desktop.TrayOK
+	reason := trayReasonNone
+	var lines []string
+	for _, c := range trayConditions {
+		if !c.active(f) {
+			continue
+		}
+		if c.level > level {
+			level = c.level
+		}
+		// The table's first current row names the icon, so the title says
+		// the most severe reason (ADR 0053 section 3).
+		if len(lines) == 0 {
+			reason = c.reason
+		}
+		lines = append(lines, c.line)
+	}
+	st := desktop.TrayStatus{Level: level, Reason: reason}
+	if len(lines) == 0 {
+		st.Title = "Apptrol"
+		st.Text = "Running"
+		return st
+	}
+	st.Title = "Apptrol: " + lines[0]
+	st.Text = strings.Join(lines, "\n")
+	return st
+}

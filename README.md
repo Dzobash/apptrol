@@ -62,10 +62,12 @@ what you're doing.
 - **0.6.0:** a foot pedal next to the controller, the Elgato Stream Deck Pedal first:
   hold-to-talk, cough or play/pause with the foot, and several devices at the same time
 - **0.7.0:** several layouts, e.g. *Work* and *Gaming*, switched with Track and Cycle
-- **0.8.0:** a setup in the terminal and a tray icon
+- **0.8.0:** a setup in the terminal and the tray icon's menu (the status icon
+  itself ships with 0.4.0)
 
 The [roadmap](docs/roadmap.md) has the details; its future versions are plans.
-The development branch also has unreleased features: following the default microphone,
+The development branch also has unreleased features: a status tray icon in the panel,
+following the default microphone,
 media player lists on fixed outputs, and commands to list one section at a time.
 The [configuration reference](docs/config.md) labels these features.
 

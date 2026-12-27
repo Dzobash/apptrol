@@ -18,7 +18,7 @@ At a glance:
 
 | # | Question | Decided | Section |
 |---|---|---|---|
-| D1 | Tray level and priority-table slot | A: `Warning` (yellow `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
+| D1 | Tray level and priority-table slot | A: `Warning` (the amber tile's dark `!`, `Active`), after `controller_missing` and before `reload_rejected` | 3 |
 | D2 | Notification urgency, `expire_timeout` and lock screen | A: normal urgency, daemon default `expire_timeout`, dismissible, unchanged across `locked`/`inactive`/`unknown` | 2 |
 | D3 | When do the notification and tray line appear? | A: after 2 s without a complete frame delivered (both surfaces share that moment); section 4's mic gate is immediate | 1 |
 | D4 | Rejected microphone open while the fault lasts | A: if the notification was not yet confirmed shown (no daemon / error), try again on the next rejected open; once shown and gone (closed or expired), the first rejected open shows it once more (at most one repeat per fault) | 2, 4 |
@@ -222,10 +222,10 @@ shows the highest active severity. Cleared when the fault clears or is supersede
 menu, no click action, no dependence of the notification on the tray. The Status line
 (SVC-13) is unchanged.
 
-- **Level (D1, decided 2026-12-25: Option A):** **`Warning`** (yellow triangle "!",
-  `Status = Active`). The controller is connected and audio controls still work; only
+- **Level (D1, decided 2026-12-25: Option A):** **`Warning`** (the amber tile's dark
+  "!", `Status = Active`). The controller is connected and audio controls still work; only
   LED frame delivery is failing.
-  - *Rejected alternative (D1 B):* **`Problem`** (red circle "×",
+  - *Rejected alternative (D1 B):* **`Problem`** (the red tile's white "×",
     `Status = NeedsAttention`). *Cost:* pulls the tray icon into view and flags the
     service red even though audio controls keep working and section 4 protects
     deliberate microphone opens.

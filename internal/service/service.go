@@ -21,6 +21,7 @@ import (
 	"github.com/Dzobash/apptrol/internal/audio/pulse"
 	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
+	"github.com/Dzobash/apptrol/internal/desktop"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -38,10 +39,15 @@ type Audio interface {
 	Apply(a mixer.Action) error
 }
 
-// Desktop is the session bus: media players (internal/desktop, ADR 0017).
+// Desktop is the session bus: media players and the status tray icon
+// (internal/desktop, ADR 0017, ADR 0053).
 type Desktop interface {
 	Run(ctx context.Context, out chan<- mixer.Event) error
 	Apply(a mixer.Action) error // does not wait for the player's answer
+	// SetTray hands the tray icon its next status. It stores the status and
+	// returns at once; of several calls in a row only the last one counts
+	// (TRAY-06, ADR 0053 section 5).
+	SetTray(st desktop.TrayStatus)
 }
 
 // Session is logind on the system bus: it reports wake-ups (internal/session, ADR 0023).
@@ -110,6 +116,10 @@ type Options struct {
 	SaveDelay     time.Duration
 	LEDResync     time.Duration // zero: audioLEDResync
 	PauseDelay    time.Duration // zero: playerPauseDelay
+	// ControllerGrace is how long a missing controller is no tray warning
+	// after start and after taking the controller back. Zero means
+	// controllerGraceDelay (TRAY-02, ADR 0053 section 2).
+	ControllerGrace time.Duration
 }
 
 // statusFlushWait is how long shutdown waits for the Status line's last text
@@ -141,6 +151,13 @@ const soloPauseDelay = 2 * time.Second
 // shows nothing (LED-12, ADR 0051 section 4).
 const audioOutageDelay = 2 * time.Second
 
+// controllerGraceDelay is how long the tray icon does not warn about a
+// missing controller after Apptrol starts and after it takes the controller
+// back: a controller that is missing from the start warns after 5 s, and one
+// that connects within 5 s after being taken back never warns (TRAY-02,
+// ADR 0053 section 2).
+const controllerGraceDelay = 5 * time.Second
+
 type service struct {
 	o     Options
 	log   *slog.Logger // apptrol.component=service; see logFor for the others
@@ -160,6 +177,17 @@ type service struct {
 	connected, released, stopping bool
 	controls                      int
 	status                        string
+	// The tray icon (TRAY-02, ADR 0053 sections 2, 5 and 6): the status sent
+	// last, so only a change goes out, whether any was sent yet, the one
+	// timer channel of the running controller grace (nil: none runs) and the
+	// rejected-reload flag. Only the event loop touches them. releases counts
+	// the service's own ReleaseController actions, to compare with the
+	// number every ControllerConnected carries (TRAY-02).
+	tray           desktop.TrayStatus
+	traySent       bool
+	grace          <-chan time.Time
+	reloadRejected bool
+	releases       uint64
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -176,6 +204,9 @@ func Run(ctx context.Context, o Options) error {
 	}
 	if o.PauseDelay == 0 {
 		o.PauseDelay = playerPauseDelay
+	}
+	if o.ControllerGrace == 0 {
+		o.ControllerGrace = controllerGraceDelay
 	}
 	s := &service{o: o, logs: map[string]*slog.Logger{}}
 	s.log = s.logFor(logattr.Service)
@@ -245,7 +276,13 @@ func Run(ctx context.Context, o Options) error {
 		go func() { defer wg.Done(); run() }()
 	}
 
+	// The controller grace starts with the service, so a controller that is
+	// missing from the first moment warns only once the grace has expired
+	// (TRAY-02, ADR 0053 section 2). The first tray status goes out once,
+	// before the loop.
+	s.grace = time.After(o.ControllerGrace)
 	s.updateStatus()
+	s.updateTray()
 	s.log.Info("Apptrol running")
 	var ledResync <-chan time.Time // see audioLEDResync
 	for {
@@ -263,6 +300,11 @@ func Run(ctx context.Context, o Options) error {
 			return nil
 		case ch := <-changes:
 			s.configChanged(ch)
+		case <-s.grace:
+			// The grace expired on its own: the level is evaluated again
+			// even without any other event (TRAY-02, ADR 0053 section 2).
+			s.grace = nil
+			s.updateTray()
 		case <-ledResync:
 			ledResync = nil
 			s.handle(mixer.ControllerConnected{Resync: true})
@@ -293,6 +335,7 @@ func Run(ctx context.Context, o Options) error {
 				s.drawLEDs()
 			}
 			s.updateStatus()
+			s.updateTray()
 		}
 	}
 }
@@ -480,17 +523,25 @@ func (s *service) configChanged(ch config.Change) {
 	case ch.Removed:
 		log.Warn("the configuration file was removed; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigRemoved, nil))
+		s.rejectReload()
+		s.updateTray()
 		return
 	case ch.Err != nil:
 		log.Error("cannot read the changed configuration; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
+		s.rejectReload()
+		s.updateTray()
 		return
 	}
 	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
 		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
+		s.rejectReload()
+		s.updateTray()
 		return
 	}
+	// A successful reload ends the rejected-reload warning (TRAY-02).
+	s.reloadRejected = false
 	log.Info("configuration reloaded", logattr.KeyFilePath, path, logattr.KeyControls, len(cfg.Layout().Assignments))
 	s.applyLogging(cfg)
 	s.configWarnings(path, warnings)
@@ -505,6 +556,7 @@ func (s *service) configChanged(ch config.Change) {
 	s.handle(mixer.ConfigChanged{Setup: cfg.Setup()})
 	s.drawLEDs()
 	s.updateStatus()
+	s.updateTray()
 	if waiting {
 		st := s.m.Snapshot()
 		s.logFor(logattr.State).Info("saved state applied",
@@ -517,13 +569,26 @@ func (s *service) configChanged(ch config.Change) {
 // own resend of the LEDs is not one, so it cannot say the controller is back.
 // Only a plain connect counts: the controller's LED resends (Resync) come from
 // their own goroutine and can arrive after the disconnect, and nothing would
-// correct the Status line afterwards. While the controller is let go, a late
-// event from it does not change that either (SVC-09).
+// correct the Status line afterwards. A connect also counts only when it names
+// the releases the service has carried out (the controller adapter stamps its
+// own count into every ControllerConnected): a connect of an already released
+// session can still wait in the queue — the seat can change twice before it
+// arrives — and it would otherwise say the controller is there, with nothing
+// to correct it: after a release the adapter sends no disconnect (TRAY-02,
+// SVC-09). While the controller is let go, a late event from it does not
+// change that either (SVC-09).
 func (s *service) trackController(ev mixer.Event) {
 	switch e := ev.(type) {
 	case mixer.ControllerConnected:
-		if !e.Resync {
+		if !e.Resync && e.Releases == s.releases {
 			s.connected = !s.released
+			// Only a real connect ends the controller grace early: not the
+			// LED resend's own event, and not while the controller is
+			// released, where nobody looks at the icon (TRAY-02, ADR 0053
+			// section 2).
+			if !s.released {
+				s.grace = nil
+			}
 		}
 	case mixer.ControllerDisconnected:
 		s.connected = false
@@ -594,6 +659,52 @@ func (s *service) updateStatus() {
 	}
 	s.status = text
 	s.o.Status.SetStatus(text)
+}
+
+// rejectReload notes a failed reload — the file removed, unreadable or
+// invalid — for the tray icon: a warning only while a valid configuration
+// still runs, until a reload succeeds (TRAY-02, ADR 0053 section 2). While
+// Apptrol waits for a valid configuration, the failure adds nothing: the
+// icon already shows that Problem (CFG-07).
+func (s *service) rejectReload() {
+	if !s.m.Waiting() {
+		s.reloadRejected = true
+	}
+}
+
+// trayFacts gathers the status facts the tray rule decides on (TRAY-02,
+// TRAY-03): the mixer's read-only facts and the service's own controller
+// state and reload flag (ADR 0015).
+func (s *service) trayFacts() trayFacts {
+	return trayFacts{
+		audioOutageDue:    s.m.AudioOutageDue(),
+		noConfig:          s.m.Waiting(),
+		controllerMissing: !s.connected && !s.released && s.grace == nil,
+		reloadRejected:    s.reloadRejected,
+	}
+}
+
+// updateTray hands the tray icon its next status when it changed (TRAY-02,
+// TRAY-06, ADR 0053 sections 2, 5 and 6). The first status goes out once at
+// start; from then on only a change is sent, so repeated events cost nothing.
+// A changed level is logged at info with the level and the first current
+// condition — never the first level, and never a second condition that joins
+// the same level (TRAY-07). During shutdown nothing is sent.
+func (s *service) updateTray() {
+	if s.o.Desktop == nil || s.stopping {
+		return
+	}
+	st := trayStatus(s.trayFacts())
+	if s.traySent && st == s.tray {
+		return
+	}
+	if s.traySent && s.tray.Level != st.Level {
+		s.logFor(logattr.Desktop).Info("tray icon level changed",
+			logattr.KeyTrayLevel, st.Level.String(),
+			logattr.KeyTrayReason, st.Reason)
+	}
+	s.tray, s.traySent = st, true
+	s.o.Desktop.SetTray(st)
 }
 
 // handle passes one event to the mixer and carries out its actions. It reports
@@ -706,11 +817,20 @@ func (s *service) do(a mixer.Action) {
 		// LEDs first: once let go, the other user's Apptrol owns them (SVC-09).
 		s.ledsOff()
 		s.ctl.Release()
+		s.releases++
 		s.released, s.connected = true, false
+		// A released controller is no warning, and its grace is over
+		// (TRAY-02, ADR 0053 section 2).
+		s.grace = nil
 		s.updateStatus()
 	case mixer.TakeController:
 		s.ctl.Take() // ControllerConnected follows, and with it the LEDs (LED-07)
 		s.released = false
+		// Taking the controller back starts a new grace: until it ends or the
+		// controller really connects, the icon shows no warning (TRAY-02,
+		// ADR 0053 section 2). The replaced timer is dropped, so an older
+		// grace that is still pending cannot end this one.
+		s.grace = time.After(s.o.ControllerGrace)
 		s.updateStatus()
 	case mixer.StateChanged:
 		s.saver.Request(s.m.Snapshot())

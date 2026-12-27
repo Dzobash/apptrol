@@ -729,6 +729,48 @@ func TestSVC09_ReleaseClosesTheControllerAndStopsLooking(t *testing.T) {
 	}
 }
 
+// The connect names how many times the controller had been let go when its
+// session began, and so does each of its LED resends, so the service can
+// tell a queued connect of an already released session from its own release
+// count (TRAY-02, SVC-09, SVC-11, ADR 0053 §2).
+func TestSVC09_TheConnectNamesTheReleasesOfItsSession(t *testing.T) {
+	h := newHarness(t)
+	h.d.resync = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond}
+	h.set(true, nil)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 0}) {
+		t.Fatalf("first connect %v, want Releases 0", ev)
+	}
+	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Releases: 0}) {
+		t.Fatalf("first resync %v, want Releases 0", ev)
+	}
+	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Releases: 0}) {
+		t.Fatalf("second resync %v, want Releases 0", ev)
+	}
+
+	// Let go and taken back at once, before the session has noticed (#337):
+	// the next session's connect and resends name the one release.
+	h.d.Release()
+	h.d.Take()
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+		t.Fatalf("connect after the take %v, want Releases 1", ev)
+	}
+	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Releases: 1}) {
+		t.Fatalf("resync after the take %v, want Releases 1", ev)
+	}
+}
+
+// A Release before Run starts is counted too: the first session's connect
+// names it, so the counts still agree (SVC-09, SVC-11).
+func TestSVC09_AReleaseBeforeRunIsNamedByTheFirstConnect(t *testing.T) {
+	h := buildHarness(t, make(chan mixer.Event, 64), true, nil, 0)
+	h.d.Release()
+	h.d.Take()
+	h.run()
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+		t.Fatalf("first connect %v, want Releases 1", ev)
+	}
+}
+
 func TestSVC09_TakeConnectsAtOnce(t *testing.T) {
 	h := connected(t, 0)
 	h.d.poll = time.Minute // only Take may make it look again
@@ -736,7 +778,7 @@ func TestSVC09_TakeConnectsAtOnce(t *testing.T) {
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	start := time.Now()
 	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) { // the LEDs follow (LED-07)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) { // the LEDs follow (LED-07)
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if d := time.Since(start); d > time.Second {
@@ -753,7 +795,7 @@ func TestSVC09_ReleaseBeforeTheSessionStartsIsNotLost(t *testing.T) {
 		t.Errorf("opened %d times while released, want none", n)
 	}
 	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 }
@@ -768,7 +810,7 @@ func TestSVC11_BusyRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	h.d.Take()
 	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if n := h.log.count("in use by another program"); n != 0 {
@@ -799,7 +841,7 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	h.d.Take()
 	eventually(t, "debug retry", func() bool { return h.log.count("controller not accessible yet") == 1 })
 	h.set(true, nil) // granted
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if n := h.log.count("no permission"); n != 0 {
@@ -821,7 +863,7 @@ func TestSVC09_ReleaseTakenBackAtOnceIsNoDisconnect(t *testing.T) {
 	releaseTakenBackAtOnce(h)
 	// Connects again as after Take (LED-07); a phantom ControllerDisconnected
 	// would come first and reset held states and LEDs once more.
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 		t.Fatalf("got %v, want ControllerConnected; a release is no disconnect (SVC-09):\n%s", ev, h.log.String())
 	}
 	if n := h.log.count("controller disconnected"); n != 0 {
@@ -841,7 +883,7 @@ func TestSVC11_ReleaseTakenBackAtOnceKeepsTheGrace(t *testing.T) {
 		t.Errorf("the retry does not follow the Take (SVC-11):\n%s", h.log.String())
 	}
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 	}
 }
@@ -858,7 +900,7 @@ func TestSVC11_ReleaseBeforeRunStartsKeepsTheGrace(t *testing.T) {
 		t.Errorf("the retry does not follow the Take:\n%s", log)
 	}
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 	}
 }
@@ -891,7 +933,7 @@ func TestSVC11_TakeDuringAnAttemptKeepsTheGrace(t *testing.T) {
 				t.Errorf("the retry does not follow the Take:\n%s", h.log.String())
 			}
 			h.set(true, nil) // it let go
-			if ev := h.next(); ev != (mixer.ControllerConnected{}) {
+			if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
 				t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 			}
 		})

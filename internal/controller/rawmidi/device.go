@@ -396,10 +396,12 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 			return false
 		}
 	}
-	if !send(mixer.ControllerConnected{}) {
+	if !send(mixer.ControllerConnected{Releases: seen}) {
 		return ctx.Err()
 	}
 	// Send the LED state again once the controller has surely started up.
+	// Each of the repeats names the releases of the session it belongs to,
+	// like the connect itself (TRAY-02).
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -412,7 +414,7 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 			}
 			waited = at
 			select {
-			case out <- mixer.ControllerConnected{Resync: true}:
+			case out <- mixer.ControllerConnected{Resync: true, Releases: seen}:
 			case <-done:
 				return
 			case <-ctx.Done():

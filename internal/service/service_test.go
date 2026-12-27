@@ -18,6 +18,7 @@ import (
 	"github.com/Dzobash/apptrol/examples"
 	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
+	"github.com/Dzobash/apptrol/internal/desktop"
 	"github.com/Dzobash/apptrol/internal/launcher"
 	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
@@ -29,13 +30,18 @@ import (
 // devices and records what it was asked to do.
 type fakeAudio struct {
 	snapshot mixer.AudioSnapshot
+	// silent keeps Run from sending its snapshot, for tests of a world where
+	// no adapter ever reports anything (TRAY-02).
+	silent bool
 
 	mu      sync.Mutex
 	applied []mixer.Action
 }
 
 func (f *fakeAudio) Run(ctx context.Context, out chan<- mixer.Event) error {
-	out <- f.snapshot
+	if !f.silent {
+		out <- f.snapshot
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -71,6 +77,9 @@ type fakeController struct {
 	offs  map[mixer.LED]int // how often each LED was turned off
 	calls []string          // "release" (with "lit" if an LED was still on) and "take", in order
 	fail  error             // returned by every SetLED, which then changes nothing
+	// noStartConnect keeps the fake controller from reporting itself
+	// connected at start, for tests of a missing controller (TRAY-02).
+	noStartConnect bool
 }
 
 func (f *fakeController) Release() {
@@ -98,7 +107,9 @@ func (f *fakeController) callList() string {
 }
 
 func (f *fakeController) Run(ctx context.Context, out chan<- mixer.Event) error {
-	out <- mixer.ControllerConnected{}
+	if !f.noStartConnect {
+		out <- mixer.ControllerConnected{}
+	}
 	for {
 		select {
 		case ev := <-f.in:
@@ -224,10 +235,14 @@ type env struct {
 	logLevelFlag string // Options.LogLevelFlag
 	launcher     fakeLauncher
 	session      fakeSession
-	desktop      *fakeDesktop // nil: no media players
+	desktop      *fakeDesktop // nil: no media players and no tray icon
 	status       *fakeStatus  // nil: no Status line
-	realApps     bool         // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
-	realLauncher bool         // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
+	// controllerGrace is Options.ControllerGrace for tests that watch the
+	// tray icon's grace (TRAY-02); zero keeps the service's default.
+	controllerGrace time.Duration
+	realApps        bool // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
+	realLauncher    bool // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
+	noSession       bool // run without the session adapter, for a world where nothing reports (TRAY-02)
 }
 
 // fakeStatus records the Status lines the service sends (SVC-13).
@@ -273,8 +288,14 @@ func statusLine(state string) string {
 	return ver + " · " + state
 }
 
-// fakeDesktop reports the media players a test sends through in.
-type fakeDesktop struct{ in chan mixer.Event }
+// fakeDesktop reports the media players a test sends through in, and records
+// the tray statuses the service sets.
+type fakeDesktop struct {
+	in chan mixer.Event
+
+	mu   sync.Mutex
+	tray []desktop.TrayStatus
+}
 
 func (f *fakeDesktop) Run(ctx context.Context, out chan<- mixer.Event) error {
 	for {
@@ -288,6 +309,27 @@ func (f *fakeDesktop) Run(ctx context.Context, out chan<- mixer.Event) error {
 }
 
 func (f *fakeDesktop) Apply(mixer.Action) error { return nil }
+
+func (f *fakeDesktop) SetTray(st desktop.TrayStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tray = append(f.tray, st)
+}
+
+// trays lists the tray statuses the service has set, in order.
+func (f *fakeDesktop) trays() []desktop.TrayStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]desktop.TrayStatus(nil), f.tray...)
+}
+
+func (f *fakeDesktop) lastTray() desktop.TrayStatus {
+	t := f.trays()
+	if len(t) == 0 {
+		return desktop.TrayStatus{}
+	}
+	return t[len(t)-1]
+}
 
 // fakeSession reports an unlocked screen, as on a desktop, then passes on
 // the events a test sends (internal/session). ready is closed once the
@@ -409,7 +451,9 @@ func (e *env) run() *env {
 		LEDResync:     20 * time.Millisecond,
 		PauseDelay:    150 * time.Millisecond,
 		Launcher:      &e.launcher,
-		Session:       &e.session,
+	}
+	if !e.noSession {
+		o.Session = &e.session
 	}
 	if !e.realApps {
 		// Only Discord is installed in the tests, whatever the machine has.
@@ -420,6 +464,9 @@ func (e *env) run() *env {
 	}
 	if e.desktop != nil {
 		o.Desktop = e.desktop
+	}
+	if e.controllerGrace > 0 {
+		o.ControllerGrace = e.controllerGrace
 	}
 	if e.status != nil {
 		o.Status = e.status
@@ -1034,7 +1081,13 @@ record = { app = "discord" }
 					return
 				}
 
-				e.send(mixer.ControllerConnected{})
+				// The disconnect case had no release; after the take, the
+				// connect names the release the service carried out (TRAY-02).
+				connect := mixer.ControllerConnected{}
+				if action == "release" {
+					connect = mixer.ControllerConnected{Releases: 1}
+				}
+				e.send(connect)
 				synctest.Wait()
 				e.ctl.mu.Lock()
 				defer e.ctl.mu.Unlock()
@@ -1699,7 +1752,7 @@ func TestSVC13_StatusLineFollowsTheController(t *testing.T) {
 	e.send(mixer.ControllerConnected{Resync: true})
 	e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
 	e.waitStatus(statusLine("controller not found")) // until the controller connects again
-	e.send(mixer.ControllerConnected{})
+	e.send(mixer.ControllerConnected{Releases: 1})   // the new session's connect, after the release (TRAY-02)
 	e.waitStatus(statusLine("controller connected · 3 controls assigned"))
 }
 

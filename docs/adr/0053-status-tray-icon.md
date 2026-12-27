@@ -86,8 +86,8 @@ for the Phase 3 menu — a documented limit, not a reason to add a menu now.
 | Level | Icon | `Status` | When |
 |---|---|---|---|
 | **OK** | the mark | `Active` | none of the below |
-| **Warning** | the mark with a yellow triangle "!" | `Active` | the controller is not connected and no grace runs (below); a configuration reload failed — removed, unreadable or invalid — and the previous valid configuration still runs (CFG-07, ADR 0051 §4) |
-| **Problem** | the mark with a red circle "×" | `NeedsAttention` | the audio outage is due (ADR 0051: the first `AudioLost`, then 2 s without an `AudioSnapshot` — the same moment as LED-12); no valid configuration is loaded (SVC-13's `waiting for a valid configuration`) |
+| **Warning** | the amber tile with the logo and a dark "!" | `Active` | the controller is not connected and no grace runs (below); a configuration reload failed — removed, unreadable or invalid — and the previous valid configuration still runs (CFG-07, ADR 0051 §4) |
+| **Problem** | the red tile with the logo and a white "×" | `NeedsAttention` | the audio outage is due (ADR 0051: the first `AudioLost`, then 2 s without an `AudioSnapshot` — the same moment as LED-12); no valid configuration is loaded (SVC-13's `waiting for a valid configuration`) |
 
 - Problem wins over Warning. A rejected-reload warning lasts until a reload succeeds
   or Apptrol restarts; a failed reload while no valid configuration is loaded stays
@@ -111,11 +111,11 @@ for the Phase 3 menu — a documented limit, not a reason to add a menu now.
 
 ```text
               ┌───────────────────────────────┐
-              │ outage due?  no valid config? │── yes ──▶ PROBLEM  (red ×, NeedsAttention)
+              │ outage due?  no valid config? │── yes ──▶ PROBLEM  (red tile with ×, NeedsAttention)
               └───────────────┬───────────────┘
                               no
               ┌───────────────┴───────────────┐
-              │ controller missing?           │── yes ──▶ WARNING  (yellow !, Active)
+              │ controller missing?           │── yes ──▶ WARNING  (amber tile with !, Active)
               │ reload rejected?              │
               └───────────────┬───────────────┘
                               no
@@ -148,14 +148,22 @@ three PNGs (`apptrol-16`, `-24`, `-32`) are copied next to the tray code and a
 and converted through `image.NRGBA` to straight (not premultiplied) ARGB32 in network
 byte order. Per level: OK and Warning set `IconPixmap` to their image; Problem sets
 both `IconPixmap` and `AttentionIconPixmap` to the problem image, so a host that
-ignores the attention icon still shows the red "×"; outside Problem,
-`AttentionIconPixmap` equals `IconPixmap`. The badges are drawn by code over
-the bottom-right quarter: a yellow triangle with a dark "!" and a red circle with a
-white "×", each with a light outline. **Shape, not only colour**, tells them apart —
-for colour-blind users and at 16 px, where the mark's own red-orange square sits. No
+ignores the attention icon still shows the white "×"; outside Problem,
+`AttentionIconPixmap` equals `IconPixmap`. In Warning and Problem the image is
+drawing D, "logo + sign", drawn by code over the whole square: a full rounded
+tile — 16 px on a 16×16 grid, corner radius 3.5, transparent outside the
+corners — with the simplified logo (the button frame with its hole, the first
+slider and, in Warning only, the second slider with its knob) and the level's
+sign: a dark "!" (`#1B1B1E`) on the amber tile (`#FFC400`), a white "×" on the
+red tile (`#E01B24`). The "×" spans a 7×7 square centred on its diagonals, so
+it is symmetric with an even stroke weight; anti-aliasing touches only the
+tile's rounded corners. 32 px is the exact double of the 16 px drawing; 24 px
+is the same drawing at 1.5×, snapped to whole pixels so no straight edge is
+blurred. **Shape, not only colour**, tells the two states apart — the "!" with
+its second slider against the "×" — for colour-blind users and at 16 px. No
 `IconName`: an icon-theme name exists only for packaged installs (`.goreleaser.yaml`
 installs the mark into hicolor), and Plasma prefers `IconName` over a pixmap, which
-would hide the badges.
+would hide the tiles.
 
 ### 5. Lifecycle on the shared connection
 
@@ -215,6 +223,7 @@ All records carry `apptrol.component=desktop`; new attributes get a constant in
 | debug | `tray icon registered` | — |
 | debug | `no status notifier watcher; tray icon waits` | once per session-bus connection |
 | debug | `tray icon registration failed` | `error.type=tray_register_failed`, `exception.message` (fixed local value, LOG-12) |
+| debug | `tray icon update failed` | `error.type=tray_update_failed`, `exception.message` (fixed local value, LOG-12); a change signal could not be sent; once until a whole round went through (added 2026-12-27) |
 
 ### 7. Requirements (`docs/requirements.md` §4.16)
 
@@ -228,7 +237,7 @@ re-registration (5); tray work off the event loop, with the shared-connection li
 2. One code PR. The service gains what SVC-13 does not have yet: the 5 s controller
    grace timer, a rejected-reload flag, and the outage "due" fact shared with ADR
    0051 PR 4 (#100) — whichever lands first adds it, the other uses it. Then the item
-   in `internal/desktop`, the badge drawing and the PNG sync test. Tests with a fake
+   in `internal/desktop`, the tile drawing and the PNG sync test. Tests with a fake
    watcher on a private bus (`dbus-run-session`, QA-13): late watcher; an owner that
    appears between the match and `GetNameOwner`; owner change with an old
    registration reply still outstanding; session reconnect; level changes and the
@@ -268,12 +277,55 @@ re-registration (5); tray work off the event loop, with the shared-connection li
 
 ## Notes
 
+- 2026-12-27: review follow-up to section 5, corrected the same day. A failed
+  announcement, or a failed watcher discovery (the `AddMatch` or the `GetNameOwner` of
+  the ownership order), is now
+  repaired while the connection lives, by one retry timer in the tray goroutine, fixed
+  at 30 s: it runs only while something below is
+  open and stops when nothing is. While the announcement mark is open, every status
+  change — an unchanged status included — sends all change signals of the item for the
+  current published status, not the difference from the last one, because a host may
+  have read a status in between; one signal that fails does not hold back the others,
+  and the mark clears only when all were sent. The discovery
+  repeats the match first, and asks the owner question again on every tick, whatever
+  the match gave — also while it keeps failing: a watcher that already runs can still
+  show the icon, and a failed owner lookup is
+  never an absent watcher. A repeated answer that names the owner the tray already
+  knows registers nothing and drops no registration that still waits for its answer;
+  a real owner-change signal newer than what the tray knew always counts, also to the
+  same owner — a watcher that released and re-took its name has lost the item — and
+  registers again, exactly once however many words say so. A failure that repeats logs
+  its record once, until it
+  succeeds or the connection ends. A registration the watcher refused or did not answer
+  is still tried again only on the next owner change or reconnect, as section 5 says,
+  no tray failure closes the shared connection, and nothing is sent once the session has
+  ended. TRAY-05 and TRAY-06 carry these rules now; `internal/desktop` tests them on the
+  fake bus, and the running goroutine with its 30 s timer under `testing/synctest`.
+- 2026-12-27: step 2 is built. The service's part: the 5 s controller grace as one
+  timer channel in the event loop (`Options.ControllerGrace`, zero: 5 s, so tests run
+  fast), the rejected-reload flag raised only while a valid configuration runs and
+  cleared by a successful reload, the outage fact of #100's `Mixer.AudioOutageDue`, and
+  the calls to `Bus.SetTray` — the first status once at start, then only changes, with
+  the level-change record of section 6. A connect now ends the grace only when it names
+  the releases the service has carried out: the controller adapter stamps its own
+  release count into every `ControllerConnected` (the mixer ignores it), so a queued
+  connect of an already released session — the seat can change twice before it
+  arrives — neither ends the newer grace nor says the controller is there, for which
+  no disconnect would correct it after a release (SVC-09, ADR 0029).
+  The fake-watcher tests this section asks for
+  exist: the late watcher, an owner that appears before the `GetNameOwner` answer, a
+  silent watcher replaced by a new one, the reconnect, level changes, no watcher,
+  refused and failed registrations, the withheld answer that holds nothing up, and the
+  one-snapshot `GetAll` (`internal/desktop`, `make test-desktop`); the grace expiry is
+  covered by the service's own tests. What remains open is step 3's manual KDE and
+  GNOME checks, and the LED write fault's warning line, which comes with
+  [#371](https://github.com/Dzobash/apptrol/issues/371) (ADR 0054).
 - 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
   2026-12-25) adds a fifth condition to §2, §3 and §6: a detected LED write fault that
   has lasted **2 s** without a complete active LED frame delivered (the same moment as
   the desktop warning; OS write acceptance only — not LED mode `"Internal"`, a broken
   LED, or a controller that accepts writes and hangs). Level: **Warning** (`Active`,
-  yellow triangle "!"); fixed line: `Controller LED output is failing`;
+  the warning tile's dark "!"); fixed line: `Controller LED output is failing`;
   `apptrol.tray.reason`: `led_output_failing` (constant in `internal/logattr` and row
   in `docs/log-attributes.md` added on implementation). Priority order in §2/§3/§6
   becomes `audio_outage`, `no_config`, `controller_missing`, `led_output_failing`,
@@ -282,3 +334,9 @@ re-registration (5); tray work off the event loop, with the shared-connection li
   no 5 s grace (so `controller_missing` and `led_output_failing` do not coexist) and
   cleared/suppressed on deliberate release (SVC-09) or shutdown. Status line (SVC-13)
   unchanged.
+- 2026-12-26: the owner chose drawing D, "logo + sign", for the Warning and Problem
+  images of §4 (and of TRAY-04): a full rounded tile over the whole square with the
+  simplified logo and the level's sign replaces the earlier mark-plus-badge in the
+  bottom-right quarter. The normal image stays the unchanged brand mark. §2's table
+  and §4 were rewritten accordingly; ADR 0054's icon descriptions follow the same
+  change.

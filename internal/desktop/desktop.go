@@ -1,6 +1,8 @@
 // Package desktop is the adapter for the D-Bus session bus (ADR 0017): it
 // finds the media players (MPRIS, ADR 0018) and follows them, as events for
 // the mixer. Which player belongs to which control is the mixer's decision.
+// It also exports the status tray icon (ADR 0053); what the icon shows is the
+// service's decision.
 package desktop
 
 import (
@@ -15,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -120,6 +123,12 @@ type Bus struct {
 	now        func() time.Time
 	after      func(time.Duration) <-chan time.Time
 
+	// tray is what the tray icon shows, nil until the first SetTray, and
+	// trayWake the one-slot channel that tells the tray goroutine about a new
+	// value (TRAY-06, ADR 0053).
+	tray     atomic.Pointer[TrayStatus]
+	trayWake chan struct{}
+
 	mu   sync.Mutex
 	conn *dbus.Conn // the current connection, nil while there is none
 	// sessionNum numbers the connections, from 1: Run starts the next number
@@ -211,6 +220,7 @@ func (b *Bus) Apply(a mixer.Action) error {
 // desktop session does (busAddress).
 func New(log *slog.Logger, address string) *Bus {
 	return &Bus{log: log.With(logattr.Component(logattr.Desktop)), address: address,
+		trayWake: make(chan struct{}, 1),
 		retryMin: 500 * time.Millisecond, retryMax: 30 * time.Second, stableAfter: 5 * time.Second}
 }
 
@@ -285,6 +295,7 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			b.startSession(conn)
+			stopTray, trayStopped := b.startTray(ctx, conn, signals)
 			established := false
 			var establishedAt time.Time
 			markEstablished := func() {
@@ -299,9 +310,18 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 				err = b.session(ctx, conn, addr, signals, out, markEstablished)
 			}
 			b.endSession()
+			stopTray()
 			if conn != nil {
 				_ = conn.Close()
 			}
+			// A write that hangs is not ended by Close: in godbus it
+			// holds the connection's read lock, which Close needs, so
+			// this wait can last until the service's outer limit
+			// (3 s) — the known limit of the shared session-bus
+			// socket, which blocks every writer behind one stalled
+			// write, media commands and shutdown included (TRAY-06,
+			// ADR 0017, ADR 0018).
+			<-trayStopped
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -345,26 +365,51 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 // its signals, such as the on-screen display's NotificationClosed and
 // notification-daemon owner changes (ADR 0052), takes them from this queue
 // instead.
+//
+// The tray's owner changes do not wait in buf, whose reader can be busy with a
+// hanging player for seconds: they go to a slot of their own, which the tray
+// goroutine reads (TRAY-06, ADR 0053). The slot keeps only the newest change,
+// as an older one no longer matters, so it never grows. It is filled under
+// q.mu on inWorker too, so the ordering above holds for it as well.
 type signalQueue struct {
 	mu    sync.Mutex
 	buf   []*dbus.Signal
 	head  int
 	ready chan struct{} // buffered 1; signaled whenever head < len(buf)
+
+	watcher      watcherOwner  // newest unread owner change of the tray watcher; zero = none
+	watcherReady chan struct{} // buffered 1; signaled whenever watcher is set
 }
 
 func newSignalQueue() *signalQueue {
-	return &signalQueue{ready: make(chan struct{}, 1)}
+	return &signalQueue{ready: make(chan struct{}, 1), watcherReady: make(chan struct{}, 1)}
 }
 
 // DeliverSignal implements dbus.SignalHandler.
 func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
+	watcher, isWatcher := watcherChange(sig)
 	q.mu.Lock()
-	q.buf = append(q.buf, sig)
+	defer q.mu.Unlock()
+	ready := q.ready
+	if isWatcher {
+		q.watcher, ready = watcher, q.watcherReady
+	} else {
+		q.buf = append(q.buf, sig)
+	}
 	select {
-	case q.ready <- struct{}{}:
+	case ready <- struct{}{}:
 	default:
 	}
-	q.mu.Unlock()
+}
+
+// takeWatcher returns the newest owner change of the tray's watcher that was
+// not taken yet, or the zero watcherOwner (TRAY-05, ADR 0053).
+func (q *signalQueue) takeWatcher() watcherOwner {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	w := q.watcher
+	q.watcher = watcherOwner{}
+	return w
 }
 
 // pop removes and returns the oldest queued signal, or (nil, false) if empty.
@@ -879,8 +924,14 @@ func (t *tracker) pruneSnapshot(signals *signalQueue) {
 // answer's arrival number, also for an error the bus sent (dbus.NoSequence
 // when no answer arrived) (MEDIA-01, MEDIA-07, ADR 0018, #277, #278).
 func (t *tracker) owner(ctx context.Context, name string) (string, dbus.Sequence, error) {
+	return askOwner(ctx, t.conn, name)
+}
+
+// askOwner is tracker.owner for any name: the tray asks for its watcher's
+// owner the same way (TRAY-05, ADR 0053).
+func askOwner(ctx context.Context, conn *dbus.Conn, name string) (string, dbus.Sequence, error) {
 	var owner string
-	call := t.conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name)
+	call := conn.BusObject().CallWithContext(ctx, busName+".GetNameOwner", 0, name)
 	if call.Err != nil {
 		return "", call.ResponseSequence, call.Err
 	}
