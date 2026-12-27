@@ -1939,6 +1939,22 @@ func TestOSD19_SessionEndsUnqueuedSendingCall(t *testing.T) {
 			}
 		})
 	})
+	t.Run("find ends unsent calls on closed connection", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newOSDHarness(t)
+			h.connect(t, serviceA)
+			_ = h.conn.Close()
+			<-h.stopped
+			s := &osdSession{o: h.o, conn: h.conn, calls: map[uint32]*osdCall{}}
+			s.find()
+			if s.sending != nil {
+				t.Fatal("find left an unsent call in s.sending after closed connection")
+			}
+			if len(s.calls) != 0 {
+				t.Fatalf("find stored unsent calls: %v", s.calls)
+			}
+		})
+	})
 }
 
 // TestOSD30_Records: the fixed texts. Neither a shown text nor anything that the

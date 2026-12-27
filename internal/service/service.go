@@ -544,28 +544,33 @@ func (s *service) configChanged(ch config.Change) {
 	path := s.o.ConfigPath
 	switch {
 	case ch.Removed:
+		s.rejectReload()
+		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
 		log.Warn("the configuration file was removed; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigRemoved, nil))
-		s.rejectReload()
 		s.updateTray()
 		return
 	case ch.Err != nil:
+		s.rejectReload()
+		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
 		log.Error("cannot read the changed configuration; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
-		s.rejectReload()
 		s.updateTray()
 		return
 	}
 	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
-		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		s.rejectReload()
+		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		s.updateTray()
 		return
 	}
 	s.o.Display.SetEnabled(cfg.OSD.Enabled) // OSD-05, before the log (OSD-28)
-	// A successful reload ends the rejected-reload warning (TRAY-02).
+	// A successful reload ends the rejected-reload warning (TRAY-02); close its
+	// notification before logging, which can hang (OSD-20, OSD-28).
 	s.reloadRejected = false
+	s.sendProblems()
 	log.Info("configuration reloaded", logattr.KeyFilePath, path, logattr.KeyControls, len(cfg.Layout().Assignments))
 	s.applyLogging(cfg)
 	s.configWarnings(path, warnings)
@@ -710,6 +715,18 @@ func (s *service) trayFacts() trayFacts {
 	}
 }
 
+// sendProblems hands the shared notification's current problems to the display whenever
+// they changed, from the tray's own facts and table (OSD-20, OSD-27).
+func (s *service) sendProblems() {
+	if s.stopping {
+		return
+	}
+	if problems := sharedProblems(s.trayFacts()); !slices.Equal(problems, s.problems) {
+		s.problems = problems
+		s.o.Display.Problems(problems)
+	}
+}
+
 // updateTray hands the tray icon its next status when it changed (TRAY-02,
 // TRAY-06, ADR 0053 sections 2, 5 and 6). The first status goes out once at
 // start; from then on only a change is sent, so repeated events cost nothing.
@@ -718,7 +735,7 @@ func (s *service) trayFacts() trayFacts {
 // the same level (TRAY-07). During shutdown nothing is sent.
 //
 // The display gets its problems here too, from the same facts, also if the tray's status
-// stays the same. Before the log, which can hang (OSD-20, OSD-28).
+// stays the same. Before the tray's level-change log, which can hang (OSD-20, OSD-28).
 func (s *service) updateTray() {
 	if s.stopping {
 		return

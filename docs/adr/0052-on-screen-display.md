@@ -52,7 +52,7 @@ that shows notifications, the owner of `org.freedesktop.Notifications`.
 
 ### The rules
 
-1. **Three boxes:** feedback (volume, mute, solo, … of all targets together), the audio
+1. **Three boxes** *(amended on 2026-12-27 by the [fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision))*: feedback (volume, mute, solo, … of all targets together), the audio
    warning (LED-12) and the LED warning (ADR 0054). In the feedback box the newest result
    replaces the one before, whatever its target.
 2. **One open Notify per box.** While it is open, only the newest wanted content of that
@@ -105,7 +105,9 @@ that shows notifications, the owner of `org.freedesktop.Notifications`.
     ```
 11. **`enabled = false`** drops waiting feedback and sends none; the warnings still work.
     Turning it on again never shows an old value.
-12. **Quit:** nothing new is sent after Quit has returned, and all three boxes are closed.
+12. **Quit:** nothing new is sent after Quit has returned, and all boxes (including the
+    [fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision))
+    are closed.
     The feedback is closed as in rule 9, also when it seems gone. Quit waits for an open
     Notify, so that it can be closed too, but takes about 200 ms at most, also with a silent
     bus, a stalled write or a slow log.
@@ -158,10 +160,12 @@ Details that follow from these rules:
   ```
 - A close that is reported while a feedback Notify is open can be about the old or the new
   content. The feedback then counts as visible.
-- A warning is never a replacement, so its id is always new. A close reported for that id is
-  a close of that warning, also when it arrives before the answer. For this, Apptrol
-  remembers the newest 64 closes while a warning's Notify is open. If the warning's close
-  is an older one, the warning counts as visible.
+- The audio and LED warnings are never replacements, so their ids are always new (the
+  [fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision)
+  replaces in place). A close reported for a new id is
+  a close of that notification, also when it arrives before the answer. For this, Apptrol
+  remembers the newest 64 closes while a warning's or problem box's Notify is open. If the
+  close is an older one, the notification counts as visible.
 - A close asks for no answer: the service reports what it closes, and nothing else about it
   matters.
 - Feedback from a time without a session bus is not kept: it would be old news.
@@ -262,10 +266,11 @@ Apptrol knew, or said it too late. These details follow from the rules above:
   screen, until the service or the user closes it.
 - The log is not rebuilt for this. A log that hangs still holds up whoever writes to it,
   and with it what comes next: the event loop, the session watcher and the audio adapter.
-  So it can delay the closing of the audio warning at the end of an outage, a return to
-  "unlocked", and the start of Quit's work if the event loop hangs at that moment. The same
-  holds for the watcher while the event queue is full. A lock is never delayed: the display
-  hears of it as soon as the signal arrives.
+  So it can delay the closing of the audio warning at the end of an outage, the closing of
+  `No valid configuration` after a first valid reload (which clears only after `ConfigChanged`
+  runs), a return to "unlocked", and the start of Quit's work if the event loop hangs at
+  that moment. The same holds for the watcher while the event queue is full. A lock is
+  never delayed: the display hears of it as soon as the signal arrives.
 - After Play or Pause, a change that somebody makes elsewhere within 2 s is shown as well.
   It is what the player reports, so it is true.
 - Feedback that waits behind an open Notify is dropped at a reload of the configuration,
@@ -595,7 +600,7 @@ mixer outcome (volume, confirmed mute, solo, transport, launcher, menu, problem,
         or blocked by a gate)
         ▼
 OSD sender in internal/desktop (shared session bus, ADR 0017)
-        │  three boxes, one open Notify each (simple version, rules 1 to 3)
+        │  four boxes, one open Notify each (simple version + fourth-box decision)
         └─ org.freedesktop.Notifications.Notify
            (later, as an opt-in: org.kde.plasmashell, /org/kde/osdService)
 ```
@@ -809,7 +814,8 @@ to fixed text, everything else to one fixed `other D-Bus error`.
 
 The first, second and fourth record are about one Notify. They name the layout, control,
 app and button of what that Notify carried, also when something newer was reported since.
-The two warnings belong to no control, so their records name none. The other records are
+The audio warning, LED warning and shared problem box belong to no control, so their
+records name none. The other records are
 about a notification's id or the service, not about a control.
 
 With the native slots, in a later release: `on-screen display route changed` (info),

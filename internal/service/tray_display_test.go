@@ -5,8 +5,10 @@ package service
 // (TRAY-02, OSD-22, ADR 0051 section 4, ADR 0053 sections 2 and 5).
 
 import (
+	"log/slog"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -192,4 +194,41 @@ func TestOSD20_ProblemsWithoutATray(t *testing.T) {
 		e.send(mixer.ControllerDisconnected{})
 		d.wantProblems(e.t, "unplugged", problems{controllerProblem})
 	})
+}
+
+// A hanging log does not delay reporting a rejected reload or closing it on a valid
+// reload (OSD-20, OSD-28).
+func TestOSD28_AHangingLogDelaysNoReloadProblem(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before func(*env, *fakeDisplay)
+		cfg    string
+		want   problems
+	}{
+		{"rejected reload", func(*env, *fakeDisplay) {}, invalidConfig, problems{reloadProblem(1)}},
+		{"valid reload closes rejected reload", func(e *env, d *fakeDisplay) {
+			e.reload(invalidConfig)
+			d.wantProblems(e.t, "before hang", problems{reloadProblem(1)})
+		}, testConfig, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var free chan struct{}
+			var stuck, hit atomic.Bool
+			prepare := func(e *env) {
+				free = make(chan struct{})
+				e.wrapLog = func(h slog.Handler) slog.Handler { return hangingLog{h, &stuck, &hit, free} }
+			}
+			displayTest(t, testConfig, prepare, func(e *env, d *fakeDisplay) {
+				defer close(free)
+				tc.before(e, d)
+				stuck.Store(true)
+				e.write(tc.cfg)
+				<-time.After(time.Second)
+				d.wantProblems(e.t, "while the log hangs", tc.want)
+				if !hit.Load() {
+					t.Error("nothing was logged: the log did not hang")
+				}
+			})
+		})
+	}
 }

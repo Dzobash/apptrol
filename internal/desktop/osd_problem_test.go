@@ -105,7 +105,7 @@ func TestOSD27_ProblemsWhileANotifyIsOpen(t *testing.T) {
 // Rule 4: what was closed or has expired stays away while that problem lasts. It does not
 // hold back another problem, or a later one of the same kind.
 func TestOSD25_AClosedProblemStaysAway(t *testing.T) {
-	for _, reason := range []closeReason{closedExpired, closedDismissed, closedUndefined} {
+	for _, reason := range []closeReason{closedExpired, closedDismissed, closedByCall, closedUndefined} {
 		t.Run(fmt.Sprint(reason), func(t *testing.T) {
 			osdTest(t, func(_ *testing.T, h *osdHarness) {
 				h.problems(noConfig(0), missing)
@@ -213,13 +213,22 @@ func TestOSD23_ReportsAboutAnEarlierReload(t *testing.T) {
 		"a late own close does not dismiss a newer occurrence": func(h *osdHarness) {
 			h.problems(missing)
 			h.answer(0, missingText, 5)
-			h.problems(noConfig(1), missing)
-			h.answer(5, noConfigText, 5)
-			h.closed(serviceA, 5, closedByCall) // late report of Apptrol's own close
-			h.answer(0, noConfigText, 6)
-			h.expect(closeCall(serviceA, 5))
+			h.problems(noConfig(1))
+			open := h.expect(textCall(serviceA, 5, noConfigText))[0]
 			h.problems()
+			h.expect(closeCall(serviceA, 5)) // Apptrol's own close
+			h.problems(noConfig(2), missing)
+			h.reply(open, uint32(5)) // replacement reuses id 5 after Close(5) overtook it
+			open2 := h.expect(textCall(serviceA, 5, noConfigText))[0]
+			h.reply(open2, uint32(5))
+			h.closed(serviceA, 5, closedByCall) // late report of Apptrol's own close
+			h.answer(0, noConfigText, 6)        // re-shown, not dismissed
+			h.expect(closeCall(serviceA, 5))
+			h.closed(serviceA, 6, closedByCall) // unasked close counts as dismissal (OSD-23)
+			h.answer(0, missingText, 7)
 			h.expect(closeCall(serviceA, 6))
+			h.problems()
+			h.expect(closeCall(serviceA, 7))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

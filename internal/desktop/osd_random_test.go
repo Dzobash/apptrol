@@ -37,12 +37,13 @@ type osdWorld struct {
 	names       int
 	lastID      uint32
 	screen      map[uint32]*osdCopy
-	lastProblem *osdCopy      // last problemBox copy whose answer arrived
-	requests    []*osdRequest // not looked at yet
-	held        []*osdRequest // carried out, but not answered
-	former      []osdFormer   // from a previous service, to send late answers or closes
-	reports     []osdReport   // of closes, still to be sent
-	notifies    int           // since settle began to count
+	lastProblem *osdCopy       // last problemBox copy whose answer arrived
+	noopClose   map[uint32]int // Apptrol closes of already-gone ids, which emit no report
+	requests    []*osdRequest  // not looked at yet
+	held        []*osdRequest  // carried out, but not answered
+	former      []osdFormer    // from a previous service, to send late answers or closes
+	reports     []osdReport    // of closes, still to be sent
+	notifies    int            // since settle began to count
 	// The service went at goneAt, and these warnings were wanted then: due, or 0.
 	goneAt time.Time
 	gone   [osdBoxes]int
@@ -112,6 +113,7 @@ type osdReport struct {
 	id     uint32
 	reason closeReason
 	copy   *osdCopy
+	own    bool // caused by Apptrol's own CloseNotification
 }
 
 func newOSDWorld(t *testing.T, seed uint64) *osdWorld {
@@ -254,7 +256,8 @@ func (w *osdWorld) name() string {
 }
 
 func (w *osdWorld) emptyScreen() {
-	w.screen, w.lastProblem, w.held, w.reports, w.lastID = map[uint32]*osdCopy{}, nil, nil, nil, 0
+	w.screen, w.lastProblem, w.noopClose, w.held, w.reports, w.lastID =
+		map[uint32]*osdCopy{}, nil, map[uint32]int{}, nil, nil, 0
 	w.sure = false
 }
 
@@ -417,7 +420,9 @@ func (w *osdWorld) carryOut(answer, fail bool) {
 	w.requests = slices.Delete(w.requests, next, next+1)
 	if r.copy == nil {
 		if w.screen[r.call.Close] != nil {
-			w.remove(r.call.Close, closedByCall)
+			w.remove(r.call.Close, closedByCall, true)
+		} else {
+			w.noopClose[r.call.Close]++
 		}
 		return
 	}
@@ -493,10 +498,20 @@ func (w *osdWorld) report(i int) {
 	w.reports = slices.Delete(w.reports, i, i+1)
 	w.closed(w.owner, n.id, n.reason)
 	synctest.Wait()
-	if n.reason == closedByCall {
+	if n.own {
 		if cur := w.screen[n.id]; cur != nil && cur.box == problemBox {
 			cur.staleClose = true
 		}
+		return
+	}
+	if n.reason == closedByCall && n.copy.box == problemBox && w.noopClose[n.id] > 0 {
+		// An earlier CloseNotification of this id found nothing on screen and emitted no
+		// report, so Apptrol takes this unasked closedByCall for that own close.
+		w.noopClose[n.id]--
+		if cur := w.screen[n.id]; cur != nil && cur.box == problemBox {
+			cur.staleClose = true
+		}
+		w.eachProblem(n.copy, func(p *osdProblemFact) { p.unsure = true })
 		return
 	}
 	unsure := func(p *osdProblemFact) { p.unsure = true }
@@ -552,8 +567,8 @@ func (w *osdWorld) stranger() {
 }
 
 // remove takes a notification off the screen. Apptrol hears of it later.
-func (w *osdWorld) remove(id uint32, reason closeReason) {
-	w.reports = append(w.reports, osdReport{id, reason, w.screen[id]})
+func (w *osdWorld) remove(id uint32, reason closeReason, own bool) {
+	w.reports = append(w.reports, osdReport{id, reason, w.screen[id], own})
 	delete(w.screen, id)
 }
 
@@ -648,7 +663,8 @@ func (w *osdWorld) act() {
 		}
 	case 12: // the user, a timeout or another program closes something
 		if ids := slices.Sorted(maps.Keys(w.screen)); len(ids) > 0 {
-			w.remove(ids[w.rnd.IntN(len(ids))], []closeReason{closedExpired, closedDismissed, closedUndefined}[w.rnd.IntN(3)])
+			reason := []closeReason{closedExpired, closedDismissed, closedByCall, closedUndefined}[w.rnd.IntN(4)]
+			w.remove(ids[w.rnd.IntN(len(ids))], reason, false)
 		}
 	case 13: // another program shows something
 		if w.owner != "" {

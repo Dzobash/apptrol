@@ -82,10 +82,11 @@ type osdBoxState struct {
 
 	// id is the box's last notification from the present service, also once it is closed:
 	// a lock closes it in any case (OSD-17). 0 = none.
-	id      uint32
-	visible bool       // id is on screen, as far as known
-	shown   osdContent // what id showed last, until Apptrol closes it
-	leave   bool       // id must be closed
+	id        uint32
+	visible   bool       // id is on screen, as far as known
+	shown     osdContent // what id showed last, until Apptrol closes it
+	leave     bool       // id must be closed
+	ownCloses int        // Apptrol's own closes of id on problemBox whose report has not arrived yet
 	// wrong: it calls a live microphone muted, and open replaces it. If that fails, it
 	// must be closed (OSD-15).
 	wrong bool
@@ -195,6 +196,9 @@ func (s *osdState) start(cmd osdCommand, now time.Time) callID {
 		if cmd.id == b.id {
 			b.gone()
 			b.leave = false
+			if cmd.box == problemBox {
+				b.ownCloses++
+			}
 		}
 		return 0
 	}
@@ -263,11 +267,12 @@ func (s *osdState) answered(call callID, id uint32, now time.Time) {
 	// have been about the content before the last replacement (OSD-17).
 	if b.id != 0 && b.id != id {
 		b.strays = append(b.strays, b.id)
+		b.ownCloses = 0
 	}
 	if i := slices.IndexFunc(open.closed, func(c osdClosedID) bool { return c.id == id }); i >= 0 {
 		s.record(recordClosed(id, open.closed[i].reason))
 		b.gone()
-		b.id, b.leave = 0, false
+		b.id, b.leave, b.ownCloses = 0, false, 0
 		if !open.drop {
 			s.dismissed(b, open.content, open.closed[i].reason)
 		}
@@ -329,8 +334,12 @@ func (s *osdState) closed(from string, id uint32, reason closeReason) {
 		if b.id != id {
 			return // a stray is closed all the same
 		}
+		own := b == &s.boxes[problemBox] && reason == closedByCall && b.ownCloses > 0
+		if own {
+			b.ownCloses--
+		}
 		if b != &s.boxes[feedbackBox] {
-			if b.visible && !b.leave && (b != &s.boxes[problemBox] || reason != closedByCall) {
+			if b.visible && !b.leave && !own {
 				s.dismissed(b, b.shown, reason)
 			}
 			b.leave = false
@@ -422,7 +431,7 @@ func (s *osdState) forget(now time.Time) {
 			b.lost = b.open
 		}
 		b.gone()
-		b.id, b.leave, b.open, b.strays = 0, false, nil, nil
+		b.id, b.leave, b.open, b.strays, b.ownCloses = 0, false, nil, nil, 0
 		// A service that crashes on a warning and is started by it would go on without end.
 		if held && osdBox(i) != feedbackBox {
 			b.retryAt = now.Add(osdWarningRetry)
