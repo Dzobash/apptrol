@@ -34,7 +34,7 @@ type world struct {
 	launched     []LaunchApp     // apps started
 	holds        []After         // pause delays the service was asked to run
 	controller   []Action        // ReleaseController and TakeController, in order
-	last         []Action        // actions of the most recent event
+	last         []Action        // actions of the most recent do call, all its events
 	endedAnswers []EndLEDAnswer  // answer ends the mixer asked for, in order
 
 	// The world's own simple outage model (LED-12): the server was lost and
@@ -114,11 +114,15 @@ func (w *world) do(evs ...Event) *world {
 	for _, ev := range evs {
 		wasLost := w.audioLost
 		w.forgetGone(ev)
-		w.apply(w.m.Handle(ev))
+		acts := w.m.Handle(ev)
+		w.apply(acts)
 		if _, ok := ev.(AudioLost); ok && wasLost {
 			// A further AudioLost in the same outage changes nothing: it
 			// must not start another wait (LED-12, ADR 0051 section 4).
-			for _, a := range w.last {
+			// Only this event's own actions count: w.last collects the
+			// actions of every event in the call, and an earlier event may
+			// have started the outage's wait correctly.
+			for _, a := range acts {
 				if h, ok := a.(After); ok && h.Reason == WaitAudio {
 					w.t.Fatalf("a further AudioLost in one outage started %v", h)
 				}
