@@ -141,6 +141,8 @@ Test: `TestLED12_AudioOutageRunsMAndRAfterTheWait`,
   record appears at least once: count them in the journal by eye, exactly one
   `problem pattern started` and one `problem pattern ended`, the start before the end
 - [ ] Short-restart window (after the second `mark`):
-  `docs/testing/release-helper.sh check --allow-errors --forbid-log 'problem pattern started'` →
-  no premature `problem pattern started` appears during the quick restart (the
-  journal's text format has no `msg=` field, so the pattern is the plain record text)
+  `docs/testing/release-helper.sh check --allow-errors --forbid-log 'problem pattern started apptrol\.component=mixer apptrol\.problem=audio_server_lost apptrol\.led_pattern=running_light_mr'` →
+  no premature `problem pattern started` for the lost audio server appears during
+  the quick restart (the pattern names the product's own record with its
+  attributes, as in the main-outage window above, so an unrelated record that
+  merely contains these words does not fail the check)
