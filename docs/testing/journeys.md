@@ -74,8 +74,9 @@ instead of re-applying the fixture.
 | 11 | [TC-CFG-003](cases/cfg.md#tc-cfg-003--an-input-in-its-own-table-loads-without-a-warning) | `full-layout` |
 | 12 | [TC-CFG-008](cases/cfg.md#tc-cfg-008--output-selectors-appear-in-the-installed-command) (live part) | `outputs-table` |
 | 13 | [TC-INPUT-003](cases/input.md#tc-input-003--microphone-column-leds-mute-cough-hold-to-talk-talk-over-and-unplug-safety) | `full-layout --tone both` |
-| 14 | [TC-INPUT-001](cases/input.md#tc-input-001--default-microphone-saved-mute-cough-and-ownership) | `input-default` |
-| 15 | [TC-INPUT-002](cases/input.md#tc-input-002--a-held-m-cannot-open-the-new-default-microphone) | `input-default-hold --tone a` |
+| 14 | [TC-INPUT-004](cases/input.md#tc-input-004--talk-over-leaves-a-stream-turned-down-elsewhere-at-its-lower-volume) | `full-layout --tone both` |
+| 15 | [TC-INPUT-001](cases/input.md#tc-input-001--default-microphone-saved-mute-cough-and-ownership) | `input-default` |
+| 16 | [TC-INPUT-002](cases/input.md#tc-input-002--a-held-m-cannot-open-the-new-default-microphone) | `input-default-hold --tone a` |
 
 ## Pass 2 — Outputs (virtual, then real speakers/headphones)
 
