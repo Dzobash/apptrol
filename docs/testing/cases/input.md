@@ -173,9 +173,19 @@ Was: H-13, H-36, H-37, H-38, H-39, H-40
 ### TC-INPUT-004 — Talk-over leaves a stream turned down elsewhere at its lower volume
 
 Covers: INPUT-04, INPUT-06, PRIO-02 · Phase 1.5
-Config: full-layout
-Type: Manual + Automated
+Config: none (Go test); `full-layout` for the optional reproduction
+Type: Automated
 Scope: release
+
+Test: `TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere` in
+`internal/mixer/input_test.go` checks that a stream at 10% stays there and one at
+50% falls to 25% while held and returns to 50% on release.
+`TestINPUT06_ControlMovedDuringTalkOverWinsOverAnOutsideLevel` in the same file
+checks that the cap holds during talk-over and the new slider position takes effect
+on release. Both run with `make check`. TC-INPUT-003 still exercises talk-over on
+the real controller and audio server.
+
+**Optional reproduction on an installed candidate**
 
 **Do**
 - [ ] Apply `docs/testing/apply-fixture.sh full-layout --tone both`, set

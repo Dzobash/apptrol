@@ -106,8 +106,16 @@ knob7   ──► "Test output (knob)"        ──► ignored: slider6 owns it
 ### TC-OUT-004 — Several matching outputs: the first by name, with a warning
 
 Covers: OUT-02, OUT-05, OUT-13 · Phase 1.6
-Config: output-fixed
-Type: Manual
+Config: none (Go test); `output-fixed` for the optional reproduction
+Type: Automated
+
+Test: `TestOUT02_SeveralMatchesUseFirstByNameAndWarn`,
+`TestOUT02_ChosenDeviceIsKeptWhileItMatches` and `TestOUT04_ThreeControlsFollowTwoSinks`
+in `internal/mixer/output_test.go` check the selection, warnings and ownership changes,
+including applying the saved level. `TestOUT12_ListShowsOutputControl` in
+`cmd/apptrol/list_test.go` checks how the owner is shown. All run with `make check`.
+
+**Optional reproduction on an installed candidate**
 
 Slider 6's `match = ["apptrol-test"]` fits every test output. A second one,
 `apptrol-test-extra-sink`, comes before `apptrol-test-mic-sink` by name.
@@ -283,12 +291,15 @@ column 7 (ignored: slider6)    S ○  M ○ always       R ○
 ```
 
 **Setup**
-- [ ] Apply `output-fixed` with no extra test sink present; the mic sink is not muted
-  (`pactl get-sink-mute apptrol-test-mic-sink` reports no)
+- [ ] Apply `output-fixed` with no extra test sink present and run
+  `docs/testing/release-helper.sh mark`. For the mute checks below, run
+  `docs/testing/release-helper.sh check --expect-sink-mute apptrol-test-mic-sink=no`
+  or change the assertion to `apptrol-test-mic-sink=yes` when the sink should be muted.
+  Verify the starting mute is `no`.
 
 **Steps**
 - [ ] Look at columns 6 and 7 → all six LEDs are off
-- [ ] Press M6 → M6 lights up; `pactl get-sink-mute apptrol-test-mic-sink` reports yes
+- [ ] Press M6 → M6 lights up; the mute check passes for `yes`
 - [ ] Press S6 → no LED changes, mute stays yes. Run
   `journalctl --user -u apptrol --since -1min | grep 'button has no function on an output column'`
   → a debug line with `apptrol.button=S6` and `apptrol.app.type=output`

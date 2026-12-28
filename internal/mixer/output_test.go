@@ -538,6 +538,116 @@ func TestOUT04_FirstMatchingControlOwnsDevice(t *testing.T) {
 	}
 }
 
+// TC-OUT-004's fixture has three controls and two sinks: slider6 catches every
+// test sink, and slider7 and knob7 both name the same one.
+//
+//	new sink first by name, while slider6 holds the other ─► kept, sink idle (OUT-02)
+//	fresh start with slider6's saved position     ─► the new sink, at once (OUT-05)
+//	the new sink goes                             ─► slider6 takes the other back (OUT-02)
+//
+// Each handover logs the conflicts again, for every later control (OUT-04,
+// OUT-13).
+func TestOUT04_ThreeControlsFollowTwoSinks(t *testing.T) {
+	const conflict = "output match ignored: an earlier control owns the device"
+	const several = "several output devices match; using the first (make the match more specific: apptrol list shows each device's unique name)"
+	extra := Device{Name: "alsa_output.platform-test_extra.analog-stereo", Description: "Test Extra"}
+	setup := func() Setup {
+		s := testSetup()
+		s.Targets["any"] = Target{ID: "any", Name: "Any test sink", Kind: Output, Match: []string{"alsa_output"}, MaxVolume: 0.8}
+		s.Targets["main"] = Target{ID: "main", Name: "Test sink", Kind: Output, Match: []string{"speakers"}}
+		s.Targets["second"] = Target{ID: "second", Name: "Test sink too", Kind: Output, Match: []string{"speakers"}}
+		s.Assignments[Control{Slider, 6}] = "any"
+		s.Assignments[Control{Slider, 7}] = "main"
+		s.Assignments[Control{Knob, 7}] = "second"
+		return s
+	}
+
+	w := newWorld(t, setup(), State{})
+	w.do(AudioSnapshot{Outputs: []Device{speakers}})
+	if got := w.m.OutputDevice("any"); got != speakers.Name {
+		t.Fatalf("slider6 chose %q, want the only sink %q", got, speakers.Name)
+	}
+	conflicts := w.noticesNamed(conflict)
+	if len(conflicts) != 2 || conflicts[0].Level != slog.LevelWarn {
+		t.Fatalf("conflicts = %v, want one warning per later control", conflicts)
+	}
+	if a := attrs(conflicts[0]); a[logattr.KeyControl] != "slider7" || a[logattr.KeyDeviceName] != speakers.Name ||
+		a[logattr.KeyDeviceControls] != "slider6, slider7" {
+		t.Errorf("slider7's record = %v", a)
+	}
+	if a := attrs(conflicts[1]); a[logattr.KeyControl] != "knob7" || a[logattr.KeyDeviceName] != speakers.Name ||
+		a[logattr.KeyDeviceControls] != "slider6, knob7" {
+		t.Errorf("knob7's record = %v", a)
+	}
+
+	// The second sink comes first by name, but slider6 keeps the sink it has
+	// while that still matches (OUT-02): the new one is left alone.
+	w.notices = nil
+	w.do(OutputAdded{Device: extra})
+	if got := w.m.OutputDevice("any"); got != speakers.Name {
+		t.Errorf("switched to %q while the chosen sink still matches", got)
+	}
+	if _, set := w.outVol[extra.Name]; set {
+		t.Errorf("the new sink was set to %v although the chosen one is kept", w.outVol[extra.Name])
+	}
+	if got := w.noticesNamed(conflict); len(got) != 0 {
+		t.Errorf("a kept sink changed a conflict: %v", got)
+	}
+	if names, _ := idleOutputs(t, w.notices); len(names) != 1 || names[0] != extra.Name {
+		t.Errorf("the new sink logged as %v, want it on no control", names)
+	}
+
+	// A fresh start takes the first sink by name and its saved position at
+	// once, which hands the other sink back to slider7 (OUT-02, OUT-05).
+	fresh := newWorld(t, setup(), State{Positions: map[Control]int{{Slider, 6}: 64}})
+	fresh.do(AudioSnapshot{Outputs: []Device{extra, speakers}})
+	if got := fresh.m.OutputDevice("any"); got != extra.Name {
+		t.Fatalf("a fresh start chose %q, want the first by name %q", got, extra.Name)
+	}
+	warns := fresh.noticesNamed(several)
+	if len(warns) != 1 {
+		t.Fatalf("several-match records = %v, want one", warns)
+	}
+	if a := attrs(warns[0]); a[logattr.KeyDeviceName] != extra.Name || a[logattr.KeyDeviceMatches] != extra.Name+", "+speakers.Name ||
+		a[logattr.KeyControl] != "slider6" || a[logattr.KeyAppType] != "output" {
+		t.Errorf("warning attributes = %v", a)
+	}
+	fresh.wantOutputVolume(extra.Name, 64.0/127*0.8)
+	if got := fresh.m.OutputDevice("main"); got != speakers.Name {
+		t.Errorf("slider7 chose %q, want %q once slider6 left it", got, speakers.Name)
+	}
+	conflicts = fresh.noticesNamed(conflict)
+	if len(conflicts) != 1 || attrs(conflicts[0])[logattr.KeyControl] != "knob7" ||
+		attrs(conflicts[0])[logattr.KeyDeviceControls] != "slider7, knob7" {
+		t.Fatalf("conflicts = %v, want only knob7 behind slider7", conflicts)
+	}
+
+	// The new sink goes: slider6 takes the other one back, with its position,
+	// and both later controls are behind it again (OUT-02, OUT-04).
+	fresh.notices = nil
+	fresh.do(OutputRemoved{Name: extra.Name})
+	if got := fresh.m.OutputDevice("any"); got != speakers.Name {
+		t.Errorf("after the sink went slider6 chose %q, want %q", got, speakers.Name)
+	}
+	fresh.wantOutputVolume(speakers.Name, 64.0/127*0.8)
+	matched := fresh.noticesNamed("output matched")
+	if len(matched) != 1 || attrs(matched[0])[logattr.KeyControl] != "slider6" ||
+		attrs(matched[0])[logattr.KeyDeviceName] != speakers.Name {
+		t.Errorf("match records = %v, want slider6 on %q", matched, speakers.Name)
+	}
+	conflicts = fresh.noticesNamed(conflict)
+	if len(conflicts) != 2 {
+		t.Fatalf("conflicts = %v, want one per later control again", conflicts)
+	}
+	if a := attrs(conflicts[0]); a[logattr.KeyControl] != "slider7" || a[logattr.KeyDeviceName] != speakers.Name ||
+		a[logattr.KeyDeviceControls] != "slider6, slider7" {
+		t.Errorf("slider7's record = %v", a)
+	}
+	if a := attrs(conflicts[1]); a[logattr.KeyControl] != "knob7" || a[logattr.KeyDeviceControls] != "slider6, knob7" {
+		t.Errorf("knob7's record = %v", a)
+	}
+}
+
 // A device no control holds any more after a reload is released, so the
 // adapter stops defending the volume Apptrol set on it; one that another
 // control still holds is kept, and one that is gone is not released (OUT-01,
