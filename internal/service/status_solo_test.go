@@ -33,7 +33,7 @@ func TestSVC13_StatusNamesActiveSolo(t *testing.T) {
 	e.waitStatus(statusLine("controller released (another user in front) · solo on slider 2 (Browser)"))
 	e.send(mixer.SeatChanged{Front: mixer.FrontThisUser})
 	e.waitStatus(statusLine("controller not found · solo on slider 2 (Browser)"))
-	e.send(mixer.ControllerConnected{Releases: 1}) // the new session's connect, after the release (TRAY-02)
+	e.send(mixer.ControllerConnected{Epoch: 1}) // a session opened after the take-back (SVC-09)
 	e.waitStatus(statusLine("controller connected · solo on slider 2 (Browser)"))
 	e.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 2})
 	e.waitStatus(statusLine("controller connected · 3 controls assigned"))

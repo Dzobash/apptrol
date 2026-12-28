@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/Dzobash/apptrol/examples"
+	"github.com/Dzobash/apptrol/internal/audio/pulse"
 	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/controller/rawmidi"
 	"github.com/Dzobash/apptrol/internal/desktop"
 	"github.com/Dzobash/apptrol/internal/launcher"
+	"github.com/Dzobash/apptrol/internal/leds"
 	"github.com/Dzobash/apptrol/internal/logattr"
 	"github.com/Dzobash/apptrol/internal/mixer"
 	"github.com/Dzobash/apptrol/internal/state"
@@ -101,7 +103,7 @@ func (f *fakeController) Release() {
 	f.calls = append(f.calls, call)
 }
 
-func (f *fakeController) Take() {
+func (f *fakeController) Take(uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "take")
@@ -1120,7 +1122,7 @@ record = { app = "discord" }
 				// connect names the release the service carried out (TRAY-02).
 				connect := mixer.ControllerConnected{}
 				if action == "release" {
-					connect = mixer.ControllerConnected{Releases: 1}
+					connect = mixer.ControllerConnected{Epoch: 1}
 				}
 				e.send(connect)
 				synctest.Wait()
@@ -1492,6 +1494,394 @@ func TestSVC05_SVC07_Shutdown(t *testing.T) {
 	}
 }
 
+func micTurn(s *service, ev mixer.Event) {
+	if s.handle(ev) && s.connected {
+		s.drawLEDs()
+	}
+}
+
+// A delayed resend from a released session must not drive a new frame or
+// start a fault on the current controller (SVC-09, LED-13, ADR 0054).
+func TestSVC09_StaleResyncCannotStartLEDFault(t *testing.T) {
+	s, _, _, _ := micService(t, mixer.ModeHoldToTalk)
+	s.epoch = 1
+	ctl := s.ctl.(*fakeController)
+	ctl.fail = errors.New("test write refused")
+	micTurn(s, mixer.ControllerConnected{Resync: true})
+	if s.ledFaultWait != nil {
+		t.Fatal("a stale resend started a write fault")
+	}
+	micTurn(s, mixer.ControllerConnected{Resync: true, Epoch: 1})
+	if s.ledFaultWait == nil {
+		t.Fatal("current resend did not attempt the frame")
+	}
+}
+
+// A refused opening is not a live microphone (OSD-12, ADR 0049).
+func TestOSD12_RefusedMicOpenIsNeverShownLive(t *testing.T) {
+	s, _, audio, _ := micService(t, mixer.ModeHoldToTalk)
+	display := &fakeDisplay{}
+	s.o.Display = display
+	audio.err = func(mixer.Action) error { return errors.New("refused") }
+	micTurn(s, mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+	s.cancelDeviceMuteRetry("test-mic")
+	if len(display.about) != 0 {
+		t.Fatalf("showed a refused opening: %v", display.calls)
+	}
+}
+
+// A newer write or an outside change can supersede a refused mute. Show
+// the resulting live state only when it succeeded (OSD-12, MUTE-07, ADR 0049).
+func TestOSD12_UnmuteAfterRefusedMicMute(t *testing.T) {
+	for _, path := range []string{"button", "outside", "refused"} {
+		t.Run(path, func(t *testing.T) {
+			s, _, audio, _ := micService(t, mixer.ModeMute)
+			defer s.cancelDeviceMuteRetry("test-mic")
+			press := mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8}
+			audio.err = func(mixer.Action) error { return errors.New("refused") }
+			micTurn(s, press)
+			display := &fakeDisplay{}
+			s.o.Display = display
+			if path != "refused" {
+				audio.err = nil
+			}
+			if path == "outside" {
+				micTurn(s, mixer.DeviceMuteChanged{Name: "test-mic", Muted: false})
+			} else {
+				micTurn(s, press)
+			}
+			if path == "refused" {
+				if len(display.about) != 0 {
+					t.Fatalf("showed failed opening: %v", display.calls)
+				}
+				return
+			}
+			if len(display.about) != 1 || !strings.HasSuffix(display.calls[len(display.calls)-1], ": unmuted") {
+				t.Fatalf("missing unmute feedback: %v", display.calls)
+			}
+		})
+	}
+}
+
+func TestSVC04_MicTimeoutWaitsForResync(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	defer s.cancelDeviceMuteRetry("test-mic")
+	audio.err = func(mixer.Action) error { return context.DeadlineExceeded }
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if len(s.deviceMuteTimers) != 0 {
+		t.Fatal("scheduled a retry while waiting for resync")
+	}
+}
+
+func holdToTalkService(t *testing.T) (s *service, events chan mixer.Event, audio *fakeAudio, logs *syncBuf) {
+	t.Helper()
+	s, events, audio, logs = micService(t, mixer.ModeHoldToTalk)
+	micTurn(s, mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+	return s, events, audio, logs
+}
+
+// micService runs the mixer without the main loop for one microphone on
+// column 8 whose M button has mode.
+func micService(t *testing.T, mode mixer.Mode) (s *service, events chan mixer.Event, audio *fakeAudio, logs *syncBuf) {
+	t.Helper()
+	device := mixer.Device{Name: "test-mic"}
+	setup := mixer.Setup{
+		Assignments: map[mixer.Control]string{{Kind: mixer.Slider, Column: 8}: "mic"},
+		Targets:     map[string]mixer.Target{"mic": {Kind: mixer.Input, Match: []string{device.Name}}},
+		Buttons:     map[mixer.LED]mixer.Button{{Button: mixer.ButtonM, Column: 8}: {Mode: mode}},
+	}
+	audio, logs = &fakeAudio{}, &syncBuf{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	events = make(chan mixer.Event, 8)
+	s = &service{
+		o:      Options{Audio: audio, Log: logger},
+		log:    logger,
+		logs:   map[string]*slog.Logger{},
+		m:      mixer.New(setup, mixer.State{}),
+		ctl:    &fakeController{leds: map[mixer.LED]bool{}},
+		saver:  state.NewSaver(filepath.Join(t.TempDir(), "state.json"), time.Hour, nil),
+		events: events,
+		actx:   t.Context(),
+	}
+	s.o.Display = noDisplay{}
+	s.leds = leds.NewDriver(s.sendLED)
+	micTurn(s, mixer.ControllerConnected{})
+	micTurn(s, mixer.AudioSnapshot{Devices: []mixer.Device{device}})
+	return s, events, audio, logs
+}
+
+func TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff(t *testing.T) {
+	s, events, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	offs := ctl.offCount(m8)
+	want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second}
+	var delays []time.Duration
+	var pending func()
+	s.o.DeviceMuteAfterFunc = func(delay time.Duration, fire func()) func() bool {
+		if pending != nil {
+			t.Fatal("more than one timer pending for the microphone")
+		}
+		delays = append(delays, delay)
+		pending = fire
+		return func() bool {
+			stopped := pending != nil
+			pending = nil
+			return stopped
+		}
+	}
+	var attempts int
+	var muted bool
+	audio.err = func(a mixer.Action) error {
+		if m, ok := a.(mixer.SetDeviceMute); ok && m.Muted {
+			attempts++
+			if attempts <= len(want) {
+				return errors.New("test server refused the mute")
+			}
+			muted = true
+		}
+		return nil
+	}
+	// The server refuses M release while it remains connected (INPUT-03, ADR 0049).
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	for i, delay := range want {
+		if !ctl.led(m8) || ctl.offCount(m8) != offs {
+			t.Fatal("M8 showed muted before the microphone mute was accepted")
+		}
+		if pending == nil || len(delays) != i+1 {
+			t.Fatalf("after %d failed attempts, pending timer missing or duplicated: delays %v", i+1, delays)
+		}
+		if delays[i] != delay {
+			t.Errorf("delay %d = %v, want %v", i+1, delays[i], delay)
+		}
+		micTurn(s, mixer.ControllerDisconnected{})
+		micTurn(s, mixer.ControllerConnected{})
+		if attempts != i+1 {
+			t.Fatalf("unrelated event bypassed backoff: attempts %d, want %d", attempts, i+1)
+		}
+		fire := pending
+		pending = nil
+		fire()
+		select {
+		case ev := <-events:
+			micTurn(s, ev)
+		default:
+			t.Fatal("retry timer did not send an event")
+		}
+	}
+	if !muted || pending != nil || attempts != len(want)+1 || ctl.led(m8) {
+		t.Errorf("after retries: muted=%v, attempts=%d, timer pending=%v, M8 lit=%v", muted, attempts, pending != nil, ctl.led(m8))
+	}
+}
+
+func TestINPUT03_RefusedGuardRestoreIsRetried(t *testing.T) {
+	s, events, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	var pending func()
+	s.o.DeviceMuteAfterFunc = func(_ time.Duration, fire func()) func() bool {
+		pending = fire
+		return func() bool {
+			stopped := pending != nil
+			pending = nil
+			return stopped
+		}
+	}
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if ctl.led(m8) {
+		t.Fatal("M8 lit after an accepted mute")
+	}
+	var writes []bool
+	audio.err = func(a mixer.Action) error {
+		switch a := a.(type) {
+		case mixer.KeepDevice:
+			return errors.New("test server refused the restored mute")
+		case mixer.SetDeviceMute:
+			writes = append(writes, a.Muted)
+		}
+		return nil
+	}
+	// A new identity of the device: the guard's restore of the mute is
+	// refused, so the microphone may be live (INPUT-03, LED-04, ADR 0049).
+	micTurn(s, mixer.DeviceAdded{Device: mixer.Device{Name: "test-mic", Generation: 2}})
+	if !ctl.led(m8) {
+		t.Error("M8 shows muted after the guard's restore was refused")
+	}
+	if pending == nil {
+		t.Fatal("no retry after the guard's restore was refused")
+	}
+	fire := pending
+	pending = nil
+	fire()
+	select {
+	case ev := <-events:
+		micTurn(s, ev)
+	default:
+		t.Fatal("retry timer did not send an event")
+	}
+	if len(writes) != 1 || !writes[0] || ctl.led(m8) {
+		t.Errorf("after the retry: mute writes %v, M8 lit=%v; want one mute and M8 off", writes, ctl.led(m8))
+	}
+}
+
+// A guard restore that failed only for the volume, its mute accepted, leaves
+// no mute in doubt: it is logged, M stays dark and no mute is retried
+// (INPUT-03, LED-04, ADR 0049).
+func TestINPUT03_FailedGuardVolumeRestoreIsNotAnUnconfirmedMute(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool {
+		t.Fatal("a failed volume restore scheduled a mute retry")
+		return nil
+	}
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	var writes []bool
+	audio.err = func(a mixer.Action) error {
+		switch a := a.(type) {
+		case mixer.KeepDevice:
+			return pulse.VolumeRestoreError{Err: errors.New("test server refused the restored volume")}
+		case mixer.SetDeviceMute:
+			writes = append(writes, a.Muted)
+		}
+		return nil
+	}
+	micTurn(s, mixer.DeviceAdded{Device: mixer.Device{Name: "test-mic", Generation: 2}})
+	if ctl.led(m8) || len(writes) != 0 {
+		t.Errorf("after a failed volume restore: M8 lit=%v, mute writes %v; want M8 off and no writes", ctl.led(m8), writes)
+	}
+}
+
+func TestSVC04_ReconnectReappliesAnUnconfirmedMicMute(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool {
+		t.Fatal("a disconnected server should recover through its snapshot")
+		return nil
+	}
+	audio.err = func(mixer.Action) error { return pulse.ErrNotConnected }
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if !ctl.led(m8) {
+		t.Error("M8 showed muted while the server was disconnected")
+	}
+	// Reconnect reasserts the wish even when the microphone still has the same owner (SVC-04, ADR 0049).
+	var muted bool
+	audio.err = func(a mixer.Action) error {
+		if m, ok := a.(mixer.SetDeviceMute); ok && m.Device == "test-mic" {
+			muted = m.Muted
+		}
+		return nil
+	}
+	micTurn(s, mixer.AudioSnapshot{Devices: []mixer.Device{{Name: "test-mic"}}})
+	if !muted || ctl.led(m8) {
+		t.Errorf("after reconnect: muted=%v, M8 lit=%v", muted, ctl.led(m8))
+	}
+}
+
+func TestSVC07_ShutdownRetriesARefusedFinalMicMute(t *testing.T) {
+	for _, recover := range []bool{false, true} {
+		t.Run(fmt.Sprint("recovers=", recover), func(t *testing.T) {
+			s, _, audio, logs := holdToTalkService(t)
+			var attempts int
+			audio.err = func(a mixer.Action) error {
+				if m, ok := a.(mixer.SetDeviceMute); ok && m.Muted {
+					attempts++
+					if attempts == 1 || !recover {
+						return errors.New("test server refused the mute")
+					}
+				}
+				return nil
+			}
+			// Shutdown tries once more while the adapter still runs (SVC-07, ADR 0049).
+			s.shutdown()
+			if attempts != 2 {
+				t.Errorf("final microphone mute attempts = %d, want 2", attempts)
+			}
+			output := logs.String()
+			warning := `level=ERROR msg="final microphone mute failed; the microphone may still be live"`
+			if strings.Contains(output, warning) == recover || (!recover && !strings.Contains(output, "apptrol.device.name=test-mic")) {
+				t.Errorf("unexpected shutdown log:\n%s", output)
+			}
+			if !recover && strings.Contains(output, "stays muted while Apptrol is stopped") {
+				t.Error("shutdown claimed the microphone stays muted after both attempts failed")
+			}
+		})
+	}
+}
+
+func TestSVC07_AFailedFinalUnmuteIsNotCalledLive(t *testing.T) {
+	s, _, audio, logs := holdToTalkService(t)
+	audio.err = func(mixer.Action) error { return errors.New("test server refused the unmute") }
+	// Ending a held cough at stop asks for an unmute; failing leaves the
+	// microphone muted, the safe direction (SVC-07, ADR 0049).
+	s.applyFinalDeviceMute(mixer.SetDeviceMute{Device: "test-mic", Muted: false})
+	output := logs.String()
+	if !strings.Contains(output, `level=WARN msg="final microphone unmute failed; the microphone may stay muted"`) ||
+		strings.Contains(output, "may still be live") {
+		t.Errorf("unexpected log for a failed final unmute:\n%s", output)
+	}
+}
+
+// The stop can win the main loop's select over a DeviceMuteUnconfirmed
+// already queued. The final mute must still cover that microphone, or it
+// could stay live after Apptrol stops (INPUT-03, SVC-07, ADR 0049).
+func TestSVC07_ShutdownCoversAQueuedUnconfirmedMicMute(t *testing.T) {
+	s, events, audio, _ := micService(t, mixer.ModeMute)
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool { return func() bool { return true } }
+	mute := mixer.SetDeviceMute{Device: "test-mic", Muted: true}
+	micTurn(s, mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+	if !audio.has(mute) {
+		t.Fatal("M did not mute the microphone")
+	}
+	audio.mu.Lock()
+	audio.applied = nil
+	audio.mu.Unlock()
+	events <- mixer.DeviceMuteUnconfirmed{Device: "test-mic", Err: errors.New("test server refused the restored mute")}
+	s.finish(events)
+	if !audio.has(mute) {
+		t.Error("shutdown skipped the final mute of a microphone whose mute was reported unconfirmed")
+	}
+}
+
+// A guard restore that broke the connection keeps M lit, and the reconnect
+// snapshot applies the mute again; no retry runs on the backoff against a
+// connection that is gone (INPUT-03, LED-04, SVC-04, ADR 0049).
+func TestSVC04_LostGuardRestoreKeepsMLitUntilTheReconnect(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	ctl := s.ctl.(*fakeController)
+	m8 := mixer.LED{Button: mixer.ButtonM, Column: 8}
+	s.o.DeviceMuteAfterFunc = func(time.Duration, func()) func() bool {
+		t.Fatal("a lost connection scheduled a mute retry")
+		return nil
+	}
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if ctl.led(m8) {
+		t.Fatal("M8 lit after an accepted mute")
+	}
+	audio.err = func(a mixer.Action) error {
+		if _, ok := a.(mixer.KeepDevice); ok {
+			return fmt.Errorf("%w: %w", pulse.ErrNotConnected, errors.New("test connection failure"))
+		}
+		return nil
+	}
+	micTurn(s, mixer.DeviceAdded{Device: mixer.Device{Name: "test-mic", Generation: 2}})
+	if !ctl.led(m8) {
+		t.Error("M8 shows muted after the guard's restore was lost with the connection")
+	}
+	var muted bool
+	audio.err = func(a mixer.Action) error {
+		if m, ok := a.(mixer.SetDeviceMute); ok && m.Device == "test-mic" {
+			muted = m.Muted
+		}
+		return nil
+	}
+	micTurn(s, mixer.AudioSnapshot{Devices: []mixer.Device{{Name: "test-mic"}}})
+	if !muted || ctl.led(m8) {
+		t.Errorf("after reconnect: muted=%v, M8 lit=%v; want the mute applied and M8 off", muted, ctl.led(m8))
+	}
+}
+
 func TestCTRL07_Coalesce(t *testing.T) {
 	s1, s2 := mixer.Control{Kind: mixer.Slider, Column: 1}, mixer.Control{Kind: mixer.Slider, Column: 2}
 	m := mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1}
@@ -1787,7 +2177,19 @@ func TestSVC13_StatusLineFollowsTheController(t *testing.T) {
 	e.send(mixer.ControllerConnected{Resync: true})
 	e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
 	e.waitStatus(statusLine("controller not found")) // until the controller connects again
-	e.send(mixer.ControllerConnected{Releases: 1})   // the new session's connect, after the release (TRAY-02)
+	// Nor does the connect of a session opened before the release: it has
+	// the old epoch (SVC-09, SVC-13).
+	e.send(mixer.ControllerConnected{})
+	e.send(slider(1, 64)) // a later event, to know the connect was handled
+	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: 64.0 / 127})
+	// The status is set after the whole batch. An event sent only now lands
+	// in a later batch, so once it is applied, that status is set.
+	e.send(slider(1, 65))
+	e.waitApplied(mixer.SetStreamVolume{StreamID: spotify.ID, Volume: 65.0 / 127})
+	if got := e.status.last(); got != statusLine("controller not found") {
+		t.Errorf("status after a stale connect = %q, want controller not found", got)
+	}
+	e.send(mixer.ControllerConnected{Epoch: 1})
 	e.waitStatus(statusLine("controller connected · 3 controls assigned"))
 }
 

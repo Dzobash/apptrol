@@ -1,6 +1,8 @@
 package pulse
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
@@ -69,14 +71,52 @@ func (b *Backend) sourceEvent(k *conn, t *tracker, index uint32, removed bool, r
 			}
 			b.mu.Unlock()
 			t.devices[index], t.devMute[index] = d.Device, d.Muted
+			var unconfirmed error
 			if same {
 				if err := b.defendDevice(k, d); err != nil {
-					return nil, err
+					// A refused mute restore may leave the microphone live:
+					// report it as KeepDevice's failure is, so M stays lit
+					// and the mixer retries. A volume refusal beside it is
+					// logged, not returned, so the mute's report is not lost
+					// with the session. A broken connection still ends the
+					// session (INPUT-03, INPUT-09, ADR 0049).
+					// A refused volume restore whose mute was accepted, or
+					// left to the mixer's backoff after a refusal, is
+					// logged too: ending the session would make the
+					// reconnect send that mute before the backoff
+					// (INPUT-03, ADR 0049).
+					// A restore lost with the connection ends the session; a
+					// mute restore it left unconfirmed is reported first,
+					// waiting for the reconnect, so M stays lit and the final
+					// mute covers the input (LED-04, SVC-07, SVC-04, ADR 0049).
+					var restore muteRestoreError
+					var volumeOnly VolumeRestoreError
+					var lost guardLost
+					switch {
+					case errors.As(err, &lost):
+						if !lost.mute {
+							return nil, err
+						}
+						return []mixer.Event{mixer.DeviceMuteUnconfirmed{Device: d.Name, Err: err, AwaitAudio: true}}, err
+					case errors.As(err, &restore) && isServerError(restore.err) &&
+						(restore.volume == nil || isServerError(restore.volume)):
+						unconfirmed = restore.err
+						if restore.volume != nil {
+							b.logVolumeRefused(d.Name, restore.volume)
+						}
+					case errors.As(err, &volumeOnly) && isServerError(volumeOnly.Err):
+						b.logVolumeRefused(d.Name, volumeOnly.Err)
+					default:
+						return nil, err
+					}
 				}
 			}
 			var evs []mixer.Event
 			if muteChanged && !hold && b.outsideDeviceMute(d.Name, d.Muted) {
 				evs = append(evs, mixer.DeviceMuteChanged{Name: d.Name, Muted: d.Muted})
+			}
+			if unconfirmed != nil {
+				evs = append(evs, mixer.DeviceMuteUnconfirmed{Device: d.Name, Err: unconfirmed})
 			}
 			if !same {
 				evs = append(evs, mixer.DeviceAdded{Device: d.Device})
@@ -121,12 +161,28 @@ func (b *Backend) keepDevice(name string, generation uint64) error {
 		d.Muted = *g.readMuted
 	}
 	k := b.cur
-	b.mu.Unlock()
+	// Without a connection a due mute restore cannot be sent. It reads as
+	// ErrNotConnected, so the service keeps M lit until the reconnect
+	// snapshot and the final mute covers the input; nothing due keeps M as
+	// it is (LED-04, SVC-07, SVC-04, ADR 0049).
 	if k == nil || k.resyncPending.Load() {
+		_, muted, _ := g.due(d.Volume, d.Muted)
+		b.mu.Unlock()
+		if muted != nil {
+			return fmt.Errorf("%w: the input's mute waits for the reconnect", ErrNotConnected)
+		}
 		return nil
 	}
+	b.mu.Unlock()
 	started := b.nowTime()
 	return b.onApplyErr(k, b.defendDevice(k, d), started)
+}
+
+// logVolumeRefused logs a guard volume restore the server refused, which
+// keeps the session (INPUT-03, ADR 0049).
+func (b *Backend) logVolumeRefused(name string, err error) {
+	b.log.Warn("audio server refused to restore the volume of a new input",
+		logattr.KeyDeviceName, name, logattr.Error(logattr.ErrAudioApply, err))
 }
 
 // logInputAnswer makes stale input decisions visible (INPUT-09, ADR 0038).
@@ -146,9 +202,19 @@ func (b *Backend) setSourceMute(k *conn, name string, muted bool) error {
 		write = b.sourceMuteWrite
 	}
 	if err := write(name, muted); err != nil {
-		b.mu.Lock()
-		delete(b.devMuteWant, name)
-		b.mu.Unlock()
+		// A refused write has no echo, and an earlier accepted write's echo
+		// is still due. Its notification waits for wire, so recording only
+		// after success misses nothing (MUTE-07, ADR 0049).
+		// A server's refusal, of the mixer's write or the guard's, is
+		// retried on the mixer's backoff: the guard must not send it again
+		// before (INPUT-03, INPUT-09, ADR 0049).
+		if isServerError(err) && !IsGone(err) {
+			b.mu.Lock()
+			if g := b.devGuard[name]; g != nil {
+				g.muteRefused = true
+			}
+			b.mu.Unlock()
+		}
 		return err
 	}
 	b.mu.Lock()
@@ -156,7 +222,9 @@ func (b *Backend) setSourceMute(k *conn, name string, muted bool) error {
 		b.devMuteWant[name] = muteWant{muted: muted, until: time.Now().Add(ownMute)}
 	}
 	if g := b.devGuard[name]; g != nil {
-		g.readMuted, g.owedMute = &muted, false
+		// An accepted write, such as the mixer's retry, lets the guard defend
+		// the mute again (INPUT-03, INPUT-09, ADR 0049).
+		g.readMuted, g.owedMute, g.muteRefused = &muted, false, false
 	}
 	b.mu.Unlock()
 	return nil

@@ -2,7 +2,9 @@ package mixer
 
 import (
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,6 +88,15 @@ type Mixer struct {
 	problemLogged  problem
 	hiddenCovered  bool
 	hiddenNoColumn bool
+
+	deviceMutePending map[string]bool // writes awaiting the service's result in this batch (ADR 0049)
+	inputMuteFailures map[string]inputMuteFailure
+	// inputClosed is set when the controller is let go and cleared by the
+	// plain ControllerConnected of a session opened after the take-back
+	// (epoch): presses in between are an older session's, and their releases
+	// will never be read (SVC-09, INPUT-07).
+	inputClosed bool
+	epoch       uint64 // counts releases; sent with TakeController (SVC-09)
 	// waiting is the saved state, kept unchanged while no valid configuration
 	// is loaded and applied with the first one; nil once applied (STATE-08,
 	// ADR 0025).
@@ -143,6 +154,9 @@ func New(setup Setup, saved State) *Mixer {
 		ledPatterns:      map[LED]leds.Pattern{},
 		screen:           ScreenUnknown,                    // until the session adapter knows: fail closed (LAUNCH-13, ADR 0024)
 		front:            SeatChanged{Front: FrontUnknown}, // until it knows: hold the controller as before (SVC-12)
+
+		deviceMutePending: map[string]bool{},
+		inputMuteFailures: map[string]inputMuteFailure{},
 	}
 	m.setSetup(setup)
 	m.restore(saved)
@@ -321,8 +335,26 @@ func (m *Mixer) Shutdown() []Action {
 	m.endHeld(&a, "stopping", func(LED) bool { return true })
 	m.stopping = true
 	for _, b := range m.holdToTalkButtons() {
-		a.notice(slog.LevelInfo, "hold-to-talk input stays muted while Apptrol is stopped",
-			m.about(Control{Slider, b.Column}, logattr.KeyButton, b.String())...)
+		id := m.setup.Assignments[Control{Slider, b.Column}]
+		if dev := m.deviceFor[id]; dev != "" {
+			// Confirm the final mute even if it matches the last request (ADR 0049).
+			m.sendDeviceMute(&a, dev, true)
+		}
+	}
+	// A user's mute the audio server has not confirmed gets one last request,
+	// so a failure is logged as an error instead of passing in silence. Only
+	// while the input still wants it: a held cough just ended wants the
+	// microphone live again (INPUT-03, INPUT-07, SVC-07, ADR 0049).
+	for _, dev := range slices.Sorted(maps.Keys(m.inputMuteFailures)) {
+		if _, pending := m.deviceMutePending[dev]; pending || !m.inputMuteFailures[dev].muted {
+			continue
+		}
+		for _, id := range m.inputTargets() {
+			if m.deviceFor[id] == dev && m.effectiveMute(id) {
+				m.sendDeviceMute(&a, dev, true)
+				break
+			}
+		}
 	}
 	if undo {
 		m.applyChange(&a, before, Control{})
@@ -338,14 +370,27 @@ func (m *Mixer) Handle(ev Event) []Action {
 	case ControlMoved:
 		m.controlMoved(&a, e)
 	case ButtonPressed:
+		if m.pressIgnored(&a, LED{Button: e.Button, Column: e.Column}) {
+			break
+		}
 		m.lockedPress(&a, LED{Button: e.Button, Column: e.Column})
 		m.buttonPressed(&a, e)
 	case ButtonReleased:
 		m.buttonReleased(&a, e)
 	case TransportPressed:
+		if m.pressIgnored(&a, LED{Transport: e.Button}) {
+			break
+		}
 		m.lockedPress(&a, LED{Transport: e.Button})
 		m.transportPressed(&a, e.Button)
 	case ControllerConnected:
+		if !e.Resync && !m.released && e.Epoch == m.epoch {
+			// A session opened after the take-back: only its own events
+			// follow. A resend of the LEDs (Resync), and the connect of a
+			// session opened before the release, can still be queued
+			// behind it (SVC-09, INPUT-07).
+			m.inputClosed = false
+		}
 		m.syncLEDs(&a, true) // LED-07
 	case SystemResumed:
 		m.syncLEDs(&a, true) // LED-09
@@ -411,10 +456,15 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.updateSoloFeedback(&a)
 	case DeviceMuteChanged:
 		m.deviceMuteChanged(&a, e)
+	case DeviceMuteResult:
+		m.deviceMuteResult(&a, e)
+	case DeviceMuteUnconfirmed:
+		m.deviceMuteUnconfirmed(&a, e)
+	case DeviceMuteRetry:
+		m.retryDeviceMute(&a, e.Device)
 	case DeviceRemoved:
 		delete(m.devices, e.Name)
-		delete(m.deviceMuteSent, e.Name)
-		delete(m.deviceMuteFailed, e.Name)
+		m.forgetDeviceMute(&a, e.Name)
 		m.chooseDevices(&a, chooseChange)
 	case OutputAdded:
 		m.outputAdded(&a, e.Device)
@@ -763,12 +813,19 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 		m.deviceMuteSent[e.Name] = e.Muted
 		if c := m.controlOf[id]; c.Kind == Slider && m.holdToTalk(c.Column) {
 			// Apptrol alone decides in hold-to-talk: undo the change (INPUT-03).
-			a.notice(slog.LevelInfo, "changed outside Apptrol, but hold-to-talk decides",
-				m.aboutTarget(id, logattr.KeyDeviceName, e.Name, logattr.KeyMuted, e.Muted)...)
-			m.applyDeviceMute(a, e.Name, m.effectiveMute(id))
-			return
+			// A change to what Apptrol wants anyway, after an unconfirmed
+			// write, only confirms it (ADR 0049).
+			if e.Muted != m.effectiveMute(id) {
+				a.notice(slog.LevelInfo, "changed outside Apptrol, but hold-to-talk decides",
+					m.aboutTarget(id, logattr.KeyDeviceName, e.Name, logattr.KeyMuted, e.Muted)...)
+				m.applyDeviceMute(a, e.Name, m.effectiveMute(id))
+			}
+			if m.effectiveMute(id) == e.Muted && m.confirmDeviceMute(a, e.Name, e.Muted) {
+				m.syncLEDs(a, false)
+			}
+		} else {
+			m.followMute(a, id, e.Muted, logattr.KeyDeviceName, e.Name)
 		}
-		m.followMute(a, id, e.Muted, logattr.KeyDeviceName, e.Name)
 		return
 	}
 }
@@ -794,6 +851,11 @@ func (m *Mixer) followMute(a *actions, id string, muted bool, attrs ...any) {
 		msg = "unmuted outside Apptrol, but solo keeps it silent"
 	}
 	a.notice(slog.LevelInfo, msg, m.aboutTarget(id, attrs...)...)
+	// Settle an outside microphone change before computing the LEDs and
+	// feedback. A held cough can still override the read (MUTE-07, ADR 0049).
+	if dev := m.deviceFor[id]; dev != "" && m.effectiveMute(id) == muted {
+		m.confirmDeviceMute(a, dev, muted)
+	}
 	m.applyChange(a, before, c) // the app's other streams follow; solo silences again
 	m.muteFeedback(a, FeedbackMute, c, "")
 	if changed {
@@ -855,16 +917,6 @@ func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
 	m.invalidatePendingMute(s.target)
 	s.muteSent, s.muteKnown, s.muteFailed, s.gone = want, true, false, false
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
-}
-
-func (m *Mixer) applyDeviceMute(a *actions, dev string, want bool) {
-	if sent, ok := m.deviceMuteSent[dev]; ok && sent == want {
-		return
-	}
-	m.invalidatePendingDeviceMute(Input, dev)
-	m.deviceMuteSent[dev] = want
-	delete(m.deviceMuteFailed, dev)
-	a.add(SetDeviceMute{Device: dev, Muted: want})
 }
 
 // ---- microphone buttons and held states (INPUT-*, ADR 0020) -----------------
@@ -1126,6 +1178,9 @@ func (m *Mixer) ledStates() []SetLED {
 			case Input:
 				s, r = leds.On, true                                   // LED-04: input columns are lit…
 				mu = !m.effectiveMute(id) && m.blockedInputs[id] == "" // INPUT-09, ADR 0038
+				dev := m.deviceFor[id]
+				_, unconfirmed := m.inputMuteFailures[dev]
+				mu = mu || unconfirmed || m.deviceMutePending[dev] // may still be live (ADR 0049)
 			case Output:
 				// M as on an app column; S stays off, as outputs have no solo.
 				// A control whose device an earlier control owns shows no
@@ -1466,6 +1521,11 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	for _, d := range e.Devices {
 		m.devices[d.Name] = d
 	}
+	for _, dev := range slices.Sorted(maps.Keys(m.inputMuteFailures)) {
+		if _, present := m.devices[dev]; !present {
+			m.forgetDeviceMute(a, dev)
+		}
+	}
 	m.outputsSnapshot(a, e.Outputs, e.DefaultOutput)
 	m.defaultInput = e.DefaultInput
 	// Keep previous bindings until selection so a resync can end held states
@@ -1473,8 +1533,18 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	from := len(*a)
 	m.chooseDevices(a, chooseConnect)
 	for _, id := range m.inputTargets() {
-		if dev := m.deviceFor[id]; dev != "" && held[id] == dev && !m.setup.Targets[id].FollowsDefault {
+		dev := m.deviceFor[id]
+		if dev == "" || held[id] != dev {
+			continue
+		}
+		if !m.setup.Targets[id].FollowsDefault {
 			m.applyInputVolume(a, id, dev)
+		}
+		if _, failed := m.inputMuteFailures[dev]; failed {
+			// A fresh connection can confirm a mute even during backoff (SVC-04).
+			if _, pending := m.deviceMutePending[dev]; !pending {
+				m.sendDeviceMute(a, dev, m.effectiveMute(id))
+			}
 		}
 	}
 	for _, dev := range sortedDeviceNames(m.devices) {
@@ -1558,6 +1628,27 @@ func contains(m map[string]string, v string) bool {
 
 // ---- configuration -----------------------------------------------------------
 
+// setReloadSetup drops retries superseded by the new assignment or button
+// mode in both the LED gate preview and the actual reload (LED-14, ADR 0049).
+func (m *Mixer) setReloadSetup(a *actions, s Setup) {
+	old := m.setup.Assignments
+	var oldMuteModes [NumColumns + 1][2]Mode
+	for col := 1; col <= NumColumns; col++ {
+		oldMuteModes[col] = m.inputMuteModes(col)
+	}
+	m.setSetup(s)
+	for col := 1; col <= NumColumns; col++ {
+		// An input can sit on a knob too; moving it is a new request (INPUT-09, ADR 0049).
+		for _, c := range []Control{{Slider, col}, {Knob, col}} {
+			// M and S belong to the slider; a knob has no buttons.
+			modes := c.Kind == Slider && oldMuteModes[col] != m.inputMuteModes(col)
+			if dev := m.deviceFor[old[c]]; dev != "" && (old[c] != m.setup.Assignments[c] || modes) {
+				m.dropDeviceMuteFailure(a, dev)
+			}
+		}
+	}
+}
+
 // configChanged applies a new setup (CFG-06). Positions stay (they are
 // physical). A user mute stays only if the control keeps the same target; solo
 // ends if its column changes.
@@ -1574,7 +1665,7 @@ func (m *Mixer) configChanged(a *actions, s Setup, latchCols map[int]bool) {
 	for id := range m.setup.Targets {
 		oldMax[id] = m.maxVolume(id)
 	}
-	m.setSetup(s)
+	m.setReloadSetup(a, s)
 	m.forgetAnswers()
 	m.told = nil // it names what the controls had before (CFG-06)
 	for col := 1; col <= NumColumns; col++ {
@@ -1689,7 +1780,7 @@ func (m *Mixer) decideController(a *actions) {
 	m.released = release
 	if !release {
 		a.notice(slog.LevelInfo, "this user is in front again; taking the controller", logattr.KeySeatFront, string(front))
-		a.add(TakeController{}) // the LEDs follow with ControllerConnected (LED-07)
+		a.add(TakeController{Epoch: m.epoch}) // the LEDs follow with ControllerConnected (LED-07)
 		return
 	}
 	attrs := []any{logattr.KeySeatFront, string(front)}
@@ -1697,11 +1788,29 @@ func (m *Mixer) decideController(a *actions) {
 		attrs = append(attrs, logattr.KeySessionID, m.front.SessionID)
 	}
 	a.notice(slog.LevelInfo, "another user is in front; releasing the controller", attrs...)
-	// The releases of held buttons will never arrive (INPUT-07).
+	// The releases of held buttons will never arrive (INPUT-07), and presses
+	// still queued behind this change must not start new held states.
 	before := m.talkOver()
 	m.endHeld(a, "controller_released", func(LED) bool { return true })
+	m.inputClosed = true
+	m.epoch++ // sessions opened before this release keep the old epoch
 	m.applyChange(a, before, Control{})
 	a.add(ReleaseController{}) // the service turns every LED off first (SVC-09)
+}
+
+// pressIgnored drops a press made before the controller was let go that
+// arrives after it, until the controller's next session connects. The events
+// of one session arrive in order, but the seat change comes from another
+// adapter: a press can wait in the queue behind it. Its release is never
+// read once the controller is closed, so a held state it started, such as
+// hold-to-talk, would never end (SVC-09, INPUT-07, INPUT-03). Releases and
+// moves are not dropped: they cannot start anything.
+func (m *Mixer) pressIgnored(a *actions, b LED) bool {
+	if !m.inputClosed {
+		return false
+	}
+	a.notice(slog.LevelDebug, "button ignored: the controller is let go", logattr.KeyButton, b.String())
+	return true
 }
 
 // ---- helpers -----------------------------------------------------------------

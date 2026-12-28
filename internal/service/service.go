@@ -69,9 +69,11 @@ type Controller interface {
 	SetLED(l mixer.LED, on bool) error
 	HasLED(l mixer.LED) bool
 	// Release lets go of the controller while another user is in front, and
-	// Take looks for it again at once (SVC-09, ADR 0029).
+	// Take looks for it again at once (SVC-09, ADR 0029). Every session
+	// opened after Take reports epoch in its plain ControllerConnected, so
+	// the mixer can tell it from a session opened before the release.
 	Release()
-	Take()
+	Take(epoch uint64)
 }
 
 // Status shows the state on the unit's Status line, which
@@ -123,6 +125,9 @@ type Options struct {
 	// after start and after taking the controller back. Zero means
 	// controllerGraceDelay (TRAY-02, ADR 0053 section 2).
 	ControllerGrace time.Duration
+	// DeviceMuteAfterFunc schedules a mute retry and returns a function that
+	// stops it. Nil uses time.AfterFunc (INPUT-03, ADR 0049).
+	DeviceMuteAfterFunc func(time.Duration, func()) func() bool
 }
 
 // statusFlushWait is how long shutdown waits for the Status line's last text
@@ -144,6 +149,17 @@ const audioLEDResync = 2 * time.Second
 // and for 0.7–1.2 s while it buffers; only the second leaves nothing playing
 // (MEDIA-09, ADR 0033).
 const playerPauseDelay = 500 * time.Millisecond
+
+const (
+	deviceMuteRetryInitial = 500 * time.Millisecond
+	deviceMuteRetryMax     = 8 * time.Second
+)
+
+type deviceMuteTimer struct {
+	seq   uint64
+	delay time.Duration
+	stop  func() bool
+}
 
 // soloPauseDelay is how long the soloed app must be silent before S blinks
 // (SOLO-08, ADR 0051).
@@ -186,6 +202,10 @@ type service struct {
 	events          chan<- mixer.Event
 	actx            context.Context
 	answerDeadlines map[string]time.Time
+	// Only the loop changes retry state. Callbacks post their sequence so a
+	// stopped timer's queued event cannot fire a newer timer (ADR 0049).
+	deviceMuteTimers map[string]deviceMuteTimer
+	deviceMuteSeq    uint64
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
@@ -196,14 +216,12 @@ type service struct {
 	// The tray icon (TRAY-02, ADR 0053 sections 2, 5 and 6): the status sent
 	// last, so only a change goes out, whether any was sent yet, the one
 	// timer channel of the running controller grace (nil: none runs) and the
-	// rejected-reload flag. Only the event loop touches them. releases counts
-	// the service's own ReleaseController actions, to compare with the
-	// number every ControllerConnected carries (TRAY-02).
+	// rejected-reload flag. Only the event loop touches them.
 	tray           desktop.TrayStatus
 	traySent       bool
 	grace          <-chan time.Time
 	reloadRejected bool
-	releases       uint64
+	epoch          uint64
 	// All rejected reloads, and the problems that the display was told last (OSD-20).
 	rejectedReloads uint64
 	problems        []desktop.OSDProblem
@@ -328,7 +346,7 @@ func Run(ctx context.Context, o Options) error {
 			o.Display.Quit()
 			s.stopping = true
 			s.updateStatus()
-			s.shutdown()
+			s.finish(events)
 			stopAdapters()
 			waitTimeout(&wg, 3*time.Second)
 			if o.Status != nil {
@@ -348,7 +366,7 @@ func Run(ctx context.Context, o Options) error {
 			s.ledFaultIsDue()
 		case <-ledResync:
 			ledResync = nil
-			s.handle(mixer.ControllerConnected{Resync: true})
+			s.handle(mixer.ControllerConnected{Resync: true, Epoch: s.epoch})
 			s.drawLEDs()
 			s.updateTray() // a complete frame ends an LED write fault
 		case <-s.leds.Wake():
@@ -624,8 +642,7 @@ func (s *service) configChanged(ch config.Change) {
 // Only a plain connect counts: the controller's LED resends (Resync) come from
 // their own goroutine and can arrive after the disconnect, and nothing would
 // correct the Status line afterwards. A connect also counts only when it names
-// the releases the service has carried out (the controller adapter stamps its
-// own count into every ControllerConnected): a connect of an already released
+// the epoch passed to the adapter at the last Take: a connect of an already released
 // session can still wait in the queue — the seat can change twice before it
 // arrives — and it would otherwise say the controller is there, with nothing
 // to correct it: after a release the adapter sends no disconnect (TRAY-02,
@@ -634,7 +651,8 @@ func (s *service) configChanged(ch config.Change) {
 func (s *service) trackController(ev mixer.Event) {
 	switch e := ev.(type) {
 	case mixer.ControllerConnected:
-		if !e.Resync && e.Releases == s.releases {
+		// A session opened before the last release reports an older epoch.
+		if !e.Resync && e.Epoch == s.epoch {
 			s.connected = !s.released
 			// Only a real connect ends the controller grace early: not the
 			// LED resend's own event, and not while the controller is
@@ -725,6 +743,62 @@ func (s *service) rejectReload() {
 	if !s.m.Waiting() {
 		s.reloadRejected = true
 	}
+}
+
+func (s *service) scheduleDeviceMuteRetry(dev string) {
+	timer := s.deviceMuteTimers[dev]
+	if timer.stop != nil {
+		return
+	}
+	s.deviceMuteSeq++
+	timer.seq = s.deviceMuteSeq
+	timer.delay = min(deviceMuteRetryMax, max(deviceMuteRetryInitial, 2*timer.delay))
+	event := mixer.DeviceMuteRetry{Device: dev, Seq: timer.seq}
+	fire := func() {
+		select {
+		case s.events <- event:
+		case <-s.actx.Done():
+		}
+	}
+	if s.o.DeviceMuteAfterFunc != nil {
+		timer.stop = s.o.DeviceMuteAfterFunc(timer.delay, fire)
+	} else {
+		timer.stop = time.AfterFunc(timer.delay, fire).Stop
+	}
+	if s.deviceMuteTimers == nil {
+		s.deviceMuteTimers = map[string]deviceMuteTimer{}
+	}
+	s.deviceMuteTimers[dev] = timer
+}
+
+func (s *service) cancelDeviceMuteRetry(dev string) {
+	if stop := s.deviceMuteTimers[dev].stop; stop != nil {
+		stop()
+	}
+	delete(s.deviceMuteTimers, dev)
+}
+
+// awaitAudio reports a mute failure settled by device removal, a resync
+// after a reply timeout, or a reconnect snapshot (SVC-04, ADR 0049).
+func awaitAudio(err error) bool {
+	return pulse.IsGone(err) || errors.Is(err, pulse.ErrNotConnected) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// applyAudio carries out one audio action and logs a failure.
+func (s *service) applyAudio(a mixer.Action) error {
+	err := s.o.Audio.Apply(a)
+	switch {
+	case err == nil:
+	case pulse.IsGone(err), errors.Is(err, pulse.ErrNotConnected):
+		// The app just ended, or the audio server is away; everything is
+		// applied again when it returns (SVC-04).
+		s.logFor(logattr.Audio).Debug("audio change not applied",
+			logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
+	default:
+		s.logFor(logattr.Audio).Warn("could not change the audio setting",
+			logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
+	}
+	return err
 }
 
 // trayFacts gathers the status facts the tray rule decides on (TRAY-02,
@@ -894,6 +968,17 @@ func (s *service) logRejectedMicOpen(ev mixer.Event, led mixer.LED, err error) {
 // handle passes one event to the mixer and carries out its actions. It reports
 // whether the LED frame needs drawing once the batch is handled (LED-10, ADR 0051).
 func (s *service) handle(ev mixer.Event) bool {
+	if e, ok := ev.(mixer.DeviceMuteRetry); ok {
+		timer := s.deviceMuteTimers[e.Device]
+		if timer.stop == nil || timer.seq != e.Seq {
+			return false
+		}
+		timer.stop = nil
+		s.deviceMuteTimers[e.Device] = timer
+	}
+	if e, ok := ev.(mixer.ControllerConnected); ok && (s.released || e.Epoch != s.epoch) {
+		return false
+	}
 	s.trackController(ev)
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
 		s.suspendLEDs()
@@ -931,6 +1016,7 @@ func (s *service) handle(ev mixer.Event) bool {
 	}
 	// A rejected open triggers one normal Draw() in the same turn so an idle
 	// controller opens the LED write fault (LED-14, ADR 0054 section 4 rule 2).
+	var results []mixer.Event
 	draw := len(rejected) > 0
 	for _, a := range actions {
 		switch a := a.(type) {
@@ -953,6 +1039,7 @@ func (s *service) handle(ev mixer.Event) bool {
 				// The same closing mute was already applied before the
 				// gate's first direct M-on write, so write it once
 				// (#371, LED-14, ADR 0054 section 4).
+				results = append(results, mixer.DeviceMuteResult{Device: a.Device, Muted: true})
 				continue
 			}
 			if !a.Muted {
@@ -961,13 +1048,27 @@ func (s *service) handle(ev mixer.Event) bool {
 				// suppressed by the early write.
 				delete(earlyMuted, a.Device)
 			}
-			s.do(a)
+			err := s.o.Audio.Apply(a)
+			if err != nil {
+				s.actionFailed(a, err) // withdraw a refused opening before Feedback (OSD-12)
+			}
+			results = append(results, mixer.DeviceMuteResult{Device: a.Device, Muted: a.Muted, Err: err, AwaitAudio: awaitAudio(err)})
+			continue
+		case mixer.KeepDevice:
+			var volumeOnly pulse.VolumeRestoreError
+			if err := s.applyAudio(a); err != nil && !pulse.IsGone(err) && !errors.As(err, &volumeOnly) {
+				results = append(results, mixer.DeviceMuteUnconfirmed{Device: a.Device, Err: err, AwaitAudio: awaitAudio(err)})
+			}
 			continue
 		default:
 			s.do(a)
 			continue
 		}
 		draw = true
+	}
+	// Settle writes after the complete batch, before the next adapter event (ADR 0049).
+	for _, result := range results {
+		draw = s.handle(result) || draw
 	}
 	return draw
 }
@@ -1144,23 +1245,16 @@ func (s *service) after(a mixer.After) {
 
 func (s *service) do(a mixer.Action) {
 	switch a := a.(type) {
+	case mixer.ScheduleDeviceMuteRetry:
+		s.scheduleDeviceMuteRetry(a.Device)
+	case mixer.CancelDeviceMuteRetry:
+		s.cancelDeviceMuteRetry(a.Device)
 	case mixer.SetStreamVolume, mixer.SetStreamMute, mixer.ReleaseStream, mixer.SetDeviceVolume, mixer.SetDeviceMute,
 		mixer.SetOutputVolume, mixer.SetOutputMute, mixer.ReleaseOutput, mixer.KeepOutput, // output volume, mute and ownership (OUT-01, OUT-05, OUT-06, CTRL-06, ADR 0027)
 		mixer.ForgetOutputVolume, mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume: // default ownership (INPUT-09, OUT-03, ADR 0038)
-		err := s.o.Audio.Apply(a)
+		err := s.applyAudio(a)
 		if err != nil {
 			s.actionFailed(a, err)
-		}
-		switch {
-		case err == nil:
-		case pulse.IsGone(err), errors.Is(err, pulse.ErrNotConnected):
-			// The app just ended, or the audio server is away; everything is
-			// applied again when it returns (SVC-04).
-			s.logFor(logattr.Audio).Debug("audio change not applied",
-				logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
-		default:
-			s.logFor(logattr.Audio).Warn("could not change the audio setting",
-				logattr.KeyAction, fmt.Sprintf("%+v", a), logattr.Error(logattr.ErrAudioApply, err))
 		}
 	case mixer.LaunchApp:
 		if s.o.Launcher != nil {
@@ -1211,15 +1305,14 @@ func (s *service) do(a mixer.Action) {
 		// LEDs first: once let go, the other user's Apptrol owns them (SVC-09).
 		s.ledsOff()
 		s.ctl.Release()
-		s.releases++
 		s.released, s.connected = true, false
 		// A released controller is no warning, and its grace is over
 		// (TRAY-02, ADR 0053 section 2).
 		s.grace = nil
 		s.updateStatus()
 	case mixer.TakeController:
-		s.ctl.Take() // ControllerConnected follows, and with it the LEDs (LED-07)
-		s.released = false
+		s.ctl.Take(a.Epoch) // ControllerConnected follows, and with it the LEDs (LED-07)
+		s.released, s.epoch = false, a.Epoch
 		// Taking the controller back starts a new grace: until it ends or the
 		// controller really connects, the icon shows no warning (TRAY-02,
 		// ADR 0053 section 2). The replaced timer is dropped, so an older
@@ -1293,16 +1386,46 @@ func (s *service) logButtons(cfg *config.Config) {
 	}
 }
 
+// finish handles the events already queued when the service stops, then
+// shuts down. The stop can win the main loop's select over a queued
+// DeviceMuteUnconfirmed: unhandled, its device would miss the final mute
+// and the microphone could stay live (INPUT-03, SVC-07, ADR 0049). Only
+// what is queued now is taken, so adapters that keep sending cannot hold
+// the stop up.
+func (s *service) finish(queued <-chan mixer.Event) {
+	var batch []mixer.Event
+drain:
+	for range len(queued) {
+		select {
+		case e := <-queued:
+			batch = append(batch, e)
+		default:
+			break drain
+		}
+	}
+	for _, e := range Coalesce(batch) {
+		s.handle(e)
+	}
+	s.shutdown()
+}
+
 // shutdown saves the state (SVC-05), ends solo so no app stays silenced by it
 // while Apptrol is not running (SVC-07) and turns every LED off (LED-08).
 func (s *service) shutdown() {
 	s.log.Info("Apptrol stopping")
+	for dev := range s.deviceMuteTimers {
+		s.cancelDeviceMuteRetry(dev)
+	}
 	// Save before ending solo: the next start restores it (STATE-04).
 	s.saver.Request(s.m.Snapshot())
 	// Execute the shutdown actions that restore audio. Any mixer LED updates
 	// give way to the all-off frame in ledsOff (LED-10, ADR 0051).
 	for _, a := range s.m.Shutdown() {
-		if _, ok := a.(mixer.StateChanged); !ok {
+		switch a := a.(type) {
+		case mixer.SetDeviceMute:
+			s.applyFinalDeviceMute(a)
+		case mixer.StateChanged:
+		default:
 			s.do(a)
 		}
 	}
@@ -1311,6 +1434,28 @@ func (s *service) shutdown() {
 			logattr.KeyFilePath, s.o.StatePath, logattr.Error(logattr.ErrStateNotSaved, err))
 	}
 	s.ledsOff()
+}
+
+func (s *service) applyFinalDeviceMute(a mixer.SetDeviceMute) {
+	log := s.logFor(logattr.Audio)
+	if err := s.o.Audio.Apply(a); err != nil {
+		log.Debug("retrying final microphone mute", logattr.KeyDeviceName, a.Device, logattr.KeyMuted, a.Muted,
+			logattr.Error(logattr.ErrAudioApply, err))
+		if err := s.o.Audio.Apply(a); err != nil {
+			if a.Muted {
+				log.Error("final microphone mute failed; the microphone may still be live", logattr.KeyDeviceName, a.Device,
+					logattr.KeyMuted, a.Muted, logattr.Error(logattr.ErrAudioApply, err))
+			} else {
+				// Ending a held cough at stop: the safe direction failed (ADR 0049).
+				log.Warn("final microphone unmute failed; the microphone may stay muted", logattr.KeyDeviceName, a.Device,
+					logattr.KeyMuted, a.Muted, logattr.Error(logattr.ErrAudioApply, err))
+			}
+			return
+		}
+	}
+	if a.Muted {
+		log.Info("final microphone mute applied", logattr.KeyDeviceName, a.Device)
+	}
 }
 
 // ledsOff turns every LED off, so none shows a state that no longer applies:

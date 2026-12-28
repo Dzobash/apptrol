@@ -1430,7 +1430,13 @@ func TestLED14_RejectedConfigChangedRenamedUnavailable(t *testing.T) {
 	noOpenWrites(t, w.last, m8)
 	// The device returns: the rejected open stays suppressed.
 	w.do(DeviceAdded{Device: goxlr})
-	noOpenWrites(t, w.last, m8)
+	// Pending mute sets the frame's desired M on until the acknowledgement
+	// turns it off again before Draw (LED-04, ADR 0049). No unmute is allowed.
+	for _, a := range w.last {
+		if d, ok := a.(SetDeviceMute); ok && !d.Muted {
+			t.Errorf("unexpected device unmute: %v", d)
+		}
+	}
 	if !w.micMuted() {
 		t.Error("the microphone went live when its device returned although the open was rejected")
 	}

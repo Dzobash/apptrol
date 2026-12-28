@@ -78,6 +78,14 @@ type guard struct {
 	// MUTE-07, ADR 0038 point 6). The mixer ignores changes on a device no
 	// control holds, and a control that takes it over writes its own mute.
 	released bool
+	// muteRefused says the server refused a write of the input's mute: the
+	// guard's own restore, reported as DeviceMuteUnconfirmed, or the mixer's
+	// SetDeviceMute. The mixer retries it on its backoff, so the guard sends
+	// that mute no more until a mute write is accepted or the input is
+	// released. Otherwise every notification within the window, a volume
+	// change too, and a KeepDevice would send it again at once (INPUT-03,
+	// INPUT-09, ADR 0049).
+	muteRefused bool
 	// Only the newest reported identity's answer can resume device defense
 	// (INPUT-09, ADR 0038; OUT-05, ADR 0027).
 	// Volume-only notifications do not answer it (CTRL-06, ADR 0027).
@@ -102,6 +110,21 @@ func (g *guard) checkAt(now time.Time, volume float64, muted bool) (setVol *floa
 		setMute = g.muted
 	}
 	return setVol, setMute, false
+}
+
+// due is check for an input, as defendDevice acts on it: a held mute debt
+// outlives the window, and a refused mute waits for the mixer's backoff. It
+// is called with Backend.mu held and changes nothing, so keepDevice can ask
+// it while disconnected (INPUT-03, INPUT-09, ADR 0038, ADR 0049).
+func (g *guard) due(volume float64, muted bool) (setVol *float64, setMute *bool, expired bool) {
+	setVol, setMute, expired = g.check(volume, muted)
+	if expired && g.owedMute && g.muted != nil && *g.muted != muted {
+		setMute = g.muted
+	}
+	if g.muteRefused {
+		setMute = nil // the mixer's backoff retries it (INPUT-03, ADR 0049)
+	}
+	return setVol, setMute, expired
 }
 
 func newGuardAt(now time.Time) *guard { return &guard{until: now.Add(newGuard)} }
@@ -652,14 +675,8 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 				k.resyncPending.Store(true)
 			}
 			b.wire.Unlock()
-			if err != nil {
+			if err := deliver(send, evs, err); err != nil {
 				if err := handleReqErr(err, at); err != nil {
-					return err
-				}
-				continue
-			}
-			for _, ev := range evs {
-				if err := send(ev); err != nil {
 					return err
 				}
 			}
@@ -679,19 +696,27 @@ func (b *Backend) session(ctx context.Context, k *conn, out chan<- mixer.Event, 
 				k.resyncPending.Store(true)
 			}
 			b.wire.Unlock()
-			if err != nil {
+			if err := deliver(send, evs, err); err != nil {
 				if err := handleReqErr(err, at); err != nil {
-					return err
-				}
-				continue
-			}
-			for _, ev := range evs {
-				if err := send(ev); err != nil {
 					return err
 				}
 			}
 		}
 	}
+}
+
+// deliver sends one notification's events, then returns its error for
+// resync or reconnect. Events come with an error only when the mixer must
+// learn of them before the reconnect: a guard mute restore lost with the
+// connection (sourceEvent). Dropping it kept M dark while the input could be
+// live, and the final mute skipped it (LED-04, SVC-07, SVC-04, ADR 0049).
+func deliver(send func(mixer.Event) error, evs []mixer.Event, err error) error {
+	for _, ev := range evs {
+		if err := send(ev); err != nil {
+			return err
+		}
+	}
+	return err
 }
 
 // recheckOutput reads an output again after a volume or mute write within the
@@ -875,7 +900,13 @@ func (b *Backend) sinkEvent(k *conn, t *tracker, index uint32, removed bool, rea
 		}
 		filtered = append(filtered, ev)
 	}
-	return filtered, err
+	if err != nil {
+		// The session sends a failed notification's events before it ends
+		// (deliver); an output's are left to the reconnect snapshot, as
+		// before (SVC-04, ADR 0049).
+		return nil, err
+	}
+	return filtered, nil
 }
 
 // sinkRead keeps what Apply needs about an output device just read: its
@@ -1073,11 +1104,8 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 		pending := g.generation != 0 && !g.answered
 		if !pending {
 			var expired bool
-			vol, muted, expired = g.check(d.Volume, d.Muted)
+			vol, muted, expired = g.due(d.Volume, d.Muted)
 			if expired {
-				if g.owedMute && g.muted != nil && *g.muted != d.Muted {
-					muted = g.muted
-				}
 				delete(b.devGuard, d.Name)
 			}
 			g.owedMute = false
@@ -1085,21 +1113,86 @@ func (b *Backend) defendDevice(k *conn, d SourceInfo) error {
 	}
 	b.mu.Unlock()
 
+	// A refused volume restore must not skip the mute restore: the mute
+	// keeps the microphone silent, so it is still attempted, and the
+	// volume's error is returned after it (INPUT-03, INPUT-09, ADR 0049).
+	// After a reply timeout or transport failure, wait for the next
+	// resync or reconnect snapshot before writing again (SVC-04, INPUT-03, ADR 0049).
+	var volErr error
 	if vol != nil {
 		b.log.Debug("audio server changed the volume of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyVolume, percent(d.Volume), logattr.KeyWanted, percent(*vol))
 		if err := b.setSourceVolume(k, d.Name, d.Channels, *vol); err != nil && !IsGone(err) {
-			return err
+			if !isServerError(err) {
+				if muted == nil {
+					// Only the volume was due: no mute is in doubt, so
+					// KeepDevice's caller lights nothing (LED-04, ADR 0049).
+					return VolumeRestoreError{Err: guardLost{err: err}}
+				}
+				return guardLost{err: err, mute: true}
+			}
+			volErr = err
 		}
 	}
 	if muted != nil {
 		b.log.Debug("audio server changed the mute of a new input; setting it again",
 			logattr.KeyDeviceName, d.Name, logattr.KeyMuted, d.Muted, logattr.KeyWantMut, *muted)
 		if err := b.setSourceMute(k, d.Name, *muted); err != nil && !IsGone(err) {
-			return err
+			if !isServerError(err) {
+				return guardLost{err: err, mute: true}
+			}
+			return muteRestoreError{err: err, volume: volErr}
 		}
 	}
+	if volErr != nil {
+		return VolumeRestoreError{Err: volErr}
+	}
 	return nil
+}
+
+// guardLost is a guard write awaiting resync or reconnect. It reads as
+// ErrNotConnected, so the service leaves it to the reconnect snapshot instead
+// of retrying it on a connection that is gone (SVC-04, INPUT-03, ADR 0049).
+// mute says a mute restore was due and is now unconfirmed, whether its own
+// write or the volume's before it was lost: a change notification reports
+// it to the mixer before the session ends, so M stays lit through the
+// outage and the final mute covers the input (LED-04, SVC-07, ADR 0049).
+type guardLost struct {
+	err  error
+	mute bool
+}
+
+func (e guardLost) Error() string   { return ErrNotConnected.Error() + ": " + e.err.Error() }
+func (e guardLost) Unwrap() []error { return []error{ErrNotConnected, e.err} }
+
+// VolumeRestoreError is a failed guard restore of a new input's volume while
+// its mute restore, if one was due, was accepted. The mute is not in doubt,
+// so the service logs it without reporting an unconfirmed mute (INPUT-03,
+// INPUT-09, ADR 0049). It also wraps a volume-only restore lost with the
+// connection (a guardLost), which still reads as ErrNotConnected.
+type VolumeRestoreError struct{ Err error }
+
+func (e VolumeRestoreError) Error() string { return e.Err.Error() }
+func (e VolumeRestoreError) Unwrap() error { return e.Err }
+
+// muteRestoreError marks a failed guard restore of an input's mute, so a
+// change notification can report a refusal to the mixer instead of ending
+// the session. volume is the failed volume restore before it, if any
+// (INPUT-03, INPUT-09, ADR 0049).
+type muteRestoreError struct{ err, volume error }
+
+func (e muteRestoreError) Error() string {
+	if e.volume != nil {
+		return e.err.Error() + "; volume: " + e.volume.Error()
+	}
+	return e.err.Error()
+}
+
+func (e muteRestoreError) Unwrap() []error {
+	if e.volume != nil {
+		return []error{e.err, e.volume}
+	}
+	return []error{e.err}
 }
 
 // defendOutput is defendDevice for output devices: their volume and mute,
@@ -1742,7 +1835,9 @@ func (b *Backend) Apply(a mixer.Action) error {
 	case mixer.ReleaseDevice:
 		if g := b.devGuard[a.Device]; g != nil {
 			if g.generation == a.Generation {
-				g.volume, g.muted, g.owedMute = nil, nil, false
+				// No control asks for a mute any more, so no refusal waits
+				// for the mixer's backoff (INPUT-03, ADR 0049).
+				g.volume, g.muted, g.owedMute, g.muteRefused = nil, nil, false, false
 				g.answered, g.released = true, true
 			} else {
 				current := g.generation

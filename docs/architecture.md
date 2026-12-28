@@ -657,8 +657,13 @@ The PulseAudio protocol, served by `pipewire-pulse` (ADR 0003), through a pure-G
   generations. Pending and released new-input mute restores are held away from the
   mixer, and a pending mute debt is settled after the window when ownership is
   answered. Input guard writes go through the same `wire` then `mu` lock order.
-  An accepted input write updates the value `KeepDevice` checks. A failed write
-  leaves the previous read and any pending mute correction available for defense.
+  An accepted input write updates the value `KeepDevice` checks. A refused mute leaves the previous echo intact.
+  The guard reports an unconfirmed mute and leaves further attempts to the mixer.
+  The service returns mute results after each action batch, including successful
+  early reload mutes. The owning column keeps M lit until confirmation. Retries
+  start after 500 ms and double up to 8 s. A pending resync or lost connection
+  defers recovery to the next snapshot. Shutdown drains queued reports and
+  retries a failed final mute once before cancelling the adapters (ADR 0049).
   A later notification supplies a fresh read. A mute change matching Apptrol's
   expected echo uses up that expectation. The held-mute message in the debug log
   records other mute changes that the guard holds (INPUT-09, MUTE-07, ADR 0038).
@@ -1467,7 +1472,10 @@ controller follows the person in front of the computer
 - **Carrying it out:** the service turns every LED off first (`ledsOff`, as on shutdown),
   then calls the controller's `Release`, which closes the device and stops looking for
   it; a `Release` that overtakes a session before it connects is seen under the
-  device's lock. `Take` looks again at once; the connect brings the LEDs back (LED-07).
+  device's lock. Each release advances the mixer's epoch. Presses stay blocked
+  until a plain connect for the new epoch arrives. The adapter drops a file opened
+  across a release, even if the controller was taken back during the open.
+  `Take` looks again at once; the connect brings the LEDs back (LED-07).
   For 5 seconds after `Take`, "busy" (the other user's Apptrol has not let go yet) and
   "permission denied" (the system has not given this user the rights yet) are logged at
   debug and retried every 100 ms, as for permissions after plugging in (HW-08). The same
@@ -1592,8 +1600,8 @@ configuration and stopping keep their short texts.
 
 The first row that applies, from the bottom up, is shown: stopping beats everything,
 then a released controller, then a missing configuration, then the controller.
-A connect counts only when it names the releases the service has carried out: the
-controller adapter writes its own release count into every `ControllerConnected`, so a
+A connect counts only when it carries the epoch of the last `Take` (zero at startup).
+The adapter stamps that epoch on the connect and its LED resends, so a
 queued connect of an already released session — the seat can change twice before it
 arrives, and after a release no disconnect would correct it — counts for nothing, for
 the Status line and the tray's grace alike (TRAY-02, SVC-09). Repeated `Resync` events

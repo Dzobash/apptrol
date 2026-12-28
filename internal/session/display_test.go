@@ -433,7 +433,7 @@ func (c *fakeController) Run(ctx context.Context, out chan<- mixer.Event) error 
 func (*fakeController) SetLED(mixer.LED, bool) error { return nil }
 func (*fakeController) HasLED(mixer.LED) bool        { return true }
 func (*fakeController) Release()                     {}
-func (*fakeController) Take()                        {}
+func (*fakeController) Take(uint64)                  {}
 
 // slowLauncher hands its report to the test.
 type slowLauncher chan func(launcher.Outcome)

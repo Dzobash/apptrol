@@ -91,6 +91,11 @@ func TestLED14_ReloadMutesMatchHandle(t *testing.T) {
 	}{
 		{"unchanged reload of a live microphone", started, testSetup},
 		{"live microphone switches to hold_to_talk", started, holdToTalk},
+		{"mode change replaces a refused mute before the LED gate", func(t *testing.T) *world {
+			w := started(t)
+			w.refuseDeviceMute(ButtonPressed{Button: ButtonM, Column: 8})
+			return w
+		}, holdToTalk},
 		{"muted microphone unchanged (mute already sent)", func(t *testing.T) *world {
 			w := started(t)
 			w.press(ButtonM, 8)

@@ -51,6 +51,7 @@ Copy [`template.md`](template.md) and use the next free number.
 | [0040](0040-where-agent-rules-live.md) | Where agent rules live: one home per rule; AGENTS.md in the order of a task | Accepted |
 | [0045](0045-a-player-list-on-outputs.md) | A player list on outputs: R plays and pauses a client that plays into its own output | Accepted; supersedes 0027 point 8 and 0036's "R stays off" for outputs with `player` |
 | [0048](0048-docker-sandboxes.md) | Docker Sandboxes (sbx): what a trial showed, and where it could fit | Proposed |
+| [0049](0049-confirm-input-mute.md) | Confirm microphone mute writes and retry refusals | Accepted |
 | [0050](0050-pin-govulncheck-in-a-tools-module.md) | Pin govulncheck in a tools module, with a weekly scheduled scan | Accepted |
 | [0051](0051-the-controllers-led-language.md) | The controller's LED language: shapes, ticks from the service, and who wins | Accepted |
 | [0052](0052-on-screen-display.md) | An on-screen display for volume and mute changes | Accepted |

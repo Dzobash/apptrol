@@ -866,7 +866,7 @@ func TestLED14_ReloadNotGatedWhileDisconnectedOrReleased(t *testing.T) {
 			synctest.Wait()
 		}, func(f *faultTest) {
 			f.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
-			f.send(mixer.ControllerConnected{Releases: 1})
+			f.send(mixer.ControllerConnected{Epoch: 1})
 			synctest.Wait()
 		}},
 	} {
@@ -1107,7 +1107,8 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 			what += "writes healthy"
 		case n == 5 || n == 6:
 			what += "M8 press"
-			if holdToTalk {
+			// A queued press while released belongs to the previous session (SVC-09).
+			if !released && holdToTalk {
 				wouldOpen := !holdHeld
 				if wouldOpen && connected && !released {
 					switch {
@@ -1121,7 +1122,7 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 				} else {
 					holdHeld = true
 				}
-			} else {
+			} else if !released {
 				wouldOpen := userMuted && !coughHeld
 				if wouldOpen && connected && !released {
 					switch {
@@ -1145,7 +1146,7 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 			f.send(mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
 		case n == 8:
 			what += "S8 press"
-			if !holdToTalk {
+			if !released && !holdToTalk {
 				coughHeld = true
 			}
 			f.send(mixer.ButtonPressed{Button: mixer.ButtonS, Column: 8})
@@ -1189,7 +1190,7 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 			} else {
 				what += "reconnect"
 				connected = !released
-				f.send(mixer.ControllerConnected{Releases: releases})
+				f.send(mixer.ControllerConnected{Epoch: releases})
 			}
 		default:
 			if !released {
@@ -1203,7 +1204,7 @@ func playMicGate(f *faultTest, rnd *rand.Rand) (rejected int) {
 				what += "take back"
 				released = false
 				f.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
-				f.send(mixer.ControllerConnected{Releases: releases})
+				f.send(mixer.ControllerConnected{Epoch: releases})
 				connected = true
 			}
 		}

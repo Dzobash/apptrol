@@ -190,7 +190,7 @@ func (m *Mixer) simulateReload(s Setup) (opens []LED, closingMutes []SetDeviceMu
 	var a actions
 	old := m.setup.Assignments
 	oldModes := m.heldModes()
-	sim.setSetup(s)
+	sim.setReloadSetup(&a, s)
 	sim.applyReloadHeldAndMutes(&a, old, oldModes)
 	if sim.waiting != nil {
 		sim.restore(*sim.waiting)
@@ -334,24 +334,26 @@ func (m *Mixer) applyReloadHeldAndMutes(a *actions, old map[Control]string, oldM
 // defaultInput, front, released, keptAtLogin) are copied.
 func (m *Mixer) cloneForReload() *Mixer {
 	sim := &Mixer{
-		setup:            m.setup,
-		controlOf:        maps.Clone(m.controlOf),
-		fragments:        maps.Clone(m.fragments),
-		playerFragments:  maps.Clone(m.playerFragments),
-		positions:        maps.Clone(m.positions),
-		muted:            maps.Clone(m.muted),
-		held:             maps.Clone(m.held),
-		stopping:         m.stopping,
-		devices:          m.devices, // read-only in chooseDevices
-		deviceFor:        maps.Clone(m.deviceFor),
-		defaultInput:     m.defaultInput,
-		blockedInputs:    maps.Clone(m.blockedInputs),
-		defaultInputHeld: maps.Clone(m.defaultInputHeld),
-		deviceMuteSent:   maps.Clone(m.deviceMuteSent),
-		deviceMuteFailed: maps.Clone(m.deviceMuteFailed),
-		front:            m.front,
-		released:         m.released,
-		keptAtLogin:      m.keptAtLogin,
+		setup:             m.setup,
+		controlOf:         maps.Clone(m.controlOf),
+		fragments:         maps.Clone(m.fragments),
+		playerFragments:   maps.Clone(m.playerFragments),
+		positions:         maps.Clone(m.positions),
+		muted:             maps.Clone(m.muted),
+		held:              maps.Clone(m.held),
+		stopping:          m.stopping,
+		devices:           m.devices, // read-only in chooseDevices
+		deviceFor:         maps.Clone(m.deviceFor),
+		defaultInput:      m.defaultInput,
+		blockedInputs:     maps.Clone(m.blockedInputs),
+		defaultInputHeld:  maps.Clone(m.defaultInputHeld),
+		deviceMutePending: maps.Clone(m.deviceMutePending),
+		inputMuteFailures: maps.Clone(m.inputMuteFailures),
+		deviceMuteSent:    maps.Clone(m.deviceMuteSent),
+		deviceMuteFailed:  maps.Clone(m.deviceMuteFailed),
+		front:             m.front,
+		released:          m.released,
+		keptAtLogin:       m.keptAtLogin,
 	}
 	if m.waiting != nil {
 		w := State{

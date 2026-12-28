@@ -121,6 +121,15 @@ func (w *world) do(evs ...Event) *world {
 		shown := len(w.feedback)
 		acts := w.m.Handle(ev)
 		w.apply(acts)
+		for _, a := range acts {
+			if a, ok := a.(SetDeviceMute); ok {
+				// Settle the successful write without starting another user
+				// event that would erase this turn's OutcomeOver (OSD-12).
+				var result actions
+				w.m.deviceMuteResult(&result, DeviceMuteResult{Device: a.Device, Muted: a.Muted})
+				w.apply(result)
+			}
+		}
 		w.queue(w.feedback[shown:])
 		if _, ok := ev.(AudioLost); ok && wasLost {
 			// A further AudioLost in the same outage changes nothing: it
@@ -198,6 +207,8 @@ func (w *world) apply(acts []Action) {
 			w.forgot = append(w.forgot, a.Device)
 		case ReleaseDevice, KeepDevice, ForgetDeviceVolume:
 			// Adapter ownership answers have no simulated hardware effect (INPUT-09, ADR 0038).
+		case ScheduleDeviceMuteRetry, CancelDeviceMuteRetry:
+			// Tests deliver retry events themselves (ADR 0049).
 		case SetLED:
 			w.ledBase[a.LED] = a.Pattern == leds.On
 			w.leds[a.LED] = w.ledBase[a.LED]

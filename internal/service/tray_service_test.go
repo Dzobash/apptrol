@@ -421,7 +421,7 @@ func TestTRAY02_AStaleConnectDoesNotSayTheControllerIsThere(t *testing.T) {
 		// the session that began before the release (TRAY-02).
 		e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser, SessionID: "c2"})
 		e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
-		e.send(mixer.ControllerConnected{Releases: 0})
+		e.send(mixer.ControllerConnected{Epoch: 0})
 		synctest.Wait()
 		if e.ctl.callList() != "release, take" {
 			t.Fatalf("controller calls = %q, want release, take", e.ctl.callList())
@@ -461,13 +461,13 @@ func TestTRAY02_TheNewSessionsConnectCountsAfterATakeBack(t *testing.T) {
 
 		e.send(mixer.SeatChanged{Front: mixer.FrontOtherUser, SessionID: "c2"})
 		e.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
-		e.send(mixer.ControllerConnected{Releases: 0}) // the old session's connect
+		e.send(mixer.ControllerConnected{Epoch: 0}) // the old session's connect
 		synctest.Wait()
 		if strings.Contains(e.status.last(), "controller connected") {
 			t.Fatalf("the stale connect was counted, status = %q", e.status.last())
 		}
 
-		e.send(mixer.ControllerConnected{Releases: 1}) // the new session's connect
+		e.send(mixer.ControllerConnected{Epoch: 1}) // the new session's connect
 		synctest.Wait()
 		if st := e.desktop.lastTray(); st.Level != desktop.TrayOK || st.Text != "Running" {
 			t.Fatalf("tray status after the new connect = %+v, want OK / Running", st)
