@@ -854,8 +854,13 @@ shown:
 | press M | `Spotify: muted`, then `Spotify: unmuted` | `Muted`, `Unmuted` |
 | mute a microphone | `Microphone: muting…` | `Muting…` |
 | press S | `Solo: Spotify`, then `Solo off` | `Solo on`, `Solo off` |
-| press R or ▶ | `Spotify: paused`, once the player says so (within 2 seconds) | `Player: paused` |
+| press R or ▶ | `Spotify: paused`, once the player says so (answer window below) | `Player: paused` |
 | press a launcher | `Starting OBS` | `Launcher blocked`, or `Launcher started` with `when_locked` |
+
+For Play and Pause, the answer window starts when Apptrol's D-Bus call that sends the
+command returns. It includes that starting moment and ends two seconds later, excluding
+that exact final moment. A player report received in this window answers even if Apptrol
+processes it later.
 
 A microphone shows `muting…` and not `muted`, because Apptrol cannot yet confirm that it
 is silent (OSD-15). An app without a stream shows `muting…` too: there is nothing yet that

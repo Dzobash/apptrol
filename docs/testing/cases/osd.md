@@ -243,3 +243,45 @@ notification appears before you go on.
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-OSD-006 — Play and Pause show the reported state inside the two-second answer window
+
+Covers: OSD-12 · Phase 1.7
+Config: browser-player
+Type: Manual + Automated
+Scope: release
+
+Test: `TestOSD12_PlayersShowWhatTheyReport` and
+`TestOSD12_WindowBoundsAreInclusiveThenExclusive` in `internal/mixer/feedback_test.go`,
+and `TestOSD12_PreQueuedPlayerReportDoesNotConsumeWait` and
+`TestOSD12_DelayedSubmissionAndSlowDiscoveryOrdering` in
+`internal/service/display_test.go`.
+
+The exact start and end of the window and the ordering of delayed reports are automated;
+do not try to time them by hand. This case checks a real player and the desktop's
+notification.
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh browser-player`, then run
+  `docs/testing/release-helper.sh mark`
+- [ ] Play a video in the browser on slider 1
+- [ ] Press R1 to pause the video, then R1 again to play it
+- [ ] Press ▶ to pause the video, then ▶ again to play it
+- [ ] Pause the video in the browser's own window, then press R1 to play it
+- [ ] Close the browser's player, then press R1 and ▶
+
+**See & Hear**
+- [ ] R1 shows `Browser: paused` when the player reports the pause, and `Browser: playing`
+  when it reports playback; the text does not appear merely because the command was sent
+- [ ] ▶ shows the same two texts, and each new notification replaces the previous one
+- [ ] After pausing in the browser, R1 shows `Browser: playing` when playback starts
+- [ ] The texts name the configured `Browser` target, never a media title or the player's
+  own identity
+- [ ] With no player, R1 and ▶ show no Play/Pause notification
+
+**Auto-check**
+- [ ] `docs/testing/release-helper.sh check --expect-log 'playback status changed'` → the
+  player's reports are logged and no error is logged
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

@@ -261,11 +261,15 @@ func TestOSD09_TheDisplayDoesNotWaitForASlowRead(t *testing.T) {
 }
 
 // A started context.AfterFunc callback from a lost connection must finish before
-// session() returns, so it cannot mark the screen unknown after a reconnect (OSD-09).
+// session() returns, so it cannot mark the screen unknown after a reconnect
+// (OSD-09, ADR 0052). The session may also stop the callback before it starts.
+// Both orders are safe; a callback that outlives the session is not.
 func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 	bus := newFakeSystemBus(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
 	var holdUnknown sync.Once
 	w := New(slog.New(slog.DiscardHandler), bus.address, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -276,6 +280,7 @@ func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(releaseCallback)
 
 	out := make(chan mixer.Event, 16)
 	scr := &screen{
@@ -305,23 +310,32 @@ func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 	bus.dropClient()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("AfterFunc did not call scr.doubt()")
-	}
-	select {
-	case err := <-done:
-		close(release)
-		t.Fatalf("session returned (%v) while AfterFunc was still running", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
+		select {
+		case err := <-done:
+			t.Fatalf("session returned (%v) while AfterFunc was still running", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		releaseCallback()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("session returned nil after connection drop")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("session did not return after AfterFunc finished")
+		}
 	case err := <-done:
 		if err == nil {
 			t.Fatal("session returned nil after connection drop")
 		}
+		releaseCallback()
+		select {
+		case <-entered:
+			t.Fatal("AfterFunc called scr.doubt() after session returned")
+		case <-time.After(50 * time.Millisecond):
+		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("session did not return after AfterFunc finished")
+		t.Fatal("neither the callback nor the session reacted to the connection drop")
 	}
 }
 

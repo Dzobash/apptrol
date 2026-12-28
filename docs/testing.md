@@ -616,18 +616,24 @@ automated case is
 The on-screen display (#31, ADR 0052) is tested in five places. `internal/mixer`
 (`feedback_test.go`): which outcome each press, move and outside change reports, and which
 report none. `internal/launcher` (`outcome_test.go`): the outcome of each kind of start.
-`internal/service` (`display_test.go`): tables with every text, named and generic, and
-the service with a recording display in simulated time: a rejected reload, a refused
-change of the target and of another one, a dropped command, a late answer, an outcome that
-is withdrawn before a slow write, the outage warning at 2 s, and `Quit` before the
-log and the session bus's end. `FuzzMixer` checks after every event that an outcome that can
-still wait is true. `internal/session` (`display_test.go`): the display gets the
-screen's state while the log and the event queue hang, and while a read is stalled, also
-when the seat puts another session in front. What real desktops show is for the
-[OSD cases](testing/cases/osd.md).
+`internal/service` (`display_test.go` and `tray_display_test.go`): tables with every text,
+named and generic, and the service with a recording display in simulated time: a rejected
+reload, a refused change of the target and of another one, a dropped command, a late answer
+and the timestamped Play/Pause window, an outcome that is withdrawn before a slow write,
+the outage warning at 2 s, and `Quit` before the log and the session bus's end. The tray
+and display tests also check the shared problem rows, every rejected reload, startup
+without a valid configuration, a missing tray and a hanging reload log. `FuzzMixer` checks
+after every event that an outcome that can still wait is true. `internal/session`
+(`display_test.go`): the display gets the screen's state while the log and the event
+queue hang, and while a read is stalled, also when the seat puts another session in
+front. The session also waits for a started connection-loss callback before it returns.
+What real desktops show is for the [OSD cases](testing/cases/osd.md).
 
 The fifth is the sender: the `TestOSD…` tests in `internal/desktop` cover its rules with a fake bus, one group per
-requirement. `TestOSD17_BetweenChoosingAndCalling` stops exactly between the choice of a
+requirement. `internal/desktop/osd_problem_test.go` covers the shared problem box:
+priority and replacement, per-occurrence closes, each rejected reload as a new occurrence,
+late reports, and the 30 s wait after errors or service loss.
+`TestOSD17_BetweenChoosingAndCalling` stops exactly between the choice of a
 command and its call; `TestOSD28_StalledWrite` and `TestOSD28_Quit` hold a write, the bus
 or the log; `TestOSD17_LockClosesTheLastFeedback` locks the screen
 after closes and answers that cross, and `TestOSD28_CloseOvertakesTheReplacement` lets a

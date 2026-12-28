@@ -551,14 +551,14 @@ func (s *service) configChanged(ch config.Change) {
 	switch {
 	case ch.Removed:
 		s.rejectReload()
-		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		log.Warn("the configuration file was removed; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigRemoved, nil))
 		s.updateTray()
 		return
 	case ch.Err != nil:
 		s.rejectReload()
-		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		log.Error("cannot read the changed configuration; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
 		s.updateTray()
@@ -567,7 +567,7 @@ func (s *service) configChanged(ch config.Change) {
 	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
 		s.rejectReload()
-		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		s.updateTray()
 		return
@@ -576,7 +576,7 @@ func (s *service) configChanged(ch config.Change) {
 	// A successful reload ends the rejected-reload warning (TRAY-02); close its
 	// notification before logging, which can hang (OSD-20, OSD-28).
 	s.reloadRejected = false
-	s.sendProblems()
+	s.sendProblems(s.trayFacts())
 	log.Info("configuration reloaded", logattr.KeyFilePath, path, logattr.KeyControls, len(cfg.Layout().Assignments))
 	s.applyLogging(cfg)
 	s.configWarnings(path, warnings)
@@ -722,12 +722,12 @@ func (s *service) trayFacts() trayFacts {
 }
 
 // sendProblems hands the shared notification's current problems to the display whenever
-// they changed, from the tray's own facts and table (OSD-20, OSD-27).
-func (s *service) sendProblems() {
+// they changed, from these tray facts and table (OSD-20, OSD-27).
+func (s *service) sendProblems(facts trayFacts) {
 	if s.stopping {
 		return
 	}
-	if problems := sharedProblems(s.trayFacts()); !slices.Equal(problems, s.problems) {
+	if problems := sharedProblems(facts); !slices.Equal(problems, s.problems) {
 		s.problems = problems
 		s.o.Display.Problems(problems)
 	}
@@ -747,10 +747,7 @@ func (s *service) updateTray() {
 		return
 	}
 	facts := s.trayFacts()
-	if problems := sharedProblems(facts); !slices.Equal(problems, s.problems) {
-		s.problems = problems
-		s.o.Display.Problems(problems)
-	}
+	s.sendProblems(facts)
 	if s.o.Desktop == nil {
 		return
 	}
