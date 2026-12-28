@@ -11,6 +11,8 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -207,6 +209,335 @@ func TestLED13_OSD31_AFrameCrossingTwoSecondsKeepsItsWarning(t *testing.T) {
 		}
 		f.wait(time.Minute) // no second warning, and nothing comes back
 		f.want("afterwards", "none")
+	})
+}
+
+// tieRuns repeats each tie test so Go's random select between the two ready channels
+// (done and deadline) exercises both branches with overwhelming certainty (1 - 2^-31).
+const tieRuns = 32
+
+// withTieHook installs beforeLEDWait for one test. Calling arm makes the next writeLED
+// wait until just past deadline after the raw write goroutine has completed and sent its
+// result into done, so both select cases in writeLED are ready together.
+func withTieHook(t *testing.T, test func(arm func(deadline time.Time))) {
+	t.Helper()
+	var (
+		mu       sync.Mutex
+		armed    bool
+		deadline time.Time
+	)
+	beforeLEDWait = func() {
+		mu.Lock()
+		wait := armed
+		until := deadline
+		armed = false
+		mu.Unlock()
+		if !wait {
+			return
+		}
+		if d := time.Until(until) + time.Millisecond; d > 0 {
+			time.Sleep(d)
+		}
+	}
+	defer func() { beforeLEDWait = nil }()
+	test(func(d time.Time) {
+		mu.Lock()
+		armed = true
+		deadline = d
+		mu.Unlock()
+	})
+}
+
+// A tie between the 2 s deadline and a failed frame write must not lose the warning:
+// the frame ended incomplete with a non-unplug error, so both surfaces warn promptly
+// without needing another button press or retry (LED-13, OSD-31, TRAY-02, ADR 0054).
+func TestLED13_TieWithFailedWriteKeepsWarning(t *testing.T) {
+	for range tieRuns {
+		withTieHook(t, func(arm func(time.Time)) {
+			ledFaultTest(t, func(f *faultTest) {
+				f.ctl.failWrites(refuse)
+				f.draw()
+				deadline := time.Now().Add(ledFaultDelay)
+				f.wait(1499 * time.Millisecond) // retries at 0.1, 0.3 and 0.7 s failed
+				f.want("before retry at 1.5 s", "none")
+
+				arm(deadline)
+				f.wait(600 * time.Millisecond) // retry at 1.5 s ties with deadline at 2 s
+				f.want("tie with failed write", "led_output_failing", "led fault true")
+				if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
+					f.t.Errorf("tray = %+v, want the LED warning", st)
+				}
+				f.wait(500 * time.Millisecond) // still before the next retry at 3.1 s
+				f.want("still warning, once", "led_output_failing")
+
+				f.ctl.failWrites(nil)
+				f.wait(3200 * time.Millisecond)
+				f.want("recovered", "none", "led fault false")
+				if st := f.tray(); st.Level != desktop.TrayOK || st.Text != "Running" {
+					f.t.Errorf("tray = %+v, want OK", st)
+				}
+			})
+		})
+	}
+}
+
+// A tie on an earlier successful write of a frame must keep the elapsed deadline so a
+// following write in the same frame publishes the warning even if it stalls, and the
+// full frame completing afterwards clears it (LED-13, OSD-31, TRAY-02, ADR 0054).
+func TestLED13_TieSuccessThenStalledWriteKeepsWarning(t *testing.T) {
+	for range tieRuns {
+		withTieHook(t, func(arm func(time.Time)) {
+			ledFaultTest(t, func(f *faultTest) {
+				f.ctl.failWrites(refuse)
+				f.draw()
+				deadline := time.Now().Add(ledFaultDelay)
+				f.wait(1499 * time.Millisecond)
+				f.want("before retry at 1.5 s", "none")
+
+				var writes atomic.Int32
+				stalled, release := make(chan struct{}, 1), make(chan struct{})
+				f.ctl.failWrites(func(mixer.LED) error {
+					if writes.Add(1) == 2 {
+						stalled <- struct{}{}
+						<-release
+					}
+					return nil
+				})
+				arm(deadline)
+				f.wait(600 * time.Millisecond)
+				select {
+				case <-stalled:
+				default:
+					f.t.Fatalf("second write in the frame did not stall (writes=%d)", writes.Load())
+				}
+				f.want("while second write stalls", "led_output_failing", "led fault true")
+				if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
+					f.t.Errorf("tray = %+v, want the LED warning while stalled", st)
+				}
+
+				close(release)
+				synctest.Wait()
+				f.want("frame completes after stall", "none", "led fault false")
+				if st := f.tray(); st.Level != desktop.TrayOK || st.Text != "Running" {
+					f.t.Errorf("tray = %+v, want OK after recovery", st)
+				}
+			})
+		})
+	}
+}
+
+// A tie on an earlier successful write of a frame followed by a failed write in the same
+// frame must still publish the warning promptly on both surfaces (LED-13, OSD-31,
+// TRAY-02, ADR 0054).
+func TestLED13_TieSuccessThenFailedWriteKeepsWarning(t *testing.T) {
+	for range tieRuns {
+		withTieHook(t, func(arm func(time.Time)) {
+			ledFaultTest(t, func(f *faultTest) {
+				f.ctl.failWrites(refuse)
+				f.draw()
+				deadline := time.Now().Add(ledFaultDelay)
+				f.wait(1499 * time.Millisecond)
+				f.want("before retry at 1.5 s", "none")
+
+				var writes atomic.Int32
+				f.ctl.failWrites(func(mixer.LED) error {
+					if writes.Add(1) == 1 {
+						return nil
+					}
+					return errRefused
+				})
+				arm(deadline)
+				f.wait(600 * time.Millisecond)
+				if got := writes.Load(); got != 2 {
+					f.t.Fatalf("writes = %d, want 2 (one success, then one failure)", got)
+				}
+				f.want("tie success then failed write", "led_output_failing", "led fault true")
+				if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
+					f.t.Errorf("tray = %+v, want the LED warning", st)
+				}
+				f.wait(500 * time.Millisecond)
+				f.want("still warning, once", "led_output_failing")
+			})
+		})
+	}
+}
+
+// A tie on the write that completes the full frame must not warn, and must clear the
+// elapsed deadline so nothing fires later (LED-13, OSD-31, TRAY-02, ADR 0054).
+func TestLED13_TieCompletingFullFrameShowsNoWarning(t *testing.T) {
+	for range tieRuns {
+		withTieHook(t, func(arm func(time.Time)) {
+			ledFaultTest(t, func(f *faultTest) {
+				// Change only M1 so the next retry needs one write to complete the frame.
+				f.ctl.failWrites(refuse)
+				f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+				synctest.Wait()
+				f.d.take() // drop "Spotify: muted"
+				deadline := time.Now().Add(ledFaultDelay)
+				f.wait(1499 * time.Millisecond)
+				f.want("before retry at 1.5 s", "none")
+
+				var writes atomic.Int32
+				f.ctl.failWrites(func(mixer.LED) error {
+					writes.Add(1)
+					return nil
+				})
+				arm(deadline)
+				f.wait(600 * time.Millisecond)
+				if got := writes.Load(); got != 1 {
+					f.t.Fatalf("writes = %d, want 1 (the write that completes the frame)", got)
+				}
+				f.want("tie completing full frame", "none")
+				if st := f.tray(); st.Level != desktop.TrayOK || st.Text != "Running" {
+					f.t.Errorf("tray = %+v, want OK", st)
+				}
+				f.wait(10 * time.Second)
+				f.want("afterwards", "none")
+
+				// A subsequent fault still gets its full 2 s.
+				f.ctl.failWrites(refuse)
+				f.draw()
+				f.wait(1999 * time.Millisecond)
+				f.want("next fault before 2 s", "none")
+				f.wait(time.Millisecond)
+				f.want("next fault at 2 s", "led_output_failing", "led fault true")
+			})
+		})
+	}
+}
+
+// A direct M-on write before a microphone opens (LED-14) is not a full frame: whether it
+// succeeds or fails on a tie with the 2 s deadline, the warning is still published on
+// both surfaces (LED-13, LED-14, OSD-31, TRAY-02, ADR 0054).
+func TestLED13_LED14_TieOnDirectMicOpenWriteKeepsWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		writeErr  error
+		wantCalls []string
+		wantMuted bool
+	}{
+		{
+			name:      "succeeds",
+			writeErr:  nil,
+			wantCalls: []string{"led fault true", "Microphone: unmuted"},
+			wantMuted: false,
+		},
+		{
+			name:      "fails",
+			writeErr:  errRefused,
+			wantCalls: []string{"led fault true", "mic rejected"},
+			wantMuted: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range tieRuns {
+				withTieHook(t, func(arm func(time.Time)) {
+					ledFaultTest(t, func(f *faultTest) {
+						// Start with the microphone on slider 8 muted so pressing M8 is a
+						// deliberate open gated by a direct M-on write (LED-14).
+						f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+						synctest.Wait()
+						f.d.take()
+
+						f.ctl.failWrites(refuse)
+						f.draw()
+						deadline := time.Now().Add(ledFaultDelay)
+						f.wait(1600 * time.Millisecond) // driver is in backoff until 3.1 s
+						f.want("in backoff before 2 s", "none")
+
+						f.ctl.failWrites(func(mixer.LED) error { return tc.writeErr })
+						arm(deadline)
+						f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+						f.wait(500 * time.Millisecond) // advances to 2.1 s, still in backoff
+						f.want("tie on direct M-on write", "led_output_failing", tc.wantCalls...)
+						if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
+							f.t.Errorf("tray = %+v, want the LED warning", st)
+						}
+						if muted, seen := micMuteState(f.env); !seen || muted != tc.wantMuted {
+							f.t.Errorf("mic muted = %v (seen %v), want %v", muted, seen, tc.wantMuted)
+						}
+						f.wait(500 * time.Millisecond) // 2.6 s, still in backoff
+						f.want("still warning during backoff", "led_output_failing")
+
+						// A later complete full frame clears the warning.
+						f.ctl.failWrites(nil)
+						f.wait(3200 * time.Millisecond)
+						f.want("full frame clears warning", "none", "led fault false")
+						if st := f.tray(); st.Level != desktop.TrayOK || st.Text != "Running" {
+							f.t.Errorf("tray = %+v, want OK", st)
+						}
+					})
+				})
+			}
+		})
+	}
+}
+
+// A disconnect after a tie ends the fault cleanly with no 5 s grace and leaves no stale
+// elapsed deadline behind for a later reconnect (LED-13, OSD-31, TRAY-02, ADR 0054).
+func TestLED13_TieFollowedByDisconnectEndsFault(t *testing.T) {
+	t.Run("failed write", func(t *testing.T) {
+		for range tieRuns {
+			withTieHook(t, func(arm func(time.Time)) {
+				ledFaultTest(t, func(f *faultTest) {
+					f.ctl.failWrites(refuse)
+					f.draw()
+					deadline := time.Now().Add(ledFaultDelay)
+					f.wait(1499 * time.Millisecond)
+					f.want("before retry at 1.5 s", "none")
+
+					arm(deadline)
+					f.wait(600 * time.Millisecond)
+					f.want("tie with failed write", "led_output_failing", "led fault true")
+
+					before := len(f.bus.(*aliveDesktop).trays())
+					f.send(mixer.ControllerDisconnected{})
+					f.want("disconnect after tie", "controller_missing", "led fault false")
+					if got := f.bus.(*aliveDesktop).trays()[before:]; len(got) != 1 || got[0].Text != trayLineController {
+						f.t.Errorf("tray after disconnect = %+v, want one change to missing controller", got)
+					}
+					f.wait(10 * time.Second)
+					f.want("stays disconnected", "controller_missing")
+
+					f.send(mixer.ControllerConnected{})
+					f.wait(1999 * time.Millisecond)
+					f.want("reconnected, before new 2 s", "none")
+					f.wait(time.Millisecond)
+					f.want("reconnected, at new 2 s", "led_output_failing", "led fault true")
+				})
+			})
+		}
+	})
+	t.Run("completing frame", func(t *testing.T) {
+		for range tieRuns {
+			withTieHook(t, func(arm func(time.Time)) {
+				ledFaultTest(t, func(f *faultTest) {
+					f.ctl.failWrites(refuse)
+					f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 1})
+					synctest.Wait()
+					f.d.take()
+					deadline := time.Now().Add(ledFaultDelay)
+					f.wait(1499 * time.Millisecond)
+
+					f.ctl.failWrites(nil)
+					arm(deadline)
+					f.wait(600 * time.Millisecond)
+					f.want("tie completing full frame", "none")
+
+					f.send(mixer.ControllerDisconnected{})
+					f.want("disconnect after completing tie", "controller_missing")
+					f.wait(10 * time.Second)
+					f.want("stays disconnected", "controller_missing")
+
+					f.ctl.failWrites(refuse)
+					f.send(mixer.ControllerConnected{})
+					f.wait(1999 * time.Millisecond)
+					f.want("reconnected, before new 2 s", "none")
+					f.wait(time.Millisecond)
+					f.want("reconnected, at new 2 s", "led_output_failing", "led fault true")
+				})
+			})
+		}
 	})
 }
 

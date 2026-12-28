@@ -206,9 +206,11 @@ type service struct {
 	problems        []desktop.OSDProblem
 	// The LED write fault (LED-13, ADR 0054 section 1): ledFaultWait is its one timer
 	// while the fault is open but not due yet, then ledFaultDue is set. Neither: there
-	// is no fault. drawLEDs, endLEDFault and the event loop touch them, and writeLED,
-	// which also waits on the timer while the one write of a frame is out, so a due
-	// warning is not lost behind a slow write.
+	// is no fault. drawLEDs, gateMicOpenLEDs, endLEDFault, the event loop and writeLED
+	// touch them; writeLED also waits on the timer while the one raw write is out, and
+	// keeps an elapsed deadline on ledFaultWait across a tie until a complete frame
+	// clears it or another write, incomplete frame, direct M-on write or the loop
+	// publishes it.
 	ledFaultWait <-chan time.Time
 	ledFaultDue  bool
 }
@@ -823,10 +825,15 @@ func (s *service) gateMicOpenLEDs(opens []mixer.LED) (rejected []rejectedOpen, u
 		err := s.leds.WriteOn(led)
 		switch {
 		case err == nil:
+			// A single direct M-on write is not a complete frame and cannot clear an
+			// open fault; if the 2 s deadline elapsed with it, publish now (LED-13).
+			s.checkLEDFaultDue()
 		case rawmidi.IsUnplug(err):
 			// The controller is gone; a ControllerDisconnected is on its way.
 			return rejected, true
 		default:
+			// Publish before MicOpenRejected if the deadline elapsed with this write.
+			s.checkLEDFaultDue()
 			rejected = append(rejected, rejectedOpen{led: led, err: err})
 		}
 	}
@@ -979,6 +986,10 @@ func (s *service) drawLEDs() {
 		// Skipped; or unplugged, and ControllerDisconnected is on its way.
 	case s.ledFaultWait == nil && !s.ledFaultDue:
 		s.ledFaultWait = time.After(ledFaultDelay) // further failures do not restart it
+	default:
+		// The frame ended incomplete with a non-unplug error while a fault was already
+		// open: if the 2 s deadline elapsed together with the write, publish it now.
+		s.checkLEDFaultDue()
 	}
 }
 
@@ -1015,12 +1026,17 @@ func (s *service) sendLED(led mixer.LED, on bool) error {
 	return err
 }
 
+// beforeLEDWait is a test-only synchronization hook run after the raw LED write
+// goroutine starts and before writeLED selects on done and the fault deadline.
+// Always nil in production.
+var beforeLEDWait func()
+
 // writeLED makes the one raw MIDI write of a frame LED, or of a direct M-on gate, and
-// lets the LED write fault become due while that write is still out (LED-13, OSD-31,
-// TRAY-02, ADR 0054 section 1). A controller may take as long as it likes to answer;
-// without this, the event loop would sit inside the driver's Draw for that whole time,
-// the fault's one timer would fire unseen, and a frame that completes afterwards would
-// take the due warning away with it instead of letting it be sent.
+// lets the LED write fault become due while that write is still out (LED-13, LED-14,
+// OSD-31, TRAY-02, ADR 0054 section 1). A controller may take as long as it likes to
+// answer; without this, the event loop would sit inside the driver's Draw for that
+// whole time, the fault's one timer would fire unseen, and a frame that completes
+// afterwards would take the due warning away with it instead of letting it be sent.
 //
 // Only the raw write leaves the service goroutine, and at most one is ever in flight:
 // this goroutine waits here until that write answers, so the driver, the fault, the tray
@@ -1028,27 +1044,60 @@ func (s *service) sendLED(led mixer.LED, on bool) error {
 // the write answers, and the single result is joined before the driver carries on, so
 // frame writes, direct M-on writes, retries, disconnect, release and shutdown keep their
 // strict order.
+//
+// When a write result and the deadline are ready together, writeLED does not publish yet
+// because that write might be the last one of a complete frame; instead it keeps the
+// elapsed tick on s.ledFaultWait. Only a complete active Draw() frame (through
+// endLEDFault) clears it without warning; any following write in the same frame, an
+// incomplete non-unplug frame, a direct M-on write, or the event loop still publishes it.
 func (s *service) writeLED(led mixer.LED, on bool) error {
 	deadline := s.ledFaultWait
 	if deadline == nil {
 		return s.ctl.SetLED(led, on) // no fault waits for its deadline: the ordinary path
 	}
+	select {
+	case <-deadline:
+		// The deadline already elapsed before this write began (for example during an
+		// earlier write of the same frame): another write is still needed, so the fault
+		// is due now, also if this write then stalls.
+		s.ledFaultIsDue()
+		return s.ctl.SetLED(led, on)
+	default:
+	}
 	ctl := s.ctl // the worker touches nothing else: not the driver, the fault, the tray or the log
 	done := make(chan error, 1)
 	go func() { done <- ctl.SetLED(led, on) }()
+	if beforeLEDWait != nil {
+		beforeLEDWait()
+	}
 	select {
 	case err := <-done:
-		return err // the write answered first: nothing was due
-	case <-deadline:
+		return err // the write answered before, or together with, the deadline
+	case tick := <-deadline:
 		select {
 		case err := <-done:
-			// The write answered too. A frame that completes is no fault at all, so
-			// nothing was due for it: no warning, not even one that would clear at once.
+			// Both were ready together: do not publish yet because this write might
+			// complete the full frame, and put the tick back so the elapsed deadline
+			// is never lost if more writes follow, the frame fails, or it was a direct
+			// M-on write. endLEDFault still clears it on a complete frame or disconnect.
+			rearmed := make(chan time.Time, 1)
+			rearmed <- tick
+			s.ledFaultWait = rearmed
 			return err
 		default:
 		}
 		s.ledFaultIsDue()
 		return <-done // join the one write before the driver draws on
+	}
+}
+
+// checkLEDFaultDue publishes the LED write fault if its 2 s deadline has already
+// elapsed without blocking on an unexpired timer (LED-13, OSD-31, TRAY-02).
+func (s *service) checkLEDFaultDue() {
+	select {
+	case <-s.ledFaultWait:
+		s.ledFaultIsDue()
+	default:
 	}
 }
 

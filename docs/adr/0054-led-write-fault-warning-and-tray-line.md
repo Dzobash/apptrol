@@ -31,10 +31,12 @@ assigned microphone never goes live with a dark M LED. The write-side unplug err
 hardware; desktop and hardware trials remain open.
 
 **2026-12-28 (later):** a retry whose write spans the 2 s no longer swallows the warning
-it was due. While the fault's deadline is pending, the one raw MIDI write of a frame
-leaves the service's event loop and the service publishes the due moment for both
-surfaces before that write answers; a write that lands together with the deadline is no
-fault at all (section 1, LED-13, OSD-31, TRAY-02,
+it was due. While the fault's deadline is pending, the one raw MIDI write leaves the
+service's event loop and the service publishes the due moment for both surfaces before
+that write answers; a write that lands together with the deadline suppresses the warning
+only when it completes the full frame — otherwise the elapsed deadline is kept so any
+following write, an incomplete frame, or a direct M-on write still publishes it (section 1,
+LED-13, LED-14, OSD-31, TRAY-02,
 [#371](https://github.com/Dzobash/apptrol/issues/371)).
 
 At a glance:
@@ -137,10 +139,12 @@ The service — which owns the LED driver, clocks and I/O (ADR 0015) — disting
     joined and the driver carries on. At most one write is ever in flight, no worker
     touches the driver, the fault state, the tray icon or the log, and frame writes,
     direct M-on writes, retries, disconnect, release and shutdown keep their strict
-    order; without a pending deadline the write stays on the event loop. The due state is
-    never published for a frame that already completed in time — when the result and the
-    deadline are both ready, the result wins — so a slow retry that spans the 2 s keeps
-    its warning, and one that lands with it is no fault.
+    order; without a pending deadline the write stays on the event loop. When the write
+    result and the deadline are both ready together, the service does not publish yet —
+    because that write might be the last one of a complete frame — and keeps the elapsed
+    deadline pending: a complete active `Draw()` frame still clears it without a warning,
+    while any following write in the same frame, an incomplete non-unplug frame, or a
+    direct M-on write still publishes it.
   - *Rejected alternative (D3 B):* warn at the first failed write. *Cost:* warns and
     pops up on tiny transient hiccups that `driver.go`'s first four retries (within 2 s:
     ~0.1–1.5 s on immediate errors, or ~0.1–1.8 s on 100 ms timeouts) resolve.
