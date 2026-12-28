@@ -79,7 +79,15 @@ S2 again           controller connected · 2 controls assigned
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` (silent by default); switch the tones
   only when a step asks: `docs/testing/apply-fixture.sh --tone a` starts tone A,
   `--tone off` stops both (see [how to run release tests](../how-to-run-release-tests.md))
-- [ ] Read `systemctl --user status apptrol` after each step below; every text starts with the installed version and ` · `
+- [ ] Run `docs/testing/release-helper.sh mark`. After each step, check the exact Status
+  text with `release-helper.sh check --expect-status`, using the full installed version
+  and the text shown for the step. For example, after S1 with tone A closed:
+
+  ```bash
+  installed_version=$(apptrol --version | awk '{print $2}')
+  docs/testing/release-helper.sh check --expect-status \
+    "$installed_version · controller connected · solo on slider 1 (Test tone A not playing)"
+  ```
 
 **Steps**
 - [ ] Press S1 → `controller connected · solo on slider 1 (Test tone A not playing)`

@@ -95,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a warning, as before (CFG-12, OUT-04, INPUT-09, #255).
 
 ### Changed
+- The release-test helper checks expected volume, mute, service Status and the order of
+  journal records for the selected test step (QA-14, ADR 0031).
 - Text logs now use full level names: `DEBUG` and `ERROR` replace `DEBU` and
   `ERRO`. If you grep logs for `ERRO`, grep for `ERROR` instead. Filtering with
   `journalctl -p` is unchanged.

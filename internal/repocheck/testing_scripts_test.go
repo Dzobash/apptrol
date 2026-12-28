@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,10 +104,15 @@ exec "$@"
 `
 
 // stubPactl records what was asked of the real PipeWire and answers from
-// fixed data, so no virtual microphone is ever really created.
+// fixed data, so no virtual microphone is ever really created. The four
+// APPTROL_TEST_*_ANSWER overrides let the assertion tests feed wrong,
+// malformed or missing evidence for exactly one question, and
+// APPTROL_TEST_PACTL_FAIL makes one subcommand fail like a PipeWire that
+// is gone; without them the defaults answer as before.
 const stubPactl = `#!/bin/sh
 set -eu
 printf 'pactl %s\n' "$*" >>"${APPTROL_TEST_PACTL_LOG:?}"
+if [ "${APPTROL_TEST_PACTL_FAIL:-}" = "$1" ]; then exit 1; fi
 case $1 in
 load-module)
 	case $* in
@@ -114,10 +120,18 @@ load-module)
 	*) echo 42 ;;
 	esac
 	;;
-get-sink-volume) printf 'Volume: front-left: 65536 / 100%%\n        balance 0.00\n' ;;
-get-sink-mute) echo "Mute: no" ;;
-get-source-volume) echo "Volume: mono: 32768 / 50%" ;;
-get-source-mute) echo "Mute: yes" ;;
+get-sink-volume)
+	if [ -n "${APPTROL_TEST_SINK_VOLUME_ANSWER:-}" ]; then printf '%s' "$APPTROL_TEST_SINK_VOLUME_ANSWER"; else printf 'Volume: front-left: 65536 / 100%%\n        balance 0.00\n'; fi
+	;;
+get-sink-mute)
+	if [ -n "${APPTROL_TEST_SINK_MUTE_ANSWER:-}" ]; then printf '%s' "$APPTROL_TEST_SINK_MUTE_ANSWER"; else echo "Mute: no"; fi
+	;;
+get-source-volume)
+	if [ -n "${APPTROL_TEST_SOURCE_VOLUME_ANSWER:-}" ]; then printf '%s' "$APPTROL_TEST_SOURCE_VOLUME_ANSWER"; else echo "Volume: mono: 32768 / 50%"; fi
+	;;
+get-source-mute)
+	if [ -n "${APPTROL_TEST_SOURCE_MUTE_ANSWER:-}" ]; then printf '%s' "$APPTROL_TEST_SOURCE_MUTE_ANSWER"; else echo "Mute: yes"; fi
+	;;
 get-default-sink) echo "apptrol-test-mic-sink" ;;
 get-default-source) echo "apptrol-test-mic" ;;
 list)
@@ -128,9 +142,16 @@ esac
 
 // stubSystemctl records stop and start, and answers cat, status and show from
 // the test's files, so nothing ever reaches the real systemd.
+// APPTROL_TEST_SYSTEMCTL_FAIL makes the two status questions fail, to test
+// what check reports when systemd cannot show the service at all.
 const stubSystemctl = `#!/bin/sh
 set -eu
 printf 'systemctl %s\n' "$*" >>"${APPTROL_TEST_SYSTEMCTL_LOG:?}"
+if [ "${APPTROL_TEST_SYSTEMCTL_FAIL:-0}" = 1 ]; then
+	case "$*" in
+	'--user show -p StatusText --value apptrol' | '--user status apptrol') exit 1 ;;
+	esac
+fi
 case "$*" in
 '--user stop apptrol' | '--user start apptrol') exit 0 ;;
 '--user cat apptrol') cat "${APPTROL_TEST_UNIT_FILE:?}" ;;
@@ -1198,6 +1219,395 @@ func TestReleaseHelperCheckVerifiesTheJournalWindow(t *testing.T) {
 	}
 }
 
+// TestReleaseHelperCheckAssertsValuesAndOrder checks the opt-in assertions
+// of check (ADR 0031): --expect-stream/sink/source-volume and -mute,
+// --expect-status and --expect-order let the helper fail a step itself
+// instead of leaving the comparison to the tester's eye. Every assertion
+// targets only the synthetic stream, sink or source it names, fails on
+// wrong, missing, malformed or ambiguous evidence, and prints the expected
+// and the observed value only — never a live log. The volume tolerance is
+// in percentage points of the volume pactl shows; --expect-status compares
+// the whole StatusText (SVC-13), not just the version prefix.
+func TestReleaseHelperCheckAssertsValuesAndOrder(t *testing.T) {
+	const status = "v9.9.9-test · 2 apps, 1 input, 1 controller"
+	for _, tc := range []struct {
+		name       string
+		journal    string // "" keeps the default window
+		sinkInputs string // "" keeps the stub's default stream data
+		overrides  map[string]string
+		tweak      func(t *testing.T, e *scriptEnv)
+		args       []string
+		want       []string
+		code       int
+	}{
+		{
+			name: "a stream volume inside the tolerance",
+			args: []string{"--expect-stream-volume", toneA + "=95%±10"},
+			want: []string{"PASS expect-volume stream " + toneA + ": got 100%, expected 95%±10"},
+		},
+		{
+			name: "a wrong stream volume",
+			args: []string{"--expect-stream-volume", toneA + "=50%"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": got 100%, expected 50%"},
+			code: 1,
+		},
+		{
+			name: "a stream volume just outside the tolerance",
+			args: []string{"--expect-stream-volume", toneA + "=95%±4"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": got 100%, expected 95%±4"},
+			code: 1,
+		},
+		{
+			name: "a stream that is not playing",
+			args: []string{"--expect-stream-volume", "not-there=50%"},
+			want: []string{"FAIL expect-volume stream not-there: no sink input with application.name = \"not-there\""},
+			code: 1,
+		},
+		{
+			name: "the stream mute as expected",
+			args: []string{"--expect-stream-mute", toneA + "=no"},
+			want: []string{"PASS expect-mute stream " + toneA + ": got no, expected no"},
+		},
+		{
+			name: "a wrong stream mute",
+			args: []string{"--expect-stream-mute", toneA + "=yes"},
+			want: []string{"FAIL expect-mute stream " + toneA + ": got no, expected yes"},
+			code: 1,
+		},
+		{
+			name: "the sink volume exactly",
+			args: []string{"--expect-sink-volume", "apptrol-test-mic-sink=100%"},
+			want: []string{"PASS expect-volume sink apptrol-test-mic-sink: got 100%, expected 100%"},
+		},
+		{
+			name: "a wrong sink volume",
+			args: []string{"--expect-sink-volume", "apptrol-test-mic-sink=50%"},
+			want: []string{"FAIL expect-volume sink apptrol-test-mic-sink: got 100%, expected 50%"},
+			code: 1,
+		},
+		{
+			name: "a wrong sink mute",
+			args: []string{"--expect-sink-mute", "apptrol-test-mic-sink=yes"},
+			want: []string{"FAIL expect-mute sink apptrol-test-mic-sink: got no, expected yes"},
+			code: 1,
+		},
+		{
+			name: "the source volume exactly",
+			args: []string{"--expect-source-volume", "apptrol-test-mic=50%"},
+			want: []string{"PASS expect-volume source apptrol-test-mic: got 50%, expected 50%"},
+		},
+		{
+			name: "a wrong source volume",
+			args: []string{"--expect-source-volume", "apptrol-test-mic=100%"},
+			want: []string{"FAIL expect-volume source apptrol-test-mic: got 50%, expected 100%"},
+			code: 1,
+		},
+		{
+			name: "the source mute as expected",
+			args: []string{"--expect-source-mute", "apptrol-test-mic=yes"},
+			want: []string{"PASS expect-mute source apptrol-test-mic: got yes, expected yes"},
+		},
+		{
+			name: "a wrong source mute",
+			args: []string{"--expect-source-mute", "apptrol-test-mic=no"},
+			want: []string{"FAIL expect-mute source apptrol-test-mic: got yes, expected no"},
+			code: 1,
+		},
+		{
+			name: "the StatusText exactly",
+			args: []string{"--expect-status", status},
+			want: []string{"PASS expect-status: matches: " + status},
+		},
+		{
+			name: "a wrong StatusText",
+			args: []string{"--expect-status", "v9.9.9-test · 1 app, 0 inputs"},
+			want: []string{"FAIL expect-status: got \"" + status + "\", expected \"v9.9.9-test · 1 app, 0 inputs\""},
+			code: 1,
+		},
+		{
+			name:  "the Status line fallback satisfies the exact assertion",
+			tweak: func(t *testing.T, e *scriptEnv) { e.write(t, e.statusText, "", 0o644) },
+			args:  []string{"--expect-status", status},
+			want:  []string{"PASS expect-status: matches: " + status},
+		},
+		{
+			name: "no Status line at all",
+			tweak: func(t *testing.T, e *scriptEnv) {
+				e.write(t, e.statusText, "", 0o644)
+				e.write(t, e.serviceStatus, "● apptrol.service\n   Active: active (running)\nDec 15 10:00:00 host apptrol[42]: INFO output matched apptrol.device.description=\"USB Headset\"\n", 0o644)
+			},
+			args: []string{"--expect-status", status},
+			want: []string{"FAIL expect-status: the service shows no Status line"},
+			code: 1,
+		},
+		{
+			name:      "systemctl cannot show the service",
+			overrides: map[string]string{"APPTROL_TEST_SYSTEMCTL_FAIL": "1"},
+			args:      []string{"--expect-status", status},
+			want:      []string{"FAIL expect-status: systemctl cannot show the service"},
+			code:      1,
+		},
+		{
+			name: "records in the given order",
+			args: []string{"--expect-order", "Apptrol starting", "--expect-order", "slider moved"},
+			want: []string{
+				"PASS expect-order: step 1 of 2 matched: Apptrol starting",
+				"PASS expect-order: step 2 of 2 matched after step 1: slider moved",
+			},
+		},
+		{
+			name: "records in the wrong order",
+			args: []string{"--expect-order", "slider moved", "--expect-order", "Apptrol starting"},
+			want: []string{
+				"PASS expect-order: step 1 of 2 matched: slider moved",
+				"FAIL expect-order: step 2 of 2 has no record after the one for step 1: Apptrol starting",
+			},
+			code: 1,
+		},
+		{
+			name: "a record missing altogether",
+			args: []string{"--expect-order", "never-logged"},
+			want: []string{"FAIL expect-order: step 1 of 1 is not in the journal: never-logged"},
+			code: 1,
+		},
+		{
+			name: "a later step is skipped after a failed one",
+			args: []string{"--expect-order", "never-logged", "--expect-order", "slider moved"},
+			want: []string{
+				"FAIL expect-order: step 1 of 2 is not in the journal: never-logged",
+				"SKIP expect-order: step 2 of 2 needs the preceding record: slider moved",
+			},
+			code: 1,
+		},
+		{
+			name:    "one record cannot satisfy two steps",
+			journal: "2026-12-15T10:00:01Z apptrol[4242]: slider moved\n",
+			args:    []string{"--expect-order", "slider moved", "--expect-order", "slider moved"},
+			want: []string{
+				"PASS expect-order: step 1 of 2 matched: slider moved",
+				"FAIL expect-order: step 2 of 2 has no record after the one for step 1: slider moved",
+			},
+			code: 1,
+		},
+		{
+			name:    "end of journal is not a blank record",
+			journal: "2026-12-15T10:00:01Z apptrol[4242]: slider moved\n",
+			args:    []string{"--expect-order", "slider moved", "--expect-order", "^$"},
+			want: []string{
+				"PASS expect-order: step 1 of 2 matched: slider moved",
+				"FAIL expect-order: step 2 of 2 has no record after the one for step 1: ^$",
+			},
+			code: 1,
+		},
+		{
+			name: "channels that disagree fail rather than average",
+			sinkInputs: "Sink Input #97\n" +
+				"\tDriver: PipeWire\n" +
+				"\tVolume: front-left: 39322 /  60%, front-right: 45875 /  70%\n" +
+				"\tMute: no\n" +
+				"\tCorked: no\n" +
+				"\tapplication.name = \"" + toneA + "\"\n",
+			args: []string{"--expect-stream-volume", toneA + "=65%±5"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": the channels disagree: 60%, 70%"},
+			code: 1,
+		},
+		{
+			name: "a volume without a percent",
+			sinkInputs: "Sink Input #97\n" +
+				"\tDriver: PipeWire\n" +
+				"\tVolume: front-left: 65536\n" +
+				"\tMute: no\n" +
+				"\tCorked: no\n" +
+				"\tapplication.name = \"" + toneA + "\"\n",
+			args: []string{"--expect-stream-volume", toneA + "=100%"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": expected one Volume line with a percent for each channel"},
+			code: 1,
+		},
+		{
+			name: "a percent in stream metadata is not the volume",
+			sinkInputs: "Sink Input #97\n" +
+				"\tVolume: front-left: 65536\n" +
+				"\tapplication.name = \"" + toneA + "\"\n" +
+				"\tmedia.name = \"Test tone 100%\"\n",
+			args: []string{"--expect-stream-volume", toneA + "=100%"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": expected one Volume line with a percent for each channel"},
+			code: 1,
+		},
+		{
+			name: "two streams with one name are ambiguous",
+			sinkInputs: "Sink Input #97\n\tMute: no\n\tapplication.name = \"" + toneA + "\"\n\n" +
+				"Sink Input #98\n\tMute: yes\n\tapplication.name = \"" + toneA + "\"\n",
+			args: []string{"--expect-stream-mute", toneA + "=no"},
+			want: []string{"FAIL expect-mute stream " + toneA + ": more than one sink input with this application.name"},
+			code: 1,
+		},
+		{
+			name: "a Mute line that is neither yes nor no",
+			sinkInputs: "Sink Input #97\n" +
+				"\tDriver: PipeWire\n" +
+				"\tVolume: front-left: 65536 / 100%\n" +
+				"\tMute: maybe\n" +
+				"\tCorked: no\n" +
+				"\tapplication.name = \"" + toneA + "\"\n",
+			args: []string{"--expect-stream-mute", toneA + "=no"},
+			want: []string{"FAIL expect-mute stream " + toneA + ": the Mute line is neither yes nor no: maybe"},
+			code: 1,
+		},
+		{
+			name:      "a sink volume without a percent",
+			overrides: map[string]string{"APPTROL_TEST_SINK_VOLUME_ANSWER": "Volume: front-left: 65536\n"},
+			args:      []string{"--expect-sink-volume", "apptrol-test-mic-sink=100%"},
+			want:      []string{"FAIL expect-volume sink apptrol-test-mic-sink: expected one Volume line with a percent for each channel"},
+			code:      1,
+		},
+		{
+			name:      "a sink without any Mute line",
+			overrides: map[string]string{"APPTROL_TEST_SINK_MUTE_ANSWER": "no Mute here\n"},
+			args:      []string{"--expect-sink-mute", "apptrol-test-mic-sink=no"},
+			want:      []string{"FAIL expect-mute sink apptrol-test-mic-sink: there is no Mute line"},
+			code:      1,
+		},
+		{
+			name:      "conflicting mute lines",
+			overrides: map[string]string{"APPTROL_TEST_SINK_MUTE_ANSWER": "Mute: no\nMute: yes\n"},
+			args:      []string{"--expect-sink-mute", "apptrol-test-mic-sink=no"},
+			want:      []string{"FAIL expect-mute sink apptrol-test-mic-sink: more than one Mute line"},
+			code:      1,
+		},
+		{
+			name:      "a decimal at the tolerance boundary",
+			overrides: map[string]string{"APPTROL_TEST_SINK_VOLUME_ANSWER": "Volume: front-left: 49349 / 75.3% / -7.39 dB\n"},
+			args:      []string{"--expect-sink-volume", "apptrol-test-mic-sink=75.1%±0.2"},
+			want:      []string{"PASS expect-volume sink apptrol-test-mic-sink: got 75.3%, expected 75.1%±0.2"},
+		},
+		{
+			name:      "pactl cannot answer the volume",
+			overrides: map[string]string{"APPTROL_TEST_PACTL_FAIL": "get-sink-volume"},
+			args:      []string{"--expect-sink-volume", "apptrol-test-mic-sink=100%"},
+			want:      []string{"FAIL expect-volume sink apptrol-test-mic-sink: pactl get-sink-volume failed"},
+			code:      1,
+		},
+		{
+			name:      "pactl cannot list the sink inputs",
+			overrides: map[string]string{"APPTROL_TEST_PACTL_FAIL": "list"},
+			args:      []string{"--expect-stream-volume", toneA + "=100%"},
+			want:      []string{"FAIL expect-volume stream " + toneA + ": pactl could not list sink inputs"},
+			code:      1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newScriptEnv(t)
+			if tc.journal != "" {
+				e.write(t, e.journalFile, tc.journal, 0o644)
+			}
+			if tc.sinkInputs != "" {
+				e.write(t, e.sinkInputs, tc.sinkInputs, 0o644)
+			}
+			for key, value := range tc.overrides {
+				e.set(key, value)
+			}
+			if tc.tweak != nil {
+				tc.tweak(t, e)
+			}
+			out, code := e.run(t, "release-helper.sh", append([]string{"check", "--since", "cursor-1"}, tc.args...)...)
+			if code != tc.code {
+				t.Errorf("check exited %d, want %d:\n%s", code, tc.code, out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("check output lacks %q:\n%s", want, out)
+				}
+			}
+			if !strings.Contains(out, "SUMMARY: ") {
+				t.Errorf("check output has no summary:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestReleaseHelperCheckReusesTheEvidenceData proves the assertions share
+// the pactl answers the evidence flags read: every question is asked once
+// per run, so an assertion and the evidence line of the same target can
+// never disagree about the live state.
+func TestReleaseHelperCheckReusesTheEvidenceData(t *testing.T) {
+	e := newScriptEnv(t)
+	out, code := e.run(t, "release-helper.sh", "check", "--since", "cursor-1",
+		"--stream", toneA,
+		"--expect-stream-volume", toneA+"=100%",
+		"--expect-stream-mute", toneA+"=no",
+		"--sink", "apptrol-test-mic-sink",
+		"--expect-sink-volume", "apptrol-test-mic-sink=100%",
+		"--expect-sink-mute", "apptrol-test-mic-sink=no",
+		"--source", "apptrol-test-mic",
+		"--expect-source-volume", "apptrol-test-mic=50%",
+		"--expect-source-mute", "apptrol-test-mic=yes")
+	if code != 0 {
+		t.Fatalf("check exited %d:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"PASS expect-volume stream " + toneA + ": got 100%, expected 100%",
+		"PASS expect-mute stream " + toneA + ": got no, expected no",
+		"PASS expect-volume sink apptrol-test-mic-sink: got 100%, expected 100%",
+		"PASS expect-mute sink apptrol-test-mic-sink: got no, expected no",
+		"PASS expect-volume source apptrol-test-mic: got 50%, expected 50%",
+		"PASS expect-mute source apptrol-test-mic: got yes, expected yes",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check output lacks %q:\n%s", want, out)
+		}
+	}
+	pactl := e.read(t, e.pactlLog)
+	for _, question := range []string{
+		"pactl list sink-inputs",
+		"pactl get-sink-volume apptrol-test-mic-sink",
+		"pactl get-sink-mute apptrol-test-mic-sink",
+		"pactl get-default-sink",
+		"pactl get-source-volume apptrol-test-mic",
+		"pactl get-source-mute apptrol-test-mic",
+		"pactl get-default-source",
+	} {
+		if n := strings.Count(pactl, question+"\n"); n != 1 {
+			t.Errorf("pactl was asked %q %d times, want once:\n%s", question, n, pactl)
+		}
+	}
+}
+
+// TestHW08_ReleaseCheckRequiresRealControllerRecords (HW-08, ADR 0031)
+// runs the case's exact patterns against both journald formats.
+func TestHW08_ReleaseCheckRequiresRealControllerRecords(t *testing.T) {
+	doc := string(readRepoFile(t, "docs", "testing", "cases", "hw.md"))
+	patterns := regexp.MustCompile("--expect-order '([^']+)'").FindAllStringSubmatch(doc, -1)
+	if len(patterns) != 2 {
+		t.Fatalf("the case has %d ordered patterns, want 2", len(patterns))
+	}
+	const header = "2026-12-15T10:00:02Z host apptrol[4242]: "
+	const device = " apptrol.controller.device=apptrol-test-controller\n"
+	const disconnected = "controller disconnected"
+	const connected = "controller connected"
+	for _, tc := range []struct {
+		name, journal string
+		code          int
+	}{
+		{"text records", header + "INFO " + disconnected + device + header + "INFO " + connected + device, 0},
+		{"logfmt records", header + "level=info msg=\"" + disconnected + "\"" + device +
+			header + "time=2026-12-15T10:00:02Z level=info msg=\"" + connected + "\"" + device, 0},
+		{"embedded text", header + "INFO configuration reloaded detail=\"" + header + "INFO " +
+			disconnected + strings.TrimSuffix(device, "\n") + "\"\n" + header + "INFO " + connected + device, 1},
+		{"message-like attribute", header + "level=info msg=\"configuration reloaded\" detail=msg=\"" +
+			disconnected + "\"" + device + header + "INFO " + connected + device, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newScriptEnv(t)
+			e.write(t, e.journalFile, tc.journal, 0o644)
+			out, code := e.run(t, "release-helper.sh", "check", "--since", "cursor-1",
+				"--expect-order", patterns[0][1], "--expect-order", patterns[1][1])
+			if code != tc.code {
+				t.Errorf("check exited %d, want %d:\n%s", code, tc.code, out)
+			}
+		})
+	}
+}
+
 // TestReleaseHelperCaseChecksAnchorTheFullMessage runs the documented release
 // checks of the three case files (#342, ADR 0031) — with the argument
 // grouping their commands quote, --allow-errors included — against fake
@@ -1610,6 +2020,24 @@ func TestReleaseHelperUsage(t *testing.T) {
 		{"check", "--stream"},
 		{"check", "--sink"},
 		{"check", "--source"},
+		{"check", "--expect-status"},
+		{"check", "--expect-status", ""},
+		{"check", "--since", "cursor-1", "--expect-status", "wrong", "--expect-status", "v9.9.9-test · 2 apps, 1 input, 1 controller"},
+		{"check", "--expect-order"},
+		{"check", "--since", "cursor-1", "--expect-order", "["},
+		{"check", "--since", "cursor-1", "--forbid-log", "["},
+		{"check", "--expect-stream-volume"},
+		{"check", "--expect-stream-volume", "apptrol-test-a=65"},
+		{"check", "--expect-stream-volume", "apptrol-test-a=-5%"},
+		{"check", "--expect-stream-volume", "=65%"},
+		{"check", "--expect-stream-volume", "two words=65%"},
+		{"check", "--expect-stream-volume", "apptrol-test-a=65%x"},
+		{"check", "--expect-stream-volume", "apptrol-test-a=65%±"},
+		{"check", "--expect-stream-mute", "apptrol-test-a=maybe"},
+		{"check", "--expect-sink-volume", "apptrol-test-mic-sink=abc%"},
+		{"check", "--expect-sink-mute"},
+		{"check", "--expect-source-volume", "apptrol-test-mic"},
+		{"check", "--expect-source-mute", "apptrol-test-mic"},
 	} {
 		out, code := e.run(t, "release-helper.sh", args...)
 		if code != 2 {
@@ -1631,7 +2059,8 @@ func TestReleaseHelperCheckJournalFailureAndMissingStatus(t *testing.T) {
 	e.write(t, e.serviceStatus, "● apptrol.service\n   Active: active (running)\nDec 15 10:00:00 host apptrol[42]: INFO output matched apptrol.device.description=\"USB Headset\"\n", 0o644)
 
 	out, code := e.run(t, "release-helper.sh", "check", "--since", "cursor-1",
-		"--expect-log", "anything", "--forbid-log", "bad", "--status")
+		"--expect-log", "anything", "--forbid-log", "bad",
+		"--expect-order", "ordered", "--status")
 	if code == 0 {
 		t.Fatalf("expected failure when journalctl fails and Status line is missing:\n%s", out)
 	}
@@ -1640,6 +2069,7 @@ func TestReleaseHelperCheckJournalFailureAndMissingStatus(t *testing.T) {
 		"SKIP errors:",
 		"SKIP expect-log:",
 		"SKIP forbid-log:",
+		"SKIP expect-order: journal was not read: ordered",
 		"FAIL status: the service shows no Status line",
 	} {
 		if !strings.Contains(out, want) {

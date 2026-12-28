@@ -449,6 +449,33 @@ slider8 = "mic2"
 	}
 }
 
+// Overlapping match lists in the active layout warn in `apptrol check` too,
+// naming both apps and the one that gets the streams (CFG-12, TC-CFG-010).
+func TestCFG12_CheckWarnsAboutOverlappingMatchLists(t *testing.T) {
+	// No apps installed, whatever the machine has (LAUNCH-10).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	path := writeConfig(t, `
+[apps.browser]
+match = ["firefox"]
+
+[apps.fire]
+match = ["fire"]
+
+[layouts.default]
+slider2 = "browser"
+knob1   = "fire"
+`)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("code = %d, stderr = %s; want a valid file with no error", code, &stderr)
+	}
+	want := `warning: apps "browser" (slider2) and "fire" (knob1) can match the same streams ("fire" is part of "firefox"); those go to "browser" on slider2`
+	if got := strings.Count(stdout.String(), want); got != 1 {
+		t.Errorf("stdout has %d overlap warnings, want 1:\n%s", got, &stdout)
+	}
+}
+
 // Ctrl-C during `apptrol list` (or a list section) exits quietly with status
 // 130 on context.Canceled without printing an error (CFG-10, #338).
 func TestCFG10_ListCanceledExitsQuietlyWith130(t *testing.T) {

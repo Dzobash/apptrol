@@ -157,8 +157,9 @@ Automated: `TestCFG20_OutputsLoadWithEitherSelector` in `internal/config/outputs
 `TestCFG20_CheckShowsOutputSelectors` in `cmd/apptrol/main_test.go`, and
 `TestCFG20_InvalidOutputReloadKeepsConfiguration` in `internal/service/service_test.go`
 cover parsing, `apptrol check` formatting and invalid-output reload retention on inline
-configurations. The installed-binary `apptrol check` step is also covered by
-`release-helper.sh preflight` (see [journeys.md](../journeys.md) Pass 0). This case checks
+configurations. `release-helper.sh preflight` checks that the installed command
+accepts the configuration. Check the exact selectors, cap and reload from the
+installed candidate using the steps above. This case checks
 parsing, check and reload only, without moving output controls. Output volume is covered
 by [TC-OUT-003](out.md); following the default output by [TC-OUT-008](out.md).
 
@@ -204,9 +205,10 @@ Was: H-21
 
 Test: `TestCFG12_OverlapWarnings` in `internal/config/maxvolume_test.go` (two apps whose
 match lists overlap — `"fire"` and `"firefox"` — warn with both apps named and which one
-gets the streams, for apps, inputs and knobs alike), and `TestCFG11_Check` in
-`cmd/apptrol/main_test.go` for the `apptrol check` output that prints the warnings
-(`make check`).
+gets the streams, for apps, inputs and knobs alike). In `cmd/apptrol/main_test.go`,
+`TestCFG12_CheckWarnsAboutOverlappingMatchLists` checks that `apptrol check` accepts
+the file and prints one overlap warning naming the two apps and the winning control.
+Both run with `make check`.
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
