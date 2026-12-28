@@ -788,28 +788,32 @@ type rejectedOpen struct {
 
 // gateMicOpens gates deliberate microphone opens on a direct M-on write ahead of
 // the frame while the controller is connected and owned (LED-14, ADR 0054 section 4).
-// Unplug errors are not LED faults: they stop the gate and let the event proceed as
-// for a disconnected controller.
-func (s *service) gateMicOpens(ev mixer.Event) []rejectedOpen {
+// It reports the columns whose write failed with an ordinary error, and whether a
+// write reported the controller unplugged. An unplug error is no LED fault: once
+// one is seen, no further direct write is made in this attempt and the ordinary
+// rejections collected before it are kept — the caller drops a deliberate opening
+// M press, while a cough S release and the unplugged columns of a reload proceed
+// as for a disconnected controller.
+func (s *service) gateMicOpens(ev mixer.Event) (rejected []rejectedOpen, unplug bool) {
 	if !s.connected || s.released {
-		return nil
+		return nil, false
 	}
 	opens := s.m.MicOpens(ev)
 	if len(opens) == 0 {
-		return nil
+		return nil, false
 	}
-	var rejected []rejectedOpen
 	for _, led := range opens {
 		err := s.leds.WriteOn(led)
 		switch {
 		case err == nil:
 		case rawmidi.IsUnplug(err):
-			return nil
+			// The controller is gone; a ControllerDisconnected is on its way.
+			return rejected, true
 		default:
 			rejected = append(rejected, rejectedOpen{led: led, err: err})
 		}
 	}
-	return rejected
+	return rejected, false
 }
 
 // logRejectedMicOpen logs one warning for a microphone open that was rejected because
@@ -846,7 +850,15 @@ func (s *service) handle(ev mixer.Event) bool {
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
 		s.suspendLEDs()
 	}
-	rejected := s.gateMicOpens(ev)
+	rejected, unplug := s.gateMicOpens(ev)
+	// An unplug error on the direct M-on write of a deliberate opening M press
+	// drops the press and keeps the microphone muted: the controller is gone, so
+	// the press must not reach the mixer — no saved mute, no LED write fault, no
+	// warning and no rejection feedback. The mixer's state is untouched, so
+	// nothing else of this turn changes either (LED-14, ADR 0054 section 4).
+	if _, press := ev.(mixer.ButtonPressed); press && unplug {
+		return false
+	}
 	var actions []mixer.Action
 	if len(rejected) > 0 {
 		rejectedLEDs := make([]mixer.LED, len(rejected))
