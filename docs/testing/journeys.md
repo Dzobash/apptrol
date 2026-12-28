@@ -31,28 +31,41 @@ the run record's *Scope* row says which. `Scope: dev-tooling` cases
 [TC-QA-009](cases/qa.md#tc-qa-009--opencode-applies-the-repositorys-permission-file))
 run only when their listed trigger files changed since the last release.
 
-## Pass 0 — Automated pre-flight (zero hardware)
+## Pass 0 — Automated evidence and pre-flight (zero hardware)
 
-Run before touching the controller. Every line of output is `PASS`/`FAIL`/`SKIP` plus a
-`SUMMARY` to quote in the run record.
+Collect evidence for the selected cases before touching the controller. Record the
+command or CI job, full candidate SHA, and result. Use the case files' test names
+to identify the evidence. See [Recording automated evidence](how-to-run-release-tests.md#recording-automated-evidence)
+for what to do when a required check did not run.
 
-```bash
-docs/testing/release-helper.sh preflight [--deb <path to the candidate .deb>]
-make test-systemd
-make test-install
-make test-launcher
-```
-
-| Case | What the pass covers |
-|---|---|
-| [TC-SVC-002](cases/svc.md#tc-svc-002--the-unit-has-apptrols-summary-as-its-title-and-still-starts-at-once) | The unit's title, `Type=simple`, `NotifyAccess=main`, the AppStream summary — also automated by `preflight` and `TestSVC13_UnitTitleIsTheAppStreamSummary` |
-| [TC-CFG-008](cases/cfg.md#tc-cfg-008--output-selectors-appear-in-the-installed-command) (CLI part) | The installed `apptrol check` — also run by `preflight` |
-| [TC-NFR-001](cases/nfr.md#tc-nfr-001--the-debian-package-includes-descriptive-text-copyright-and-licenses) (non-GUI part) | lintian, `copyright`, `THIRD_PARTY_LICENSES` — automated by `preflight --deb` |
-| [TC-QA-003](cases/qa.md#tc-qa-003--rootless-systemd-reports-each-status-transition) | `make test-systemd` (and `make container-run RECIPE=sample`) |
-| [TC-QA-004](cases/qa.md#tc-qa-004--the-packages-install-with-apt-and-dnf-and-start-with-the-status-line) | `make test-install` after `make snapshot` |
-
-`make test-launcher` needs the tester's own systemd user manager; it starts only
-harmless test units.
+- [ ] **Local source tests** — `make check` includes the ordinary Go tests. Record
+  cases such as [TC-INPUT-004 and TC-INPUT-006](cases/input.md),
+  [TC-OUT-004](cases/out.md#tc-out-004--several-matching-outputs-the-first-by-name-with-a-warning)
+  and the unit-test portions of the D-Bus cases below.
+- [ ] **Private D-Bus tests** — `make test-desktop` checks TC-MEDIA-004 and
+  TC-MEDIA-005 and the D-Bus portions of TC-MEDIA-007, TC-MEDIA-008, TC-LAUNCH-003
+  and TC-OSD-005. It also exercises tray watchers and fake logind. Check the real
+  tray icons, notifications and lock screen in their manual passes.
+- [ ] **CI evidence** — A Test job on the exact candidate SHA can supply both the
+  ordinary Go test and private D-Bus results above, plus the headless PipeWire
+  tests. Check that the relevant tests ran. Record Packaging and Systemd in
+  containers evidence separately.
+- [ ] **Rootless containers** — `make test-systemd` checks Status and limits for
+  [TC-QA-003](cases/qa.md#tc-qa-003--rootless-systemd-reports-each-status-transition);
+  run its sample recipe and check its audit and cleanup steps as listed in the case.
+  `make snapshot` followed by `make test-install` checks apt, dnf and the installed
+  Status lines for [TC-QA-004](cases/qa.md#tc-qa-004--the-packages-install-with-apt-and-dnf-and-start-with-the-status-line).
+  Record each distro's result and follow the case for the package rejection checks.
+  The install target uses snapshots built from that checkout's commit.
+- [ ] **Installed-candidate preflight** — Run `docs/testing/release-helper.sh preflight`
+  with `--deb <path>` if testing a Debian package. Record the `SUMMARY` and relevant
+  `PASS`, `FAIL` or `SKIP` lines. It supplies evidence for parts of
+  [TC-SVC-002](cases/svc.md#tc-svc-002--the-unit-has-apptrols-summary-as-its-title-and-still-starts-at-once),
+  [TC-CFG-008](cases/cfg.md#tc-cfg-008--output-selectors-appear-in-the-installed-command)
+  and [TC-NFR-001](cases/nfr.md#tc-nfr-001--the-debian-package-includes-descriptive-text-copyright-and-licenses).
+  See [Preflight boundaries](how-to-run-release-tests.md#preflight-boundaries).
+- [ ] **Real launcher integration** — Record its result during [Pass 4](#pass-4--one-combined-session-pass-status-launchers-lock-screen-suspend--switch-user)
+  on every release run, including PATCH runs with no other selected Pass 4 cases.
 
 ## Pass 1 — Controller, core audio, mute, solo, state & mic
 
@@ -74,9 +87,8 @@ instead of re-applying the fixture.
 | 11 | [TC-CFG-003](cases/cfg.md#tc-cfg-003--an-input-in-its-own-table-loads-without-a-warning) | `full-layout` |
 | 12 | [TC-CFG-008](cases/cfg.md#tc-cfg-008--output-selectors-appear-in-the-installed-command) (live part) | `outputs-table` |
 | 13 | [TC-INPUT-003](cases/input.md#tc-input-003--microphone-column-leds-mute-cough-hold-to-talk-talk-over-and-unplug-safety) | `full-layout --tone both` |
-| 14 | [TC-INPUT-004](cases/input.md#tc-input-004--talk-over-leaves-a-stream-turned-down-elsewhere-at-its-lower-volume) | `full-layout --tone both` |
-| 15 | [TC-INPUT-001](cases/input.md#tc-input-001--default-microphone-saved-mute-cough-and-ownership) | `input-default` |
-| 16 | [TC-INPUT-002](cases/input.md#tc-input-002--a-held-m-cannot-open-the-new-default-microphone) | `input-default-hold --tone a` |
+| 14 | [TC-INPUT-001](cases/input.md#tc-input-001--default-microphone-saved-mute-cough-and-ownership) | `input-default` |
+| 15 | [TC-INPUT-002](cases/input.md#tc-input-002--a-held-m-cannot-open-the-new-default-microphone) | `input-default-hold --tone a` |
 
 ## Pass 2 — Outputs (virtual, then real speakers/headphones)
 
@@ -87,13 +99,12 @@ last, with its hearing-safety setup.
 | Order | Case | Fixture |
 |---|---|---|
 | 1 | [TC-OUT-003](cases/out.md#tc-out-003--the-first-matching-control-owns-an-output) | `output-fixed` |
-| 2 | [TC-OUT-004](cases/out.md#tc-out-004--several-matching-outputs-the-first-by-name-with-a-warning) | `output-fixed` |
-| 3 | [TC-OUT-006](cases/out.md#tc-out-006--output-mute-outside-changes-and-saved-state) | `output-fixed`, `output-mute` |
-| 4 | [TC-OUT-007](cases/out.md#tc-out-007--ms-led-on-an-output-column-s-does-nothing) | `output-fixed` |
-| 5 | [TC-OUT-008](cases/out.md#tc-out-008--the-default-output-is-followed-an-overlap-goes-to-the-first-control) | `output-default` |
-| 6 | [TC-OUT-009](cases/out.md#tc-out-009--a-new-output-that-becomes-the-default-at-once-headphones-plugged-in) | `output-default-plug` |
-| 7 | [TC-OUT-010](cases/out.md#tc-out-010--output-volume-keeps-channel-balance) | `output-balance` |
-| 8 | [TC-OUT-011](cases/out.md#tc-out-011--real-speakers-and-headphones-a-listening-pass-on-the-output-controls) | `outputs-table` + your real outputs |
+| 2 | [TC-OUT-006](cases/out.md#tc-out-006--output-mute-outside-changes-and-saved-state) | `output-fixed`, `output-mute` |
+| 3 | [TC-OUT-007](cases/out.md#tc-out-007--ms-led-on-an-output-column-s-does-nothing) | `output-fixed` |
+| 4 | [TC-OUT-008](cases/out.md#tc-out-008--the-default-output-is-followed-an-overlap-goes-to-the-first-control) | `output-default` |
+| 5 | [TC-OUT-009](cases/out.md#tc-out-009--a-new-output-that-becomes-the-default-at-once-headphones-plugged-in) | `output-default-plug` |
+| 6 | [TC-OUT-010](cases/out.md#tc-out-010--output-volume-keeps-channel-balance) | `output-balance` |
+| 7 | [TC-OUT-011](cases/out.md#tc-out-011--real-speakers-and-headphones-a-listening-pass-on-the-output-controls) | `outputs-table` + your real outputs |
 
 ## Pass 3 — Media players & Phase 1.7 LEDs and on-screen display
 
@@ -120,6 +131,11 @@ need no media player; they run on their fixtures as listed.
 Everything that needs the session, the lock screen, suspend or a second user, in one go,
 so the second-user *Switch user* round-trip happens once per run (plus one quick
 cancel-back check for `at_login_screen = "release"`).
+
+- [ ] **Real launcher integration (live)** — Run `make test-launcher` using the
+  tester's systemd user manager. Agents need the owner's live-setup grant. Record
+  the result separately from TC-LAUNCH-005 and TC-LAUNCH-006. The target starts and
+  removes harmless test units and checks LAUNCH-04, LAUNCH-07 and LAUNCH-11.
 
 | Order | Case | Fixture / session |
 |---|---|---|

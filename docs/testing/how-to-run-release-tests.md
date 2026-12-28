@@ -88,6 +88,45 @@ v0.2.2:  CFG-06 HW-08 INPUT-03 MEDIA-01 MUTE-07 SVC-11
            → 7 consolidated cases (Was: H-01 H-15 H-20 H-22 H-29 H-37 H-40 H-47) + remaining smoke = 9 cases
 ```
 
+## Recording automated evidence
+
+Use [Pass 0](journeys.md#pass-0--automated-evidence-and-pre-flight-zero-hardware)
+to map the selected cases to the checks that ran. For each result, record the
+command or CI job link and the full SHA actually tested. Source and container
+checks must use a clean checkout of the candidate. For installed checks, verify
+the binary, service and package version in use.
+
+`make check` alone leaves integration tests off. CI's Test jobs enable private
+D-Bus and headless PipeWire. Only reuse CI evidence from the candidate's exact
+SHA if the relevant tests ran. Always record the live launcher result separately.
+
+Mark missing or skipped evidence `NOT RUN` with its reason. If a case needs
+that evidence, mark the case `Blocked`. For mixed cases, record the automated
+result and the remaining hands-on observations. Keep prior run records as they are.
+
+### Preflight boundaries
+
+- **TC-SVC-002:** preflight checks the installed unit description, `Type=simple`,
+  `NotifyAccess=main`, AppStream summary, active service and Status line. The case's
+  `Documentation=` and restart-returns-at-once observations remain manual;
+  `TestSVC13_UnitTitleIsTheAppStreamSummary` is separate `make check` evidence.
+- **TC-CFG-008:** preflight's `check` only establishes that the installed
+  `apptrol check` accepts the configuration (exit status 0). It does not verify the exact
+  `output: device = "default"`, `output: apptrol-test-mic-sink` and `max 80 %` output,
+  or the reload step. `TestCFG20_CheckShowsOutputSelectors` covers formatting in
+  `make check`; the installed candidate's exact output and reload still need their
+  case evidence.
+- **TC-NFR-001:** preflight `--deb` fails on lintian `E:`/`I:` tags and copyright
+  tags (`no-copyright-file`, `*-dep5-copyright`, `copyright-`), while other warnings
+  are non-gating but must be recorded; it suppresses `no-changelog` and
+  `statically-linked-binary`. CI Packaging instead uses `--fail-on error`, so `E:` tags
+  are gating there and `I:`/`W:` tags are printed. Preflight's copyright check
+  looks for DEP-5 `Format:`, `Files: *` and `License: MIT`; it does not replace reading
+  the installed holder/years, source URL and full MIT text, or the
+  `THIRD_PARTY_LICENSES` notices. CI Build's `make third-party-licenses` and the
+  packaging tests are separate exact-SHA evidence. The Discover observations remain
+  optional and manual.
+
 ## Running a case
 
 Run the cases in the passes of the [release runbook](journeys.md), which batches them so
@@ -104,10 +143,17 @@ you switch fixtures and users as few times as possible.
 
    The first time, it moves your `config.toml` and `state.json` aside; every fixture then
    starts with an empty saved state, a virtual microphone (`apptrol-test-mic`), and no
-   sound unless `--tone` asks for one. Pass 0 of the runbook runs
-   `docs/testing/release-helper.sh preflight [--deb <path>]` before you touch the
-   controller; around individual steps use `release-helper.sh mark` and
+   sound unless `--tone` asks for one. Pass 0 collects the automated evidence
+   before you touch the controller. Around individual steps use `release-helper.sh mark` and
    `release-helper.sh check …` (the case's `**Auto-check**` block names the exact flags).
+   The `--expect-…` flags compare the values and fail the step if they differ.
+   For example, `--expect-stream-volume 'apptrol-test-a=75%±2'` accepts 73–77 %
+   on all channels of the named test stream when they agree.
+   `--expect-sink-mute apptrol-test-mic-sink=yes` checks the muted test output,
+   and `--expect-status` compares the full Status text. Supply one
+   `--expect-order` per expected journal record, in the order they must appear.
+   Record only results from test fixtures and replace any identifying details
+   in the output with placeholders before saving the run record.
 2. **Do the case's `**Do**` steps**, then read its `**See & Hear**` expectations and its
    `**Auto-check**` output: one action per step, then what follows.
 3. **Write the result** in the run record: `Pass`, `Fail` or `Blocked`
