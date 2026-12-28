@@ -601,6 +601,50 @@ func TestLED13_TieFollowedByDisconnectEndsFault(t *testing.T) {
 	})
 }
 
+// An unplug error that lands together with the 2 s deadline neither publishes nor
+// clears the fault: the deadline stays readable, the event loop publishes the kept
+// deadline, and the following ControllerDisconnected ends the fault and shows the
+// missing controller (LED-13, OSD-31, TRAY-02, ADR 0054 section 1, owner's decision
+// of 2026-12-28).
+func TestLED13_TieWithUnplugErrorKeepsFaultUntilDisconnect(t *testing.T) {
+	for range tieRuns {
+		withTieHook(t, func(arm func(time.Time)) {
+			ledFaultTest(t, func(f *faultTest) {
+				// Open the fault with ordinary refused writes.
+				f.ctl.failWrites(refuse)
+				f.draw()
+				deadline := time.Now().Add(ledFaultDelay)
+				f.wait(1499 * time.Millisecond) // retries at 0.1, 0.3 and 0.7 s failed
+				f.want("before retry at 1.5 s", "none")
+
+				// The retry at 1.5 s ends in an unplug error, tied with the deadline.
+				f.ctl.failWrites(func(mixer.LED) error { return rawmidi.ErrNotConnected })
+				arm(deadline)
+				f.wait(600 * time.Millisecond) // retry at 1.5 s ties with deadline at 2 s
+
+				// The unplug error neither published nor cleared the fault: the deadline
+				// stayed readable and the event loop published it. Which select arm won
+				// in writeLED is random; both leave the deadline for the loop.
+				f.want("tie with unplug error, deadline kept", "led_output_failing", "led fault true")
+				if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
+					f.t.Errorf("tray = %+v, want the LED warning", st)
+				}
+
+				// The following ControllerDisconnected ends the fault and replaces the
+				// warning with the missing controller.
+				before := len(f.bus.(*aliveDesktop).trays())
+				f.send(mixer.ControllerDisconnected{})
+				f.want("the disconnect ends the fault", "controller_missing", "led fault false")
+				if got := f.bus.(*aliveDesktop).trays()[before:]; len(got) != 1 || got[0].Text != trayLineController {
+					f.t.Errorf("tray after disconnect = %+v, want one change to missing controller", got)
+				}
+				f.wait(10 * time.Second)
+				f.want("stays disconnected", "controller_missing")
+			})
+		})
+	}
+}
+
 // While the driver waits for its next retry, an event draws nothing. That is no sign of
 // recovery: neither before the 2 s nor after them (LED-13).
 func TestLED13_ASkippedDrawClearsNothing(t *testing.T) {

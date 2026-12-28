@@ -293,6 +293,15 @@ Apptrol knew, or said it too late. These details follow from the rules above:
   its whole 200 ms.
 - A service that breaks the specification and gives the id of a closed notification to
   another one can leave a name on the locked screen or hide a warning.
+- A problem that ends and comes back is a new occurrence with its own close state: the
+  user's close of the earlier occurrence does not suppress the new one. While the service
+  is busy and a close report races the answer, the occurrence the report names is the one
+  that counts; a report about an older occurrence never suppresses a newer one.
+- Apptrol's own closes of the shared problem box are counted (`ownCloses`) so that their
+  late reports do not dismiss a newer occurrence. If such a report never arrives, a later
+  `CloseNotification` call by another program on the same id can be counted as Apptrol's
+  own close report instead: the occurrence is then not marked as dismissed, and the problem
+  can be shown again although another program closed it.
 - If more than 64 notifications are reported closed while a warning's Notify is open, and
   the user's own close of it is an older one, the warning counts as visible: it can come
   back after a restart of the service, and the LED warning is not shown again on a rejected

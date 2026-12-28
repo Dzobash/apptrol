@@ -1196,8 +1196,10 @@ Not connected:
   shared problem box. Each holds what it should show, what it shows, and at most one open
   `Notify`. The shared problem box tracks each active problem by occurrence number. While a
   replacement is open, a close of the replaced id counts for the occurrence that was shown;
-  after the answer, a close of that id counts for the new occurrence, because D-Bus delivers
-  one sender's messages in order. `next` compares them and returns one command: show, replace
+  after the answer, a close of that id counts for the new occurrence. A service can report a
+  close before it answers the replacement, so the code remembers closes reported while a
+  Notify is open and decides when the answer arrives, not from message order (OSD-23,
+  ADR 0052 fourth box, rule 4). `next` compares them and returns one command: show, replace
   or close. It does no I/O (OSD-19, OSD-23, OSD-27).
 - **Checked twice:** the session chooses a command, prepares the whole call, and then
   chooses again. If the command is no longer the same, the call is not sent. After this

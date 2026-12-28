@@ -326,6 +326,11 @@ func (m *Mixer) applyReloadHeldAndMutes(a *actions, old map[Control]string, oldM
 	}
 }
 
+// cloneForReload copies the mixer for simulateReload. Every field that is
+// shared and not cloned — setup (until setSetup replaces its maps) and devices —
+// is read-only for the simulation: changing it in place would change the live
+// mixer. The remaining shared fields (stopping, defaultInput, front, released,
+// keptAtLogin) are value types and safe to copy.
 func (m *Mixer) cloneForReload() *Mixer {
 	sim := &Mixer{
 		setup:            m.setup,

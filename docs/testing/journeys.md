@@ -94,9 +94,11 @@ last, with its hearing-safety setup.
 | 7 | [TC-OUT-010](cases/out.md#tc-out-010--output-volume-keeps-channel-balance) | `output-balance` |
 | 8 | [TC-OUT-011](cases/out.md#tc-out-011--real-speakers-and-headphones-a-listening-pass-on-the-output-controls) | `outputs-table` + your real outputs |
 
-## Pass 3 — Media players & Phase 1.7 LEDs
+## Pass 3 — Media players & Phase 1.7 LEDs and on-screen display
 
-Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spotify, #67).
+The media-player cases need real players only: a browser, a music app, VLC/Elisa for volume
+steps (not Spotify, #67). The Phase 1.7 LED and on-screen-display cases need no media player;
+they run on their fixtures as listed.
 
 | Order | Case | Fixture |
 |---|---|---|

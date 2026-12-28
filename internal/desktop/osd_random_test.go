@@ -28,6 +28,13 @@ import (
 // time, those of the user too: also after the answer to a replacement that shows the same id
 // again. A call that starts a service can reach the second one instead of the first, and
 // strangers answer Apptrol's calls.
+//
+// What the model does not check: the occurrence number of a shared-problem copy is read when
+// the message is collected, not when Apptrol sent it (the number is not in the D-Bus message),
+// so a Notify that Apptrol sent for an older occurrence can be recorded under a newer one.
+// And the final count check of the shared notification is skipped while any problem is
+// unsure, so an unclear problem hides a wrong copy count of the clear ones. Both would need
+// the occurrence history across changeProblems calls, which the model does not keep.
 type osdWorld struct {
 	*osdHarness
 	test *testing.T

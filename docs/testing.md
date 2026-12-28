@@ -683,8 +683,8 @@ does the LED mode "Internal". Automated tests cover every layer: `TestLED13_…`
 (`Driver.WriteOn`) and `internal/mixer/micopen_test.go` (`MicOpens` and
 `HandleRejectedMicOpens`); `internal/service/led_fault_test.go` and
 `internal/service/led_mic_gate_test.go` (including random plays against state oracles in
-simulated time); and `TestOSD31_RejectedMicrophone`, `internal/desktop/osd_random_test.go`
-and `TestIntegration_OSD31_LEDFaultAndRejectedMicRepeat` in `internal/desktop`.
+simulated time); and in `internal/desktop`: `TestOSD31_RejectedMicrophone` in
+`osd_test.go`, `osd_random_test.go` and `TestIntegration_OSD31_LEDFaultAndRejectedMicRepeat`.
 
 ## Manual test cases
 
