@@ -243,9 +243,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-wrapper commands allowed (LAUNCH-12,
   [ADR 0022](docs/adr/0022-launcher-command-safety.md), #259).
 - Blocked-command validation now also refuses launcher commands that target a user's
-  home folder as `/home/<user>` or `${HOME}/` (with an optional trailing `/` or `/*`),
-  for `rm -rf` and `chmod -R`/`chown -R` alike; deeper descendants such as `~/…` remain
-  allowed, as the check stays a narrow copy-paste accident net, not security (LAUNCH-12,
+  home folder as `/home/<user>` (with an optional trailing `/` or `/*`), `${HOME}/` or
+  `${HOME}/*`, for `rm -rf` and `chmod -R`/`chown -R` alike; deeper descendants such as
+  `~/…` remain allowed, as the check stays a narrow copy-paste accident net, not
+  security (LAUNCH-12,
   [ADR 0022](docs/adr/0022-launcher-command-safety.md), #341, #356).
 - A controller that stops accepting LED writes no longer blocks Apptrol's event loop
   or its shutdown: every LED write is bounded by a 100 ms write deadline, so a stalled
