@@ -209,6 +209,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one `warning: skipped <file>: <reason>` line per rejected file on stderr, with
   ASCII control characters and backslashes in a file name escaped, and leave their stdout
   unchanged (LAUNCH-02, LAUNCH-09, LAUNCH-10, ADR 0019, #269).
+- Microphone mute changes refused by the audio server are retried. The owning input's
+  M LED stays lit until the mute state is confirmed, also when the audio server
+  refuses Apptrol's restore of a new microphone's mute. Shutdown asks once more for
+  an unconfirmed mute and logs an error if it still fails after one retry (INPUT-03,
+  LED-04, SVC-07, ADR 0049).
+- A button press made just before another user's session came to the front could
+  still be acted on after Apptrol let go of the controller. Its release is never read
+  then, so a hold-to-talk microphone could stay live, and a launcher could start an app.
+  Presses are now ignored from letting go of the controller until a session opened
+  after taking it back connects
+  (SVC-09, INPUT-07, INPUT-03).
 - The package install check in containers now also compares the installed program's
   embedded commit with the checked-out source, so a stale package renamed to look like
   today's build fails instead of passing (QA-17, #301).

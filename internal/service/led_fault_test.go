@@ -745,7 +745,7 @@ func TestLED13_DisconnectReleaseAndStopEndTheFault(t *testing.T) {
 		// The controller comes back and still takes no writes: that is a new fault.
 		again := func(f *faultTest, releases uint64) {
 			f.t.Helper()
-			f.send(mixer.ControllerConnected{Releases: releases})
+			f.send(mixer.ControllerConnected{Epoch: releases})
 			f.wait(1999 * time.Millisecond)
 			f.want("back, before 2 s", "none")
 			f.wait(time.Millisecond)
@@ -895,7 +895,7 @@ func playLEDFaults(f *faultTest, rnd *rand.Rand) (due int) {
 			connected = !connected
 			what += fmt.Sprintf("connected %v", connected)
 			if connected {
-				f.send(mixer.ControllerConnected{Releases: releases})
+				f.send(mixer.ControllerConnected{Epoch: releases})
 			} else {
 				f.send(mixer.ControllerDisconnected{})
 				synctest.Wait()
@@ -912,7 +912,7 @@ func playLEDFaults(f *faultTest, rnd *rand.Rand) (due int) {
 				faultEnds() // also of the all-off frame, which is not judged
 			} else {
 				f.send(mixer.SeatChanged{Front: mixer.FrontThisUser, SessionID: "c1"})
-				f.send(mixer.ControllerConnected{Releases: releases})
+				f.send(mixer.ControllerConnected{Epoch: releases})
 			}
 		default:
 			press()

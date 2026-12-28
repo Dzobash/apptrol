@@ -267,7 +267,8 @@ func (m *Mixer) muteSettled(id string) bool {
 		return playing
 	case Input:
 		dev, ok := m.deviceFor[id]
-		return ok && !m.deviceMuteFailed[dev]
+		_, failed := m.inputMuteFailures[dev]
+		return ok && !failed && !m.deviceMuteFailed[dev]
 	case Output:
 		dev, ok := m.outputFor[id]
 		return ok && !m.outputMuteFailed[dev]

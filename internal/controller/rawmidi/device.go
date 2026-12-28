@@ -104,6 +104,10 @@ type Device struct {
 	released atomic.Bool
 	releases atomic.Uint64
 	wake     chan struct{}
+	// epoch is the mixer's epoch from the last Take, published before clearing released. A session
+	// reads it under mu together with released, and reports it in its plain
+	// ControllerConnected (SVC-09, INPUT-07).
+	epoch atomic.Uint64
 }
 
 // errReleased ends a session that Release overtook before it connected.
@@ -146,8 +150,11 @@ func (d *Device) Release() {
 }
 
 // Take ends Release: the controller is looked for at once, and connects as
-// after being plugged in (LED-07).
-func (d *Device) Take() {
+// after being plugged in (LED-07). Sessions opened from now on report epoch
+// in their ControllerConnected; released clears after publishing the epoch.
+// Run checks both the release count and the epoch (SVC-09).
+func (d *Device) Take(epoch uint64) {
+	d.epoch.Store(epoch)
 	d.released.Store(false)
 	d.wakeUp()
 }
@@ -236,6 +243,10 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			// release (SVC-11, #337).
 			seen, taken, lastProblem = n, time.Now(), ""
 		}
+		// The epoch before opening: a release and take-back while the file
+		// is being opened change it, and session then drops the file
+		// (SVC-09, INPUT-07).
+		openEpoch := d.epoch.Load()
 		wait := d.poll
 		path, err := d.find()
 		if err == nil && missing {
@@ -290,7 +301,7 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			}
 		} else {
 			lastProblem = ""
-			err := d.session(ctx, path, f, out, seen)
+			err := d.session(ctx, path, f, out, seen, openEpoch)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -367,9 +378,9 @@ func reason(err error) string {
 
 // session reads one connected controller until it goes away or ctx ends.
 // seen is the count of Releases Run has acted on.
-func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event, seen uint64) error {
+func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser, out chan<- mixer.Event, seen, openEpoch uint64) error {
 	d.mu.Lock()
-	if d.releasedSince(seen) {
+	if d.releasedSince(seen) || d.epoch.Load() != openEpoch {
 		// Release came between opening and now, even if Take followed;
 		// checked under the lock it takes, so one of the two always sees the
 		// other.
@@ -404,11 +415,11 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 			return false
 		}
 	}
-	if !send(mixer.ControllerConnected{Releases: seen}) {
+	if !send(mixer.ControllerConnected{Epoch: openEpoch}) {
 		return ctx.Err()
 	}
 	// Send the LED state again once the controller has surely started up.
-	// Each of the repeats names the releases of the session it belongs to,
+	// Each repeat carries the epoch of the session it belongs to,
 	// like the connect itself (TRAY-02).
 	done := make(chan struct{})
 	defer close(done)
@@ -422,7 +433,7 @@ func (d *Device) session(ctx context.Context, path string, f io.ReadWriteCloser,
 			}
 			waited = at
 			select {
-			case out <- mixer.ControllerConnected{Resync: true, Releases: seen}:
+			case out <- mixer.ControllerConnected{Resync: true, Epoch: openEpoch}:
 			case <-done:
 				return
 			case <-ctx.Done():

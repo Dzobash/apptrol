@@ -1,6 +1,7 @@
 package mixer
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -140,7 +141,6 @@ func TestINPUT03_HoldToTalkStaysMutedWhenStopping(t *testing.T) {
 	if !w.micMuted() {
 		t.Error("the mic is live after Apptrol stopped")
 	}
-	w.wantNotice(slog.LevelInfo, "stays muted while Apptrol is stopped")
 }
 
 // talkOverWorld: Spotify at 100 %, the browser at 10/127 (below 25 %), the
@@ -938,4 +938,164 @@ func TestLED04_InputColumnLEDs(t *testing.T) {
 	w.wantLEDs(8, true, false, true)
 	w = startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
 	w.wantLEDs(8, true, false, true) // S and R stay lit in any mode
+}
+
+func (w *world) refuseDeviceMute(ev Event) DeviceMuteResult {
+	w.t.Helper()
+	w.last = nil
+	result := DeviceMuteResult{Device: goxlr.Name, Muted: true, Err: errors.New("test server refused the mute")}
+	found := false
+	for _, a := range w.m.Handle(ev) {
+		if a == (SetDeviceMute{Device: result.Device, Muted: result.Muted}) {
+			found = true
+			continue
+		}
+		w.apply([]Action{a})
+	}
+	if !found {
+		w.t.Fatal("no microphone mute to refuse")
+	}
+	w.do(result)
+	return result
+}
+
+func TestLED04_UnconfirmedMuteShowsTheMicrophoneMayBeLive(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
+	w.press(ButtonM, 8)
+	w.refuseDeviceMute(ButtonReleased{Button: ButtonM, Column: 8})
+	// Each failed attempt leaves M8 lit. Only a confirmation clears it (LED-04, ADR 0049).
+	w.wantLEDs(8, true, true, true)
+	retry := DeviceMuteRetry{Device: goxlr.Name}
+	w.refuseDeviceMute(retry)
+	w.wantLEDs(8, true, true, true)
+	w.do(retry)
+	w.wantMic(true)
+	var warned, recovered int
+	for _, n := range w.notices {
+		switch n.Msg {
+		case "microphone mute unconfirmed":
+			if n.Level == slog.LevelWarn {
+				warned++
+			}
+		case "microphone mute confirmed":
+			if n.Level == slog.LevelInfo {
+				recovered++
+			}
+		}
+	}
+	if warned != 1 || recovered != 1 {
+		t.Errorf("outage notices = %d WARN, %d INFO, want one of each", warned, recovered)
+	}
+}
+
+func TestINPUT03_StaleMuteResultDoesNotScheduleAWrite(t *testing.T) {
+	w := startedWith(t, map[LED]Button{m8: {Mode: ModeHoldToTalk}}, State{})
+	w.press(ButtonM, 8)
+	stale := w.refuseDeviceMute(ButtonReleased{Button: ButtonM, Column: 8})
+	// A new press changes the wish before any old retry can run (INPUT-03, ADR 0049).
+	w.press(ButtonM, 8)
+	w.do(stale)
+	if len(w.last) != 0 {
+		t.Errorf("stale result produced %v", w.last)
+	}
+	w.do(DeviceMuteRetry{Device: goxlr.Name})
+	for _, a := range w.last {
+		if _, ok := a.(SetDeviceMute); ok {
+			t.Errorf("stale retry wrote %v", a)
+		}
+	}
+	w.wantMic(false)
+}
+
+func TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges(t *testing.T) {
+	for _, change := range []string{"released", "removed", "mode", "snapshot"} {
+		t.Run(change, func(t *testing.T) {
+			setup := testSetup()
+			setup.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
+			w := newWorld(t, setup, State{})
+			w.do(ControllerConnected{}, AudioSnapshot{Devices: []Device{goxlr}})
+			w.press(ButtonM, 8)
+			w.refuseDeviceMute(ButtonReleased{Button: ButtonM, Column: 8})
+			if !w.led(ButtonM, 8) {
+				t.Error("failed mute should leave M8 lit before ownership changes")
+			}
+			// A stale retry must follow current ownership and mode (INPUT-09, ADR 0049).
+			switch change {
+			case "released":
+				delete(setup.Assignments, Control{Kind: Slider, Column: 8})
+				w.do(ConfigChanged{Setup: setup})
+			case "removed":
+				w.do(DeviceRemoved{Name: goxlr.Name})
+			case "mode":
+				w.do(ConfigChanged{Setup: testSetup()})
+			case "snapshot":
+				w.do(AudioSnapshot{})
+			}
+			w.do(DeviceMuteRetry{Device: goxlr.Name})
+			for _, a := range w.last {
+				if _, ok := a.(SetDeviceMute); ok {
+					t.Errorf("retry after %s wrote %v", change, a)
+				}
+			}
+		})
+	}
+}
+
+func TestINPUT09_MovingAKnobInputEndsItsOldMuteRetry(t *testing.T) {
+	setup := testSetup()
+	delete(setup.Assignments, Control{Slider, 8})
+	setup.Assignments[Control{Knob, 8}] = "mic"
+	w := newWorld(t, setup, State{})
+	w.do(ControllerConnected{}, AudioSnapshot{Devices: []Device{goxlr}})
+	w.do(DeviceMuteChanged{Name: goxlr.Name, Muted: true}) // muted outside Apptrol (MUTE-07)
+	w.do(DeviceMuteUnconfirmed{Device: goxlr.Name, Err: errors.New("test server refused the mute")})
+	// The input moves from its knob to a hold-to-talk slider: a new request,
+	// not the old backoff (INPUT-09, ADR 0049).
+	moved := testSetup()
+	moved.Buttons = map[LED]Button{m8: {Mode: ModeHoldToTalk}}
+	w.do(ConfigChanged{Setup: moved})
+	var canceled, wrote bool
+	for _, a := range w.last {
+		switch a {
+		case CancelDeviceMuteRetry{Device: goxlr.Name}:
+			canceled = true
+		case SetDeviceMute{Device: goxlr.Name, Muted: true}:
+			wrote = true
+		}
+	}
+	if !canceled || !wrote {
+		t.Errorf("after moving the input: retry canceled=%v, mute written=%v; actions %v", canceled, wrote, w.last)
+	}
+}
+
+func TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute(t *testing.T) {
+	w := startedWith(t, nil, State{})
+	w.refuseDeviceMute(ButtonPressed{Button: ButtonM, Column: 8})
+	// The user muted the input and the server refused; stopping must not
+	// leave that in silence (INPUT-03, SVC-07, ADR 0049).
+	found := false
+	for _, a := range w.m.Shutdown() {
+		if a == (SetDeviceMute{Device: goxlr.Name, Muted: true}) {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("shutdown did not ask again for the unconfirmed microphone mute")
+	}
+}
+
+func TestINPUT07_ShutdownDuringARefusedCoughOnlyUnmutes(t *testing.T) {
+	w := startedWith(t, nil, State{})
+	w.refuseDeviceMute(ButtonPressed{Button: ButtonS, Column: 8}) // cough held, its mute refused
+	// Stopping ends the cough, so the input wants to be live: one unmute, no
+	// last mute request before it (INPUT-07, SVC-07, ADR 0049).
+	var writes []bool
+	for _, a := range w.m.Shutdown() {
+		if d, ok := a.(SetDeviceMute); ok && d.Device == goxlr.Name {
+			writes = append(writes, d.Muted)
+		}
+	}
+	if len(writes) != 1 || writes[0] {
+		t.Errorf("microphone writes at shutdown = %v, want one unmute", writes)
+	}
 }

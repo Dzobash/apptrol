@@ -80,6 +80,7 @@ type fakePort struct {
 	mu      sync.Mutex
 	written bytes.Buffer
 	onClose func() // run once, on the next Close
+	closed  bool
 }
 
 func newFakePort() *fakePort {
@@ -95,6 +96,7 @@ func (p *fakePort) Write(b []byte) (int, error) {
 }
 func (p *fakePort) Close() error {
 	p.mu.Lock()
+	p.closed = true
 	hook := p.onClose
 	p.onClose = nil
 	p.mu.Unlock()
@@ -109,6 +111,12 @@ func (p *fakePort) whenClosed(f func()) {
 	p.mu.Lock()
 	p.onClose = f
 	p.mu.Unlock()
+}
+
+func (p *fakePort) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
 }
 func (p *fakePort) out() []byte {
 	p.mu.Lock()
@@ -158,6 +166,10 @@ type harness struct {
 	ports   []*fakePort
 	inFind  func() // run once, inside the next find, in Run's goroutine
 	inOpen  func() // run once, inside the next open, in Run's goroutine
+	// gate, if set, holds the next open after it signals entered: the test
+	// can then act while Run is between opening the file and its session.
+	gate    chan struct{}
+	entered chan struct{}
 }
 
 func newHarness(t *testing.T) *harness { return newHarnessWith(t, make(chan mixer.Event, 64)) }
@@ -198,6 +210,14 @@ func buildHarness(t *testing.T, events chan mixer.Event, present bool, openErr e
 	h.d.open = func(string) (io.ReadWriteCloser, error) {
 		if _, openErr := h.attempt(&h.inOpen); openErr != nil {
 			return nil, openErr
+		}
+		h.mu.Lock()
+		gate, entered := h.gate, h.entered
+		h.gate = nil
+		h.mu.Unlock()
+		if gate != nil {
+			entered <- struct{}{}
+			<-gate
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -760,24 +780,24 @@ func TestSVC09_TheConnectNamesTheReleasesOfItsSession(t *testing.T) {
 	h := newHarness(t)
 	h.d.resync = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond}
 	h.set(true, nil)
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 0}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 0}) {
 		t.Fatalf("first connect %v, want Releases 0", ev)
 	}
-	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Releases: 0}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Epoch: 0}) {
 		t.Fatalf("first resync %v, want Releases 0", ev)
 	}
-	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Releases: 0}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Epoch: 0}) {
 		t.Fatalf("second resync %v, want Releases 0", ev)
 	}
 
 	// Let go and taken back at once, before the session has noticed (#337):
 	// the next session's connect and resends name the one release.
 	h.d.Release()
-	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	h.d.Take(1)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("connect after the take %v, want Releases 1", ev)
 	}
-	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Resync: true, Epoch: 1}) {
 		t.Fatalf("resync after the take %v, want Releases 1", ev)
 	}
 }
@@ -787,9 +807,9 @@ func TestSVC09_TheConnectNamesTheReleasesOfItsSession(t *testing.T) {
 func TestSVC09_AReleaseBeforeRunIsNamedByTheFirstConnect(t *testing.T) {
 	h := buildHarness(t, make(chan mixer.Event, 64), true, nil, 0)
 	h.d.Release()
-	h.d.Take()
+	h.d.Take(1)
 	h.run()
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("first connect %v, want Releases 1", ev)
 	}
 }
@@ -800,8 +820,8 @@ func TestSVC09_TakeConnectsAtOnce(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	start := time.Now()
-	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) { // the LEDs follow (LED-07)
+	h.d.Take(1)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) { // the LEDs follow (LED-07)
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if d := time.Since(start); d > time.Second {
@@ -817,8 +837,8 @@ func TestSVC09_ReleaseBeforeTheSessionStartsIsNotLost(t *testing.T) {
 	if n := h.opened(); n != 0 {
 		t.Errorf("opened %d times while released, want none", n)
 	}
-	h.d.Take()
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	h.d.Take(1)
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 }
@@ -830,10 +850,10 @@ func TestSVC11_BusyRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	h.set(true, busy) // the other user's Apptrol still has it
-	h.d.Take()
+	h.d.Take(1)
 	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if n := h.log.count("in use by another program"); n != 0 {
@@ -849,7 +869,7 @@ func TestSVC11_BusyAfterTheGraceIsAnError(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	h.set(true, busy)
-	h.d.Take()
+	h.d.Take(1)
 	eventually(t, "busy error", func() bool { return h.log.count("in use by another program") == 1 }) // HW-06
 }
 
@@ -861,10 +881,10 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 	h.d.Release()
 	eventually(t, "released", func() bool { return h.log.count("controller released") == 1 })
 	h.set(true, denied) // the rights are still with the other session
-	h.d.Take()
+	h.d.Take(1)
 	eventually(t, "debug retry", func() bool { return h.log.count("controller not accessible yet") == 1 })
 	h.set(true, nil) // granted
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected", ev)
 	}
 	if n := h.log.count("no permission"); n != 0 {
@@ -877,7 +897,7 @@ func TestSVC11_PermissionDeniedRightAfterTakeIsRetriedQuietly(t *testing.T) {
 // Release makes while it holds d.mu, so it always lands before the session
 // ends and Run looks at the released flag. No timing is involved.
 func releaseTakenBackAtOnce(h *harness) {
-	h.port().whenClosed(h.d.Take)
+	h.port().whenClosed(func() { h.d.Take(1) })
 	h.d.Release()
 }
 
@@ -886,7 +906,7 @@ func TestSVC09_ReleaseTakenBackAtOnceIsNoDisconnect(t *testing.T) {
 	releaseTakenBackAtOnce(h)
 	// Connects again as after Take (LED-07); a phantom ControllerDisconnected
 	// would come first and reset held states and LEDs once more.
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected; a release is no disconnect (SVC-09):\n%s", ev, h.log.String())
 	}
 	if n := h.log.count("controller disconnected"); n != 0 {
@@ -906,7 +926,7 @@ func TestSVC11_ReleaseTakenBackAtOnceKeepsTheGrace(t *testing.T) {
 		t.Errorf("the retry does not follow the Take (SVC-11):\n%s", h.log.String())
 	}
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 	}
 }
@@ -916,14 +936,14 @@ func TestSVC11_ReleaseTakenBackAtOnceKeepsTheGrace(t *testing.T) {
 func TestSVC11_ReleaseBeforeRunStartsKeepsTheGrace(t *testing.T) {
 	h := buildHarness(t, make(chan mixer.Event, 64), true, busy, time.Minute) // grace longer than the test
 	h.d.Release()
-	h.d.Take() // before Run, so that it can never see the release itself
+	h.d.Take(1) // before Run, so that it can never see the release itself
 	h.run()
 	eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
 	if log := h.log.String(); !strings.Contains(log, "apptrol.controller.grace=taken_back") || strings.Contains(log, "apptrol.controller.grace=started") {
 		t.Errorf("the retry does not follow the Take:\n%s", log)
 	}
 	h.set(true, nil) // it let go
-	if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 		t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 	}
 }
@@ -947,7 +967,7 @@ func TestSVC11_TakeDuringAnAttemptKeepsTheGrace(t *testing.T) {
 			eventually(t, "not-found warning", func() bool { return h.log.count("controller not found") == 1 })
 			// Plugged in again while the other user's Apptrol has it, and
 			// the seat goes there and back during the attempt.
-			h.setDuring(true, busy, at(h), func() { h.d.Release(); h.d.Take() })
+			h.setDuring(true, busy, at(h), func() { h.d.Release(); h.d.Take(1) })
 			eventually(t, "debug retry", func() bool { return h.log.count("controller still held by the other session") == 1 })
 			if n := h.log.count("in use by another program"); n != 0 {
 				t.Errorf("busy right after the Take logged as an error:\n%s", h.log.String())
@@ -956,7 +976,7 @@ func TestSVC11_TakeDuringAnAttemptKeepsTheGrace(t *testing.T) {
 				t.Errorf("the retry does not follow the Take:\n%s", h.log.String())
 			}
 			h.set(true, nil) // it let go
-			if ev := h.next(); ev != (mixer.ControllerConnected{Releases: 1}) {
+			if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
 				t.Fatalf("got %v, want ControllerConnected:\n%s", ev, h.log.String())
 			}
 		})
@@ -975,7 +995,7 @@ func TestSVC09_TakeDuringAFailedFindReportsMissingOnce(t *testing.T) {
 			h.setDuring(false, nil, &h.inFind, func() { close(third) })
 		})
 		h.d.Release()
-		h.d.Take()
+		h.d.Take(1)
 	})
 	h.port().unplug()
 	if ev := h.next(); ev != (mixer.ControllerDisconnected{}) {
@@ -988,5 +1008,37 @@ func TestSVC09_TakeDuringAFailedFindReportsMissingOnce(t *testing.T) {
 	}
 	if n := h.log.count("controller not found"); n != 1 {
 		t.Errorf("missing controller logged %d times, want once:\n%s", n, h.log.String())
+	}
+}
+
+// A file opened before a release and a take-back that both happened while
+// Run was between opening it and starting its session belongs to neither: it
+// may hold bytes from before the release or from the other user's session.
+// It is closed unread, and the controller is opened again for the new epoch
+// (SVC-09, INPUT-07).
+func TestSVC09_AFileOpenedAcrossReleaseAndTakeIsDropped(t *testing.T) {
+	h := newHarnessAt(t, make(chan mixer.Event, 64), false, nil, 0)
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	h.mu.Lock()
+	h.gate, h.entered, h.present = gate, entered, true
+	h.mu.Unlock()
+	<-entered // Run is opening the file
+	h.d.Release()
+	h.d.Take(1)
+	close(gate) // the open returns a file from before the release
+	if ev := h.next(); ev != (mixer.ControllerConnected{Epoch: 1}) {
+		t.Fatalf("got %v, want ControllerConnected{Epoch: 1}", ev)
+	}
+	if n := h.opened(); n != 2 {
+		t.Fatalf("opened %d times, want the stale file and a new one", n)
+	}
+	h.mu.Lock()
+	stale, fresh := h.ports[0], h.ports[1]
+	h.mu.Unlock()
+	if !stale.isClosed() || fresh.isClosed() {
+		t.Errorf("stale closed = %v, new closed = %v; want only the stale one closed", stale.isClosed(), fresh.isClosed())
+	}
+	if n := h.log.count("controller disconnected"); n != 0 {
+		t.Errorf("a release and take-back were logged as a disconnect:\n%s", h.log.String())
 	}
 }

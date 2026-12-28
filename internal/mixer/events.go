@@ -34,14 +34,15 @@ type TransportPressed struct{ Button TransportButton }
 
 // ControllerConnected reports that the controller (re)appeared; all LEDs are
 // sent. Resync marks the repeats sent shortly after a connect, because the
-// controller ignores LED messages while it starts up (LED-07). Releases is how
-// many times the controller had been let go when this session began: the
-// controller adapter fills it in, and the service compares it with its own
-// count to tell a queued connect of an already released session from one that
-// still counts (TRAY-02, ADR 0053 section 2). The mixer ignores it.
+// controller ignores LED messages while it starts up (LED-07).
+//
+// Epoch is the TakeController epoch the session was opened under (0 before
+// any release). A session opened before a release can still have its connect
+// queued behind it; the mixer reopens input only for the current epoch
+// (SVC-09, INPUT-07).
 type ControllerConnected struct {
-	Resync   bool
-	Releases uint64
+	Resync bool
+	Epoch  uint64
 }
 
 // ControllerDisconnected reports that the controller is gone. Held states
@@ -223,6 +224,30 @@ type DeviceMuteChanged struct {
 	Muted bool
 }
 
+// DeviceMuteResult reports the outcome of a SetDeviceMute write (ADR 0049).
+type DeviceMuteResult struct {
+	Device     string
+	Muted      bool
+	Err        error
+	AwaitAudio bool // recovery comes from device removal or a reconnect snapshot
+}
+
+// DeviceMuteUnconfirmed reports that a write the adapter made on its own for
+// an owned device failed, such as restoring a mute the audio server changed
+// on a new device (KeepDevice). The device may hold a mute Apptrol did not
+// ask for (INPUT-03, ADR 0049).
+type DeviceMuteUnconfirmed struct {
+	Device     string
+	Err        error
+	AwaitAudio bool // the connection broke: a reconnect snapshot settles it (SVC-04)
+}
+
+// DeviceMuteRetry asks the mixer to reconsider an unconfirmed mute (ADR 0049).
+type DeviceMuteRetry struct {
+	Device string
+	Seq    uint64 // identifies the service's timer
+}
+
 // PlayerSnapshot carries every media player on the session bus, sent on
 // (re)connect to the bus. It replaces every player the mixer knew (DESK-02).
 type PlayerSnapshot struct{ Players []Player }
@@ -291,6 +316,9 @@ func (StreamMuteChanged) isEvent()      {}
 func (StreamVolumeChanged) isEvent()    {}
 func (StreamCorkChanged) isEvent()      {}
 func (DeviceMuteChanged) isEvent()      {}
+func (DeviceMuteResult) isEvent()       {}
+func (DeviceMuteUnconfirmed) isEvent()  {}
+func (DeviceMuteRetry) isEvent()        {}
 func (ConfigChanged) isEvent()          {}
 func (PlayerSnapshot) isEvent()         {}
 func (DesktopDisconnected) isEvent()    {}
@@ -443,6 +471,12 @@ type SetDeviceMute struct {
 	Muted  bool
 }
 
+// ScheduleDeviceMuteRetry asks the service to back off before another attempt.
+type ScheduleDeviceMuteRetry struct{ Device string }
+
+// CancelDeviceMuteRetry ends the service's retry timer and resets its backoff.
+type CancelDeviceMuteRetry struct{ Device string }
+
 // ReleaseDevice stops defending a microphone no control owns (INPUT-09, ADR 0038).
 type ReleaseDevice struct {
 	Device     string
@@ -485,7 +519,9 @@ type ReleaseController struct{}
 
 // TakeController tells the service to look for the controller again at once,
 // after ReleaseController; it connects as after being plugged in (LED-07).
-type TakeController struct{}
+// Every release starts a new Epoch; the controller reports it back in the
+// ControllerConnected of each session opened after this take (SVC-09).
+type TakeController struct{ Epoch uint64 }
 
 // StateChanged tells the service that the persistent state changed; it saves it (debounced).
 type StateChanged struct{}
@@ -521,3 +557,6 @@ func (LaunchApp) isAction()          {}
 func (After) isAction()              {}
 func (ReleaseController) isAction()  {}
 func (TakeController) isAction()     {}
+
+func (ScheduleDeviceMuteRetry) isAction() {}
+func (CancelDeviceMuteRetry) isAction()   {}

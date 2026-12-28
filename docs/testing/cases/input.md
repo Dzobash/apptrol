@@ -279,3 +279,61 @@ safe way for a person to make a connected controller refuse LED writes. See
 for the fault itself and
 [Testing](../testing.md#led-write-fault-and-microphone-open-gate) for the full
 list of automated coverage.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
+
+### TC-INPUT-006 — A refused microphone mute stays visible and is retried
+
+Covers: INPUT-03, INPUT-07, LED-04, MUTE-07, SVC-04, SVC-07 · [ADR 0049](../../adr/0049-confirm-input-mute.md)
+Config: none (Go test)
+Type: Automated
+Scope: release
+
+A live audio server cannot be made to refuse a mute write on demand, so this case is
+automated only. The tests imitate the refusal and check that M8 stays lit while the
+mute is unconfirmed, that retries back off and stop on confirmation, ownership or
+mode changes, that a refused restore of a new microphone's mute is retried by the
+mixer's backoff alone, as is a refused M write of the mixer's, that a refused restore
+of its volume does not skip the mute restore, light M8 by itself or end the
+connection, that a restore lost with the connection sends nothing more on it and
+keeps M8 lit until the reconnect, also when it was due on a change notification or
+answered while disconnected, while a lost volume restore with no mute due lights
+nothing, that a refused write
+does not hide an outside change or Apptrol's own earlier echo, and that
+shutdown asks once more for an unconfirmed mute that is still wanted, also one
+reported just as Apptrol stops. A cough held
+at shutdown ends first, so its refused mute gets one unmute instead, and an unmute
+that fails is logged as leaving the microphone muted, not live.
+
+Automated: `TestSVC09_StaleResyncCannotStartLEDFault`,
+`TestOSD12_RefusedMicOpenIsNeverShownLive`,
+`TestLED04_KeepDeviceDuringResyncReportsDueMute`,
+`TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff`,
+`TestINPUT03_RefusedGuardRestoreIsRetried`, `TestINPUT03_RefusedGuardRestoreOnNotificationIsReported`,
+`TestINPUT03_RefusedVolumeRestoreStillRestoresMute`,
+`TestINPUT03_RefusedGuardMuteIsLeftToTheMixerBackoff`,
+`TestINPUT03_FailedGuardVolumeRestoreIsNotAnUnconfirmedMute`,
+`TestINPUT03_RefusedMixerMuteIsLeftToTheMixerBackoff`,
+`TestINPUT03_RefusedVolumeAfterARefusedGuardMuteKeepsTheSession`,
+`TestINPUT03_StaleMuteResultDoesNotScheduleAWrite`,
+`TestINPUT03_ShutdownAsksAgainForAnUnconfirmedUserMute`,
+`TestINPUT07_ShutdownDuringARefusedCoughOnlyUnmutes`,
+`TestINPUT09_AnOldMuteRetryDoesNotSurviveOwnershipOrModeChanges`,
+`TestINPUT09_MovingAKnobInputEndsItsOldMuteRetry`,
+`TestLED04_UnconfirmedMuteShowsTheMicrophoneMayBeLive`,
+`TestLED04_LostGuardRestoreOnNotificationReportsTheMute`,
+`TestLED04_SessionSendsALostMuteBeforeItEnds`,
+`TestLED04_KeepDeviceWhileDisconnectedReportsADueMute`,
+`TestMUTE07_ARefusedInputMuteDoesNotHideAnOutsideChange`,
+`TestMUTE07_ARefusedInputMuteKeepsAnEarlierEcho`,
+`TestSVC04_ReconnectReappliesAnUnconfirmedMicMute`,
+`TestSVC04_GuardLeavesALostConnectionToTheReconnect`,
+`TestSVC04_LostGuardRestoreKeepsMLitUntilTheReconnect`,
+`TestSVC04_FailedOutputDefenseSendsNoEvents`,
+`TestSVC07_ShutdownCoversAQueuedUnconfirmedMicMute`,
+`TestSVC07_ShutdownRetriesARefusedFinalMicMute`, and
+`TestSVC07_AFailedFinalUnmuteIsNotCalledLive`.
+
+**Result:** Pass / Fail / Blocked
+**Notes:**
