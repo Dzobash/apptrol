@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
@@ -37,8 +38,16 @@ type playerState struct {
 	// real and shows at once for every name of this program (ADR 0033, #278).
 	pauseCommanded bool
 	// asked is the feedback to show once the player reports the state that
-	// Apptrol asked for, nil when it asked for none (OSD-12).
-	asked *Feedback
+	// Apptrol asked for, nil when it asked for none (OSD-12). askedFrom and
+	// askedUntil, when askedFrom is non-zero, are timestamps carrying Go's
+	// monotonic clock readings that define the pending answer window
+	// [askedFrom, askedUntil): askedFrom is when the D-Bus send call returned,
+	// and askedUntil is its deadline. Only a report whose ReceivedAt falls in
+	// that window answers, regardless of delivery order; Elapsed does not end
+	// a timestamped window because askedUntil bounds it directly (OSD-12, #396).
+	asked      *Feedback
+	askedFrom  time.Time
+	askedUntil time.Time
 }
 
 // playerInfo is a player name and the target it belongs to ("" if none).
@@ -174,7 +183,7 @@ func (m *Mixer) refreshStatus(st *playerState, status string) {
 	m.setPlayerStatus(st, status)
 	m.endHold(st)
 	st.pauseCommanded = false
-	st.asked = nil
+	clearAsked(st)
 	st.ledPlaying = status == StatusPlaying
 	if status == StatusPlaying {
 		st.lastPlaying = m.nextPlaySeq()
@@ -306,7 +315,7 @@ func (m *Mixer) placePlayer(a *actions, p Player, mode placeMode) {
 			// Paused and could not start the hold any more.
 			m.refreshStatus(st, p.Status)
 		default:
-			m.statusChanged(a, info, p.Status)
+			m.statusChanged(a, info, p.Status, false)
 		}
 	}
 }
@@ -332,7 +341,7 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 		}
 	case PlayerStatusChanged:
 		if p, ok := m.players[e.BusName]; ok {
-			m.statusChanged(a, p, e.Status)
+			m.statusChanged(a, p, e.Status, m.canAnswer(p.state, e))
 		}
 	}
 	m.updateSoloFeedback(a)
@@ -377,23 +386,28 @@ func (m *Mixer) playerPauseElapsed(a *actions, key string) {
 // all ignored also darkens at once, without a delay: no LED ever follows an
 // ignored player (MEDIA-02), so there is nothing to hold and nothing to log
 // (LOG-15).
-func (m *Mixer) statusChanged(a *actions, p *playerInfo, status string) {
+func (m *Mixer) statusChanged(a *actions, p *playerInfo, status string, canAnswer bool) {
 	st := p.state
 	before := st.status
 	if status == before {
 		// A repeated report can still be the player's first report of playing
 		// or paused after Apptrol's own Play or Pause, which is the answer
-		// the screen waits for, whichever it is (OSD-12, ADR 0052). It
-		// changes nothing else: not the LEDs and their timing, not which
+		// the screen waits for, whichever it is (OSD-12, ADR 0052). Reports
+		// that arrived before the command was sent cannot consume that wait.
+		// It changes nothing else: not the LEDs and their timing, not which
 		// program played last, and no command.
-		m.playerAnswered(a, st)
+		if canAnswer {
+			m.playerAnswered(a, st)
+		}
 		return
 	}
 	if status == StatusPlaying {
 		st.lastPlaying = m.nextPlaySeq()
 	}
 	m.setPlayerStatus(st, status)
-	m.playerAnswered(a, st)
+	if canAnswer {
+		m.playerAnswered(a, st)
+	}
 	held := m.endHold(st)
 	commanded := st.pauseCommanded
 	st.pauseCommanded = false

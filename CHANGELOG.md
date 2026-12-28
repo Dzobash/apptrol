@@ -16,8 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot yet confirm that it is silent; so does an app without a stream.
   - `[osd] enabled = false` turns the feedback off; warnings stay.
   - `name` on a launcher button sets the name that is shown for it. If it cannot be shown,
-    a text without a name appears, and the log and `apptrol check` warn about the button.
+    including when it is explicitly empty or whitespace-only, a text without a name appears,
+    and the log and `apptrol check` warn about the button. Only an omitted `name` uses the
+    default label.
   - `apptrol check` prints whether the feedback is on.
+  - Play/pause feedback waits two seconds from when the D-Bus send call returns; a
+    genuinely fast player report received before that call returns can be ignored for
+    on-screen feedback (its LEDs and playback state still update).
 
   (OSD-05 to OSD-09, OSD-11 to OSD-15, OSD-17 to OSD-23, OSD-25 to OSD-28, OSD-30,
   [ADR 0052](docs/adr/0052-on-screen-display.md), #31).

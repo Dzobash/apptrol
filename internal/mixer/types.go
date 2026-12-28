@@ -236,9 +236,10 @@ type Launch struct {
 	Command       []string
 	SkipIfRunning bool // if_running = "skip" (LAUNCH-06)
 	WhenLocked    bool // when_locked = true: also while locked (LAUNCH-14, ADR 0024)
-	// Name is the configured `name`. It is only shown: it changes nothing about how
-	// the launcher runs (OSD-06).
-	Name string
+	// Name is the configured `name`. Nil means the key was omitted; a non-nil
+	// empty or blank name is an explicit override that cannot be shown. It is
+	// only shown: it changes nothing about how the launcher runs (OSD-06).
+	Name *string
 }
 
 // Button is the configured mode of a button and its options.

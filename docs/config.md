@@ -663,8 +663,9 @@ Set `app` or `command`, not both.
 [ADR 0052](adr/0052-on-screen-display.md)). Without it, the default label applies: an
 `app` launcher shows the app's name from its desktop file, a `command` launcher the
 program's file name (the last part of `command[0]`, never the folder or the
-arguments), or "Command started" when the program is a wrapper (OSD-08). A `name` that
-cannot be shown, such as one with a line break (also at its end), gives a text without any name
+arguments), or "Command started" when the program is a wrapper (OSD-08). Only an omitted
+`name` uses that default. An explicitly empty or whitespace-only `name`, like one with a line
+break (also at its end), is an override that cannot be shown: it gives a text without any name
 (`Launcher started`), never the default label. The log and `apptrol check` then warn about
 the button, and the configuration still works. An app whose own name looks like a path or
 a command line gets that text too. Apptrol can miss some, for example `ssh example.com`,

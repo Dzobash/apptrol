@@ -291,6 +291,7 @@ func (m *Mixer) applyOutputMute(a *actions, dev string, want bool) {
 	if sent, ok := m.outputMuteSent[dev]; ok && sent == want {
 		return
 	}
+	m.invalidatePendingDeviceMute(Output, dev)
 	m.outputMuteSent[dev] = want
 	delete(m.outputMuteFailed, dev)
 	a.add(SetOutputMute{Device: dev, Muted: want})

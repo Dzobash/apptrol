@@ -2,6 +2,7 @@ package mixer
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/Dzobash/apptrol/internal/leds"
 )
@@ -239,9 +240,17 @@ type PlayerAdded struct{ Player Player }
 type PlayerRemoved struct{ BusName string }
 
 // PlayerStatusChanged reports a player's new PlaybackStatus.
+//
+// ReceivedAt is a timestamp carrying Go's monotonic clock reading recorded when
+// the adapter received this report, before it could queue behind player
+// discovery or channel backpressure. Once the mixer has a timestamped answer
+// window for a Play or Pause command (PlayerCommandWindow), only a report with
+// a non-zero ReceivedAt in [sentAt, deadline) answers that wait; an
+// untimestamped report cannot answer a timestamped wait (OSD-12, #396).
 type PlayerStatusChanged struct {
-	BusName string
-	Status  string
+	BusName    string
+	Status     string
+	ReceivedAt time.Time
 }
 
 // ActionFailed reports that the audio server did not take Action, or that a player's

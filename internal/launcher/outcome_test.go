@@ -7,11 +7,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Dzobash/apptrol/internal/config"
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
 func TestOSD07_OutcomesOfALauncher(t *testing.T) {
-	named := func(l mixer.LaunchApp, name string) mixer.LaunchApp { l.Launch.Name = name; return l }
+	named := func(l mixer.LaunchApp, name string) mixer.LaunchApp { l.Launch.Name = &name; return l }
 	app := func(r Result, name string) Outcome {
 		return Outcome{Result: r, Name: ShownName{Text: name, Source: NameFromDesktopFile}}
 	}
@@ -80,4 +81,32 @@ func TestLAUNCH11_TheTimeLimitIncludesFindingTheApp(t *testing.T) {
 			t.Errorf("the press took %v, want %v", took, startTimeout)
 		}
 	})
+}
+
+// TestOSD06_BlankNameRemainsAnOverrideThroughSetup checks the normal config to
+// launcher path: an explicitly blank name is not an omitted name (OSD-06,
+// OSD-08, ADR 0052).
+func TestOSD06_BlankNameRemainsAnOverrideThroughSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting string
+		want          ShownName
+	}{
+		{"omitted", "", ShownName{Text: "lights-off", Source: NameFromProgram}},
+		{"empty", `, name = ""`, ShownName{}},
+		{"spaces only", `, name = "   "`, ShownName{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := config.Parse("test.toml", []byte("[layouts.default.buttons]\nrecord = { command = [\"lights-off\"] "+tc.setting+"}\n"))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			button := mixer.LED{Transport: mixer.Record}
+			launch := mixer.LaunchApp{Button: button, Launch: cfg.Setup().Launchers[button]}
+			s, _, _ := newTestStarter(nil, &fakeSystemd{})
+			want := Outcome{Result: Started, Command: true, Name: tc.want}
+			if got := s.start(launch); got != want {
+				t.Errorf("outcome = %+v, want %+v", got, want)
+			}
+		})
+	}
 }

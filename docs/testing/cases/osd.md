@@ -117,8 +117,9 @@ repeat:
 4. `docs/testing/apply-fixture.sh --restore`, which also brings your configuration back
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh two-apps`, add `[osd]` with `enabled = false`
-  to the configuration, and save
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps`, then run
+  `docs/testing/release-helper.sh mark`
+- [ ] Add `[osd]` with `enabled = false` to the configuration and save
 - [ ] Run `docs/testing/release-helper.sh check --expect-log 'configuration reloaded'` until
   it finds the message, then move a fader
 - [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service` and wait

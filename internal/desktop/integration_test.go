@@ -155,7 +155,7 @@ func (h *harness) session() uint64 {
 	return session
 }
 
-func (h *harness) next() mixer.Event {
+func (h *harness) nextRaw() mixer.Event {
 	h.t.Helper()
 	select {
 	case ev := <-h.events:
@@ -164,6 +164,19 @@ func (h *harness) next() mixer.Event {
 		h.t.Fatalf("no event within 5 s; log:\n%s", h.log.String())
 		return nil
 	}
+}
+
+func (h *harness) next() mixer.Event {
+	h.t.Helper()
+	ev := h.nextRaw()
+	if p, ok := ev.(mixer.PlayerStatusChanged); ok {
+		if p.ReceivedAt.IsZero() {
+			h.t.Fatalf("PlayerStatusChanged %+v arrived without ReceivedAt (OSD-12)", p)
+		}
+		p.ReceivedAt = time.Time{}
+		return p
+	}
+	return ev
 }
 
 // snapshotWith waits for a snapshot and returns the player with the name.

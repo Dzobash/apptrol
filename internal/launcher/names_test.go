@@ -27,7 +27,7 @@ func TestOSD08_AnAppLauncherShowsItsDesktopFileName(t *testing.T) {
 		{"kde-org.kde.konsole", "Konsole"}, // the desktop ID is not a name
 		{"files", "Files"},                 // the plain Name=, not Name[de]
 	} {
-		got := DisplayName(mixer.Launch{DesktopID: c.desktopID}, "", apps)
+		got := DisplayName(mixer.Launch{DesktopID: c.desktopID}, nil, apps)
 		if got.Text != c.want || got.Source != NameFromDesktopFile {
 			t.Errorf("app launcher %q: got %q (%v), want %q (%v)",
 				c.desktopID, got.Text, got.Source, c.want, NameFromDesktopFile)
@@ -63,7 +63,7 @@ func TestOSD08_ACommandLauncherShowsOnlyTheProgramsFileName(t *testing.T) {
 		{"space only", []string{"   "}, ShownName{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := DisplayName(mixer.Launch{Command: c.command}, "", nil)
+			got := DisplayName(mixer.Launch{Command: c.command}, nil, nil)
 			if got != c.want {
 				t.Errorf("command %q: got %q (%v), want %q (%v)",
 					c.command, got.Text, got.Source, c.want.Text, c.want.Source)
@@ -91,7 +91,7 @@ func TestOSD08_NoNameWhenTheDesktopFileIsMissing(t *testing.T) {
 	apps := Find(nil, []string{home, system})
 
 	for _, id := range []string{"ghost", "link", "broken", "not-installed"} {
-		if got := DisplayName(mixer.Launch{DesktopID: id}, "", apps); got != (ShownName{}) {
+		if got := DisplayName(mixer.Launch{DesktopID: id}, nil, apps); got != (ShownName{}) {
 			t.Errorf("desktop ID %q: got %q (%v), want no name", id, got.Text, got.Source)
 		}
 	}
@@ -121,10 +121,11 @@ func TestOSD06_TheConfiguredNameComesFirst(t *testing.T) {
 		{"a line break at the end", mixer.Launch{DesktopID: "discord"}, "Music\n", ShownName{}},
 		{"only a line break", mixer.Launch{DesktopID: "discord"}, "\n", ShownName{}},
 		{"only a tab", mixer.Launch{Command: []string{"lights-off"}}, "\t", ShownName{}},
-		{"space only is not set", mixer.Launch{Command: []string{"lights-off"}}, "   ", ShownName{"lights-off", NameFromProgram}},
+		{"empty is an unshowable override", mixer.Launch{Command: []string{"lights-off"}}, "", ShownName{}},
+		{"space only is an unshowable override", mixer.Launch{Command: []string{"lights-off"}}, "   ", ShownName{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := DisplayName(c.launch, c.configured, apps); got != c.want {
+			if got := DisplayName(c.launch, &c.configured, apps); got != c.want {
 				t.Errorf("configured %q: got %q (%v), want %q (%v)",
 					c.configured, got.Text, got.Source, c.want.Text, c.want.Source)
 			}
@@ -148,7 +149,7 @@ func TestOSD13_CommandLinesFoldersAndSecretsNeverReachTheScreen(t *testing.T) {
 		{"~/bin/script", "s3cret"},
 	}
 	for _, command := range commands {
-		got := DisplayName(mixer.Launch{Command: command}, "", apps)
+		got := DisplayName(mixer.Launch{Command: command}, nil, apps)
 		for _, forbidden := range []string{"/", "s3cret", "--token", ".local", "home", "you", "curl", "https", "-c"} {
 			if strings.Contains(got.Text, forbidden) {
 				t.Errorf("command %q: shown text %q contains %q", command, got.Text, forbidden)
@@ -167,12 +168,12 @@ func TestOSD13_CommandLinesFoldersAndSecretsNeverReachTheScreen(t *testing.T) {
 		{"/home/you/My Tools/tool"},
 		{"https://user:s3cret@example.org"},
 	} {
-		if got := DisplayName(mixer.Launch{Command: command}, "", apps); got != (ShownName{}) {
+		if got := DisplayName(mixer.Launch{Command: command}, nil, apps); got != (ShownName{}) {
 			t.Errorf("command %q: got %q (%v), want no name", command, got.Text, got.Source)
 		}
 	}
 	// The app's file name and its desktop file are not names either.
-	if got := DisplayName(mixer.Launch{DesktopID: "discord"}, "", apps); got.Text != "Discord" {
+	if got := DisplayName(mixer.Launch{DesktopID: "discord"}, nil, apps); got.Text != "Discord" {
 		t.Errorf("app launcher: shown text %q, want the desktop file's name", got.Text)
 	}
 }
@@ -232,12 +233,13 @@ func TestOSD13_ACommandInADesktopFilesNameIsNotShown(t *testing.T) {
 		if shown {
 			want = ShownName{name, NameFromDesktopFile}
 		}
-		if got := DisplayName(mixer.Launch{DesktopID: "x"}, "", Apps{"x": {ID: "x", Name: name}}); got != want {
+		if got := DisplayName(mixer.Launch{DesktopID: "x"}, nil, Apps{"x": {ID: "x", Name: name}}); got != want {
 			t.Errorf("%q: got %+v, want %+v", name, got, want)
 		}
 	}
 	// The owner's own text is shown as it is written.
-	if got := DisplayName(mixer.Launch{DesktopID: "x"}, "Backup /home", Apps{}); got.Text != "Backup /home" {
+	configured := "Backup /home"
+	if got := DisplayName(mixer.Launch{DesktopID: "x"}, &configured, Apps{}); got.Text != "Backup /home" {
 		t.Errorf("configured name: got %+v", got)
 	}
 }
@@ -254,7 +256,7 @@ func TestOSD13_TheConfiguredNameIsNotCheckedForACommand(t *testing.T) {
 		"tool\u00a0--flag",
 	} {
 		want := ShownName{name, NameFromConfig}
-		if got := DisplayName(mixer.Launch{DesktopID: "x"}, name, Apps{}); got != want {
+		if got := DisplayName(mixer.Launch{DesktopID: "x"}, &name, Apps{}); got != want {
 			t.Errorf("configured %q: got %+v, want %+v", name, got, want)
 		}
 	}
@@ -276,26 +278,27 @@ func TestOSD13_UnsafeAndOverlongNamesAreDroppedOrCut(t *testing.T) {
 	apps := Find(nil, []string{home})
 
 	for _, id := range []string{"override", "isolate", "mark", "invisible"} {
-		if got := DisplayName(mixer.Launch{DesktopID: id}, "", apps); got != (ShownName{}) {
+		if got := DisplayName(mixer.Launch{DesktopID: id}, nil, apps); got != (ShownName{}) {
 			t.Errorf("desktop ID %q: got %q (%v), want no name", id, got.Text, got.Source)
 		}
 	}
-	if got := DisplayName(mixer.Launch{DesktopID: "emoji"}, "", apps); got.Text != "\U0001F468\u200d\U0001F469" || got.Source != NameFromDesktopFile {
+	if got := DisplayName(mixer.Launch{DesktopID: "emoji"}, nil, apps); got.Text != "\U0001F468\u200d\U0001F469" || got.Source != NameFromDesktopFile {
 		t.Errorf("emoji name: got %q (%v), want it unchanged", got.Text, got.Source)
 	}
 	want := strings.Repeat("a", maxShownName-1) + "…"
-	got := DisplayName(mixer.Launch{DesktopID: "long"}, "", apps)
+	got := DisplayName(mixer.Launch{DesktopID: "long"}, nil, apps)
 	if got.Text != want || utf8.RuneCountInString(got.Text) != maxShownName {
 		t.Errorf("long name: got %q (%d runes), want %q (%d runes)",
 			got.Text, utf8.RuneCountInString(got.Text), want, maxShownName)
 	}
 	// A configured name with a bidirectional control gives no name, as one with any
 	// other control character does.
-	if got := DisplayName(mixer.Launch{DesktopID: "discord"}, "Dis\u202ecord", apps); got != (ShownName{}) {
+	configured := "Dis\u202ecord"
+	if got := DisplayName(mixer.Launch{DesktopID: "discord"}, &configured, apps); got != (ShownName{}) {
 		t.Errorf("configured bidi name: got %q (%v), want no name", got.Text, got.Source)
 	}
 	// A program name is held to the same rules.
-	if got := DisplayName(mixer.Launch{Command: []string{"lights\u202eoff"}}, "", apps); got != (ShownName{}) {
+	if got := DisplayName(mixer.Launch{Command: []string{"lights\u202eoff"}}, nil, apps); got != (ShownName{}) {
 		t.Errorf("program with a bidi control: got %q (%v), want no name", got.Text, got.Source)
 	}
 }
