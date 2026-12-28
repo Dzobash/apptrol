@@ -15,7 +15,7 @@ of [requirements.md](requirements.md#51-quality-assurance).
 | `lintian --info --display-info dist/*.deb` | Check built Debian packages, including description hints (NFR-10) and the DEP-5 copyright file (needs lintian; see [package checks](releasing.md#trying-it-locally-first)) |
 | `make test` | Tests with the race detector |
 | `make test-audio` | Integration tests against your running PipeWire (they add a silent test output and inputs and remove them afterwards) |
-| `make test-desktop` | D-Bus integration tests in a private session bus (`dbus-run-session`): media players, the tray icon with a fake tray, and a fake logind standing in for the system bus; your desktop's buses and media players are not touched |
+| `make test-desktop` | D-Bus integration tests in a private session bus (`dbus-run-session`): media players, a fake notification service, the tray icon with a fake tray, and a fake logind standing in for the system bus; your desktop's buses and media players are not touched |
 | `make test-launcher` | Starts harmless test units (`true`) in your systemd user manager and checks they are removed; CI's container job checks only the Status line, so run this before a release |
 | `make test-systemd` | Builds Apptrol and checks its Status line in rootless Ubuntu 26.04 and Fedora 44 containers; `RUNS=<n>` repeats it n times per distro |
 | `make test-install` | Installs the `.deb` from `make snapshot` with `apt` in an Ubuntu 26.04 container and the `.rpm` with `dnf` in a Fedora 44 container, then runs the same Status checks on the installed program (QA-17) |
@@ -612,6 +612,40 @@ read), `TestMEDIA01_TheEarliestWaitingPlayerIsReadFirst` and
 `TestMEDIA01_AnAddedPlayerThatWaitsAgainIsStillRemoved` run with `make check`. The
 automated case is
 [TC-MEDIA-005](testing/cases/media.md#tc-media-005--a-player-that-is-ready-a-moment-after-taking-its-name-is-found).
+
+The on-screen display (#31, ADR 0052) is tested in five places. `internal/mixer`
+(`feedback_test.go`): which outcome each press, move and outside change reports, and which
+report none. `internal/launcher` (`outcome_test.go`): the outcome of each kind of start.
+`internal/service` (`display_test.go`): tables with every text, named and generic, and
+the service with a recording display in simulated time: a rejected reload, a refused
+change of the target and of another one, a dropped command, a late answer, an outcome that
+is withdrawn before a slow write, the outage warning at 2 s, and `Quit` before the
+log and the session bus's end. `FuzzMixer` checks after every event that an outcome that can
+still wait is true. `internal/session` (`display_test.go`): the display gets the
+screen's state while the log and the event queue hang, and while a read is stalled, also
+when the seat puts another session in front. What real desktops show is for the
+[OSD cases](testing/cases/osd.md).
+
+The fifth is the sender: the `TestOSD…` tests in `internal/desktop` cover its rules with a fake bus, one group per
+requirement. `TestOSD17_BetweenChoosingAndCalling` stops exactly between the choice of a
+command and its call; `TestOSD28_StalledWrite` and `TestOSD28_Quit` hold a write, the bus
+or the log; `TestOSD17_LockClosesTheLastFeedback` locks the screen
+after closes and answers that cross, and `TestOSD28_CloseOvertakesTheReplacement` lets a
+close overtake the replacement that it was meant for. The three
+`…_OldContentReportedAfterTheAnswer` tests report a close of replaced content only after
+the answer to the replacement.
+`TestOSD26_ServiceGoes` lets a service crash on a warning again and again.
+`TestOSD19_RandomPlays` plays 300 fixed random sequences against a model of a desktop
+with `make check`; `FuzzOSD` plays others. The model keeps to the
+specification: ids are unique, and a replacement keeps its id. In every play strangers
+answer calls, all closes are reported late, also after the answer to a replacement, and a close can overtake a replacement, which is
+then shown again. Every play ends with a lock, after which no name may be on screen. `TestOSD28_QuitAtAnyPoint` quits after a random
+play, ends the connection at once, and checks that nothing is left on screen.
+`TestOSD30_RecordsNameTheControl` reports something newer while a Notify is open, and
+checks that its record still names the control of the older one. The
+`TestIntegration_OSD…` tests use a fake notification service on a private bus
+(`make test-desktop`); `TestIntegration_OSD28_PlayersWorkWhileTheDaemonIsSilent` controls a
+media player while that service leaves a Notify unanswered.
 
 ## Log file
 

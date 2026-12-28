@@ -185,6 +185,10 @@ func TestMEDIA11_MediaKeysSendNothingWhileInactive(t *testing.T) {
 			}
 			want := Notice{Level: slog.LevelWarn, Msg: mediaBlockedMsg,
 				Attrs: []any{logattr.KeyButton, b.String(), logattr.KeyScreenState, "inactive"}}
+			if b.Transport == NoTransport { // R belongs to a control (LOG-14, OSD-30)
+				want.Attrs = append([]any{logattr.KeyLayout, "default", logattr.KeyControl, "slider1",
+					logattr.KeyAppID, "spotify", logattr.KeyApp, "Spotify", logattr.KeyAppType, "app"}, want.Attrs...)
+			}
 			if !reflect.DeepEqual(got[0], want) {
 				t.Errorf("%s, %s: logged %v, want %v", tc.name, b, got[0], want)
 			}
@@ -257,5 +261,51 @@ func TestMEDIA11_BlockedAndAllowedAreLoggedOncePerChange(t *testing.T) {
 	want := []line{{blocked, "inactive"}, {allowed, "locked"}, {blocked, "inactive"}, {allowed, "unknown"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("logged %v, want %v", got, want)
+	}
+}
+
+// The wait for the answer starts right after the command, before the notice:
+// the service carries out the actions in order, and a notice in between would
+// delay the wait, so a report that comes while it is written would not count
+// as an answer any more (OSD-12).
+func TestOSD12_TheMediaKeyWaitFollowsTheCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  string
+		command string
+	}{
+		{"a playing player is asked to pause", StatusPlaying, CommandPause},
+		{"a paused player is asked to play", StatusPaused, CommandPlay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := started(t)
+			w.do(PlayerSnapshot{Players: []Player{withStatus(spotifyPlayer, tc.status)}})
+			w.key(Play)
+			at := -1
+			for i, a := range w.last {
+				if c, ok := a.(PlayerCommand); ok && c.Command == tc.command {
+					at = i
+				}
+			}
+			if at < 0 || at+1 >= len(w.last) {
+				t.Fatalf("no %s command followed by more actions: %v", tc.command, w.last)
+			}
+			wait, ok := w.last[at+1].(After)
+			if !ok || wait.Reason != WaitAnswer || wait.Key != spotifyPlayer.BusName {
+				t.Errorf("after the command comes %+v, want the wait for the answer", w.last[at+1])
+			}
+			notice := -1
+			for i := at + 2; i < len(w.last); i++ {
+				if n, ok := w.last[i].(Notice); ok && n.Msg == "media key" {
+					notice = i
+				}
+			}
+			if notice < 0 {
+				t.Errorf("the media key notice does not follow the wait: %v", w.last)
+			}
+			if got := w.noticeAttr("media key", logattr.KeyPlayerCommand); got != tc.command {
+				t.Errorf("the notice says command %v, want %s", got, tc.command)
+			}
+		})
 	}
 }

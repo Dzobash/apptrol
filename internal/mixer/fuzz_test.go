@@ -1,6 +1,7 @@
 package mixer
 
 import (
+	"math"
 	"testing"
 
 	"github.com/Dzobash/apptrol/internal/leds"
@@ -20,6 +21,7 @@ func FuzzMixer(f *testing.F) {
 	f.Add([]byte{16, 0, 0, 7, 1, 7, 17, 0, 8, 1, 16, 0, 2, 7, 3, 7})
 	f.Add([]byte{16, 0, 8, 7, 2, 7, 0, 7, 18, 0, 18, 2})
 	f.Add([]byte{8, 1, 9, 1, 0, 5, 19, 2, 2, 5, 19, 1, 8, 2, 19, 2, 1, 8, 19, 0})
+	f.Add([]byte{4, 0, 2, 1, 20, 0, 2, 1, 21, 0, 10, 1, 21, 2, 10, 1, 21, 1, 21, 3})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		setup := outputSetup() // with outputs on slider7 and knob7 (OUT-01)
 		setup.Launchers = map[LED]Launch{
@@ -29,7 +31,7 @@ func FuzzMixer(f *testing.F) {
 		w := newWorld(t, setup, State{})
 		w.do(ControllerConnected{})
 		for i := 0; i+1 < len(data); i += 2 {
-			op, arg := data[i]%20, int(data[i+1])
+			op, arg := data[i]%22, int(data[i+1])
 			var ev Event
 			switch op {
 			case 0:
@@ -114,9 +116,37 @@ func FuzzMixer(f *testing.F) {
 				ev = OutputMuteChanged{Name: outs[arg%2].Name, Muted: arg%3 == 0}
 			case 19:
 				ev = DefaultOutputChanged{Name: []string{"", speakers.Name, headphones.Name}[arg%3]}
+			case 20: // the server refused a mute, or answers late (OSD-12)
+				ev = ActionFailed{Gone: arg%5 == 0, Action: []Action{
+					SetStreamMute{StreamID: pool[arg%len(pool)].ID, Muted: arg%2 == 0},
+					SetDeviceMute{Device: devices[arg%2].Name, Muted: arg%4 < 2},
+					SetOutputMute{Device: outs[arg%2].Name, Muted: arg%4 < 2},
+					SetStreamVolume{StreamID: pool[arg%len(pool)].ID},
+					SetDeviceVolume{Device: devices[arg%2].Name},
+					SetOutputVolume{Device: outs[arg%2].Name}}[arg%6]}
+			case 21: // a player that is asked, answers, is not reached or stays silent (OSD-12)
+				p := player("spotify", "Spotify", "spotify")
+				switch arg % 5 {
+				case 0:
+					ev = PlayerSnapshot{Players: []Player{p}}
+				case 1:
+					ev = PlayerStatusChanged{BusName: p.BusName, Status: []string{StatusPlaying, StatusPaused, "Stopped"}[arg%3]}
+				case 2:
+					ev = ActionFailed{Action: PlayerCommand{BusName: p.BusName,
+						Command: []string{CommandPlay, CommandPause, CommandNext}[arg%3]}}
+				case 3: // any recorded answer timer elapses, the stale ones too
+					if len(w.answers) == 0 {
+						continue
+					}
+					ev = Elapsed(w.answers[arg%len(w.answers)])
+				case 4:
+					ev = DesktopDisconnected{}
+				}
 			}
-			launched := len(w.launched)
+			launched, shown := len(w.launched), len(w.feedback)
 			w.do(ev)
+			checkFeedback(t, w, ev, w.feedback[shown:])
+			checkQueued(t, w, ev)
 			checkInvariants(t, w)
 			checkOutputs(t, w, ev)
 			// Launchers start apps only while the screen is unlocked; with
@@ -132,6 +162,68 @@ func FuzzMixer(f *testing.F) {
 			}
 		}
 	})
+}
+
+// checkQueued checks that an outcome which waits to be sent is still true (OSD-12).
+func checkQueued(t *testing.T, w *world, ev Event) {
+	t.Helper()
+	f := w.queued
+	if f == nil {
+		return
+	}
+	ok := true
+	switch f.Kind {
+	case FeedbackVolume:
+		for id, s := range w.m.streams {
+			if v, set := w.streamVol[id]; set && s.target == f.TargetID && s.levelKnown {
+				ok = ok && int(math.Round(v*100)) == f.Percent
+			}
+		}
+	case FeedbackMute, FeedbackHeld:
+		ok = w.m.effectiveMute(f.TargetID) == f.Muted && (f.Muted && !f.Confirmed || w.m.audioState == audioKnown)
+	case FeedbackTalkOver:
+		ok = w.m.talkingOver() == f.On
+	case FeedbackSolo:
+		ok = f.On == (w.m.solo != 0) && (!f.On || w.m.setup.Assignments[Control{Slider, w.m.solo}] == f.TargetID)
+	case FeedbackPlayer:
+		p := w.m.players[mprisPrefix+"spotify"]
+		ok = p != nil && f.On == (p.state.status == StatusPlaying)
+	}
+	if !ok {
+		t.Fatalf("%T %+v left %+v to be shown", ev, ev, *f)
+	}
+}
+
+// checkFeedback checks what the screen is told: "muted" is a fact only for something
+// that is there and whose mute nothing refused, and never "unmuted" or "live" without
+// it (OSD-12). What only the screen needs changes no audio.
+func checkFeedback(t *testing.T, w *world, ev Event, shown []Feedback) {
+	t.Helper()
+	if _, ok := ev.(ActionFailed); ok && len(w.last) != 0 {
+		t.Fatalf("%+v caused %+v", ev, w.last)
+	}
+	for _, f := range shown {
+		if f.Kind != FeedbackMute && f.Kind != FeedbackHeld || f.Muted && !f.Confirmed {
+			continue
+		}
+		there := false
+		switch f.Type {
+		case App.String():
+			for _, s := range w.m.streams {
+				there = there || s.target == f.TargetID
+				if s.target == f.TargetID && s.muteFailed {
+					t.Fatalf("%T: %+v, but the mute of stream %d was refused", ev, f, s.ID)
+				}
+			}
+		case Input.String():
+			there = w.m.deviceFor[f.TargetID] != ""
+		case Output.String():
+			there = w.m.outputFor[f.TargetID] != ""
+		}
+		if !there {
+			t.Fatalf("%T: %+v, but it is not there", ev, f)
+		}
+	}
 }
 
 func checkInvariants(t *testing.T, w *world) {

@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- On-screen display: a desktop notification shows what a control did, such as
+  `Spotify: 40 %`, `Spotify: muted`, `Solo: Spotify`, `Spotify: paused` or
+  `Starting OBS`, and each new one replaces the one before. While the screen is locked it
+  names no app. A warning appears when the audio server has been away for two seconds,
+  and goes when it is back. A muted microphone shows `muting…` for now, because Apptrol
+  cannot yet confirm that it is silent; so does an app without a stream.
+  - `[osd] enabled = false` turns the feedback off; the warning stays.
+  - `name` on a launcher button sets the name that is shown for it. If it cannot be shown,
+    including when it is explicitly empty or whitespace-only, a text without a name appears,
+    and the log and `apptrol check` warn about the button. Only an omitted `name` uses the
+    default label.
+  - `apptrol check` prints whether the feedback is on.
+  - Play/pause feedback waits two seconds from when the D-Bus send call returns; a
+    genuinely fast player report received before that call returns can be ignored for
+    on-screen feedback (its LEDs and playback state still update).
+
+  (OSD-05 to OSD-09, OSD-11 to OSD-15, OSD-17 to OSD-23, OSD-25 to OSD-28, OSD-30,
+  [ADR 0052](docs/adr/0052-on-screen-display.md), #31).
 - A status tray icon in the desktop's panel: a glance shows whether Apptrol is OK, has a
   warning (the controller has been missing for 5 seconds since Apptrol started or since it
   took the controller back — unplugging it while Apptrol runs warns at once — or a

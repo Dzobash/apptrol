@@ -2,6 +2,7 @@ package mixer
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/Dzobash/apptrol/internal/leds"
 )
@@ -239,9 +240,25 @@ type PlayerAdded struct{ Player Player }
 type PlayerRemoved struct{ BusName string }
 
 // PlayerStatusChanged reports a player's new PlaybackStatus.
+//
+// ReceivedAt is a timestamp carrying Go's monotonic clock reading recorded when
+// the adapter received this report, before it could queue behind player
+// discovery or channel backpressure. Once the mixer has a timestamped answer
+// window for a Play or Pause command (PlayerCommandWindow), only a report with
+// a non-zero ReceivedAt in [sentAt, deadline) answers that wait; an
+// untimestamped report cannot answer a timestamped wait (OSD-12, #396).
 type PlayerStatusChanged struct {
-	BusName string
-	Status  string
+	BusName    string
+	Status     string
+	ReceivedAt time.Time
+}
+
+// ActionFailed reports that the audio server did not take Action, or that a player's
+// command was not sent, so that the screen does not call it done (OSD-12). It returns no
+// actions: nothing is repeated because of it.
+type ActionFailed struct {
+	Action Action
+	Gone   bool // what it was for had just ended
 }
 
 // Elapsed reports that the service's wait requested by After has expired.
@@ -280,6 +297,7 @@ func (DesktopDisconnected) isEvent()    {}
 func (PlayerAdded) isEvent()            {}
 func (PlayerRemoved) isEvent()          {}
 func (PlayerStatusChanged) isEvent()    {}
+func (ActionFailed) isEvent()           {}
 func (Elapsed) isEvent()                {}
 
 // Action is something the service must do.
@@ -329,6 +347,9 @@ const (
 	// WaitAudio waits, from the first AudioLost of an outage, for an
 	// AudioSnapshot before the audio-server pattern starts (LED-12, ADR 0051).
 	WaitAudio
+	// WaitAnswer waits for a player to report the state it was asked for. After it,
+	// the state is not an answer any more (OSD-12, ADR 0052).
+	WaitAnswer
 	// WaitReasonCount marks the end of the range of valid reasons (ADR 0051).
 	WaitReasonCount
 )

@@ -39,6 +39,12 @@ type Button struct {
 	// WhenLocked lets a launcher start its app while the screen is locked or
 	// another user's session is in front (LAUNCH-14, ADR 0024); launchers only.
 	WhenLocked bool
+	// Label is the optional `name` key of a launcher button: the text its
+	// on-screen feedback shows instead of the default label (OSD-06,
+	// ADR 0052). Shown text only; it changes nothing about how the launcher
+	// runs or is matched. Nil means no override; a non-nil empty or blank
+	// label is an explicit override that cannot be shown.
+	Label *string
 }
 
 // Launcher reports whether the button starts an app.
@@ -101,6 +107,7 @@ type rawButton struct {
 	Command    *[]string `toml:"command"`
 	IfRunning  *string   `toml:"if_running"`
 	WhenLocked *bool     `toml:"when_locked"`
+	Name       *string   `toml:"name"`
 }
 
 // parseButtons checks the buttons of one layout against its assignments
@@ -171,6 +178,17 @@ func parseButtons(layout string, raw map[string]rawButton, l Layout, apps map[st
 			b.WhenLocked = *rb.WhenLocked
 			if !launcher {
 				errs.add("%s.when_locked: only a launcher (app or command) has it", at(name))
+			}
+		}
+		if rb.Name != nil {
+			// Shown text only (OSD-06, ADR 0052). Plain spaces around it are cut. An
+			// empty or blank value stays present as an override that cannot be shown.
+			// A line break or a tab stays, also at the end: such a name is not shown,
+			// and `check` and the log say so.
+			label := strings.Trim(*rb.Name, " ")
+			b.Label = &label
+			if !launcher {
+				errs.add("%s.name: only a launcher (app or command) has it", at(name))
 			}
 		}
 		if rb.TalkOver != nil {

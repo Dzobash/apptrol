@@ -30,6 +30,7 @@ import (
 // devices and records what it was asked to do.
 type fakeAudio struct {
 	snapshot mixer.AudioSnapshot
+	err      func(mixer.Action) error // nil: every change is taken
 	// silent keeps Run from sending its snapshot, for tests of a world where
 	// no adapter ever reports anything (TRAY-02).
 	silent bool
@@ -50,6 +51,9 @@ func (f *fakeAudio) Apply(a mixer.Action) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, a)
+	if f.err != nil {
+		return f.err(a)
+	}
 	return nil
 }
 
@@ -235,13 +239,16 @@ type env struct {
 	logLevelFlag string // Options.LogLevelFlag
 	launcher     fakeLauncher
 	session      fakeSession
-	desktop      *fakeDesktop // nil: no media players and no tray icon
-	status       *fakeStatus  // nil: no Status line
+	desktop      *fakeDesktop                    // nil: no media players and no tray icon
+	status       *fakeStatus                     // nil: no Status line
+	display      Display                         // nil: nothing is shown
+	bus          Desktop                         // instead of desktop, if set
+	wrapLog      func(slog.Handler) slog.Handler // around the test's log handler, if set
+	realApps     bool                            // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
+	realLauncher bool                            // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
 	// controllerGrace is Options.ControllerGrace for tests that watch the
 	// tray icon's grace (TRAY-02); zero keeps the service's default.
 	controllerGrace time.Duration
-	realApps        bool // leave Options.InstalledApps nil: use the real discovery (LAUNCH-02, ADR 0019, #260)
-	realLauncher    bool // use launcher.NewStarter instead of fakeLauncher (LAUNCH-02, ADR 0019)
 	noSession       bool // run without the session adapter, for a world where nothing reports (TRAY-02)
 }
 
@@ -356,11 +363,14 @@ func (f *fakeSession) Run(ctx context.Context, out chan<- mixer.Event) error {
 type fakeLauncher struct {
 	mu  sync.Mutex
 	got []mixer.LaunchApp
+
+	report func(launcher.Outcome) // of the last launch, for the test to call
 }
 
-func (f *fakeLauncher) Launch(l mixer.LaunchApp) {
+func (f *fakeLauncher) Launch(l mixer.LaunchApp, report func(launcher.Outcome)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.report = report
 	f.got = append(f.got, l)
 }
 
@@ -455,6 +465,9 @@ func (e *env) run() *env {
 	if !e.noSession {
 		o.Session = &e.session
 	}
+	if e.wrapLog != nil {
+		o.Log = slog.New(e.wrapLog(o.Log.Handler()))
+	}
 	if !e.realApps {
 		// Only Discord is installed in the tests, whatever the machine has.
 		o.InstalledApps = func() launcher.Apps { return launcher.Apps{"discord": {ID: "discord", Name: "Discord"}} }
@@ -465,6 +478,10 @@ func (e *env) run() *env {
 	if e.desktop != nil {
 		o.Desktop = e.desktop
 	}
+	if e.bus != nil {
+		o.Desktop = e.bus
+	}
+	o.Display = e.display
 	if e.controllerGrace > 0 {
 		o.ControllerGrace = e.controllerGrace
 	}

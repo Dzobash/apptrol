@@ -134,6 +134,111 @@ marker_set = { mode = "show_player" }
 	}
 }
 
+// OSD-05: `apptrol check` shows the on-screen display setting and its route
+// (ADR 0052); enabled = false never switches off the problem warnings.
+func TestOSD05_CheckShowsTheOnScreenDisplay(t *testing.T) {
+	// No apps installed, whatever the machine has (LAUNCH-10).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	const base = "[apps.spotify]\nmatch = [\"spotify\"]\n[layouts.default]\nslider1 = \"spotify\"\n"
+	tests := []struct {
+		name, osd, want string
+	}{
+		{"default", "", "On-screen display: on (desktop notification)"},
+		{"enabled false", "[osd]\nenabled = false\n", "On-screen display: off (problem warnings still show)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"--config", writeConfig(t, base+tt.osd), "check"}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("code = %d, stderr: %s", code, &stderr)
+			}
+			if !strings.Contains(stdout.String(), tt.want) {
+				t.Errorf("stdout missing %q:\n%s", tt.want, &stdout)
+			}
+		})
+	}
+}
+
+// OSD-05: `native` is gone until KDE's own popup returns in a later release,
+// so [osd] refuses it like any other unknown key (CFG-07, #31).
+func TestOSD05_CheckRefusesNative(t *testing.T) {
+	// No apps installed, whatever the machine has (LAUNCH-10).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	const base = "[apps.spotify]\nmatch = [\"spotify\"]\n[layouts.default]\nslider1 = \"spotify\"\n"
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--config", writeConfig(t, base+"[osd]\nnative = true\n"), "check"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1 (stderr: %s)", code, &stderr)
+	}
+	if want := "osd.native: unknown setting"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr missing %q:\n%s", want, &stderr)
+	}
+}
+
+// OSD-06: `apptrol check` shows a launcher's optional name where the launcher
+// is listed (ADR 0052); a launcher without one shows none.
+func TestOSD06_CheckShowsALauncherName(t *testing.T) {
+	// No apps installed, whatever the machine has (LAUNCH-10).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	path := writeConfig(t, `
+[apps.spotify]
+match = ["spotify"]
+
+[layouts.default]
+slider1 = "spotify"
+
+[layouts.default.buttons]
+record      = { app = "com.obsproject.Studio", name = "OBS" }
+marker_prev = { command = ["konsole", "-e", "htop"], name = "Htop" }
+r1          = { app = "discord" }
+`)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	for _, want := range []string{`starts com.obsproject.Studio, name "OBS"`, `runs konsole -e htop, name "Htop"`} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("stdout missing %q:\n%s", want, &stdout)
+		}
+	}
+	if n := strings.Count(stdout.String(), ", name "); n != 2 {
+		t.Errorf("stdout has %d launcher names, want 2 (r1 has none):\n%s", n, &stdout)
+	}
+}
+
+// OSD-06: %q keeps a launcher name with a line break on one output line in
+// `apptrol check`; plain quotes would break it in two.
+func TestOSD06_CheckKeepsALauncherNameWithLineBreakOnOneLine(t *testing.T) {
+	// No apps installed, whatever the machine has (LAUNCH-10).
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	path := writeConfig(t, `
+[apps.spotify]
+match = ["spotify"]
+
+[layouts.default]
+slider1 = "spotify"
+
+[layouts.default.buttons]
+record = { app = "com.obsproject.Studio", name = "Line\nBreak" }
+`)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	// The name appears escaped on one line, not split across two.
+	if want := `name "Line\nBreak"`; !strings.Contains(stdout.String(), want) {
+		t.Errorf("stdout missing %q:\n%s", want, &stdout)
+	}
+	if strings.Contains(stdout.String(), "name \"Line\nBreak\"") {
+		t.Errorf("stdout has the name split across two lines:\n%s", &stdout)
+	}
+}
+
 // TestLAUNCH10_CheckWarnsAboutSkippedFilesOnStderr: every desktop file that
 // cannot be read is one warning line on stderr, while stdout keeps its own
 // warnings about desktop IDs that are not installed (LAUNCH-10, LAUNCH-02,
@@ -399,4 +504,30 @@ func TestCFG10_ListCanceledExitsQuietlyWith130(t *testing.T) {
 			t.Fatal("apptrol list did not exit promptly on cancellation")
 		}
 	})
+}
+
+func TestOSD06_CheckNamesTheButtonOfAHiddenName(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir()) // not the desktop files of this computer
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	for _, tc := range []struct {
+		name, setting string
+		wantWarnings  int
+	}{
+		{"line break", `, name = "name\n"`, 1},
+		{"empty", `, name = ""`, 1},
+		{"spaces only", `, name = "   "`, 1},
+		{"omitted", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, "[layouts.default.buttons]\nr1 = { command = [\"konsole\"] "+tc.setting+"}\n")
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 { // still valid
+				t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+			}
+			want := "warning: layouts.default.buttons.r1: the name cannot be shown on screen"
+			if got := strings.Count(stdout.String(), want); got != tc.wantWarnings {
+				t.Errorf("stdout = %q; want warning count %d, got %d", stdout.String(), tc.wantWarnings, got)
+			}
+		})
+	}
 }

@@ -12,6 +12,7 @@ Each phase ends with a tagged release. Detailed requirements live in
 | 1.7 | Show Me What You Got | On-screen display and LEDs | 0.4.0 | ⚪ Planned |
 | 1.8 | We'll Do It Live! | OBS | 0.5.0 | ⚪ Planned |
 | 1.9 | Put Your Foot Down | Multiple devices and foot pedals | 0.6.0 | ⚪ Planned |
+| 1.95 | M-VAVE SMC-Mixer | Second MIDI mixer | 0.6.5 | ⚪ Planned |
 | 2 | Multiverse of Madness | Layouts | 0.7.0 | ⚪ Planned |
 | 3 | I'm In | Setup and tray | 0.8.0 | ⚪ Planned |
 | – | Soon™ | Backlog | – | ⚪ Unscheduled |
@@ -164,14 +165,14 @@ Split from Phase 1.5 on 2026-10-02, and from output volume on 2026-10-15: the on
 display differs per desktop and needs a trial on GNOME first (#116).
 
 - [ ] Trial: on-screen display and tray icon on KDE and GNOME, before the `0.4.0` release ([ADR 0052](adr/0052-on-screen-display.md), accepted 2026-12-19; the tray icon's check from ADR 0053)
-- [ ] On-screen feedback: a desktop notification by default, KDE's native volume OSD as an opt-in ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052](adr/0052-on-screen-display.md))
+- [ ] On-screen feedback: a desktop notification by default. KDE's native volume OSD is no longer an opt-in of `0.4.0`; it is planned for a later release ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052, simple version of 2026-12-27](adr/0052-on-screen-display.md#2026-12-27-simple-version))
 - [ ] Config switch to turn on-screen feedback off
-- [ ] Desktop notifications when something needs attention: invalid configuration, controller unplugged ([ADR 0021](adr/0021-no-desktop-gui.md))
+- [ ] Desktop notifications when something needs attention: invalid configuration, controller unplugged ([ADR 0021](adr/0021-no-desktop-gui.md)). The warning for an unreachable audio server is built; the others will share one extra notification, in a later change (OSD-20, OSD-27)
 - [ ] Status tray icon: OK, Warning (controller missing, LED output failing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([ADR 0053](adr/0053-status-tray-icon.md), [ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
 - [ ] Detected LED write fault (built after [#100](https://github.com/Dzobash/apptrol/issues/100), [#346](https://github.com/Dzobash/apptrol/issues/346) and [#31](https://github.com/Dzobash/apptrol/issues/31)): after 2 s without a complete LED frame, a normal-urgency desktop warning (at most one repeat on a rejected microphone open after it is gone) and a Warning tray line; deliberate microphone opens gated immediately on a direct M-on write ([ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
 - [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (ADR 0020)
 - [ ] Decision record for the LED language: steady, blinking by itself, blinking on request, per screen state
-- [ ] LEDs show problems, solo on a silent app, the media keys' column, and a service menu ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103), [#108](https://github.com/Dzobash/apptrol/issues/108))
+- [ ] LEDs show problems, solo on a silent app, and the media keys' column ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103))
 - [x] Unreleased: R plays and pauses a player that plays into its own output: `player` on outputs, also for `[media] player` ([#231](https://github.com/Dzobash/apptrol/issues/231), [ADR 0045](adr/0045-a-player-list-on-outputs.md))
 - [x] Media players: every player name of one program is followed, and a player that is ready a moment after taking its name is found (MEDIA-01, [#254](https://github.com/Dzobash/apptrol/issues/254), [ADR 0018](adr/0018-media-players-through-mpris.md), [media cases](testing/cases/media.md))
 
@@ -240,12 +241,34 @@ ADR 0047             the pedal as a HID device, multiple devices in the service
 - [ ] Stream Deck Pedal: found by its USB ID, read through hidraw, presses shown in `apptrol test`; a udev rule for older systems in the install guide ([#243](https://github.com/Dzobash/apptrol/issues/243))
 - [ ] `pedal_left`, `pedal_middle` and `pedal_right` with the actions of [#211](https://github.com/Dzobash/apptrol/issues/211); a pedal does nothing until it is configured ([#243](https://github.com/Dzobash/apptrol/issues/243))
 - [ ] M-VAVE Chocolate Plus: a controller profile for its four switches, once the device is checked ([#244](https://github.com/Dzobash/apptrol/issues/244))
-- [ ] Takes the "two at once" part of [#64](https://github.com/Dzobash/apptrol/issues/64) before 1.0; other MIDI controllers, e.g. the M-VAVE SMC-Mixer, stay in Soon™
+- [ ] Takes the "two at once" part of [#64](https://github.com/Dzobash/apptrol/issues/64) before 1.0; the M-VAVE SMC-Mixer is planned for `0.6.5` (Phase 1.95, [#387](https://github.com/Dzobash/apptrol/issues/387)); support for further MIDI controllers stays in Soon™
 
 **Done when:** all Phase 1.9 MUST requirements are met, the nanoKONTROL2 and the Stream
 Deck Pedal (and the Chocolate Plus) work at the same time, unplugging one device ends
 only its own held states, the pedals do what the config says and nothing when they are
 not configured, and the hardware checklist passes on an installed release candidate.
+
+## Phase 1.95 — M-VAVE SMC-Mixer
+
+*M-VAVE SMC-Mixer · `0.6.5` · ⚪ Planned*
+
+**Goal:** a second mixer with 8 faders, knobs and buttons, next to the nanoKONTROL2 or
+instead of it.
+
+Planned on 2026-12-27 ([#387](https://github.com/Dzobash/apptrol/issues/387)). First
+check the device: what the faders, knobs and buttons send, whether the computer can set
+its lights, and whether it works over USB without its app. As far as known (not yet
+checked), it speaks the Mackie Control protocol: faders send pitch bend, buttons send
+notes. That needs a second MIDI decoder as well as a controller profile. It builds on
+support for several devices at once ([#242](https://github.com/Dzobash/apptrol/issues/242), Phase 1.9).
+
+- [ ] Check what the faders, knobs and buttons send
+- [ ] Check whether the computer can set its lights
+- [ ] Check whether it works over USB without its app
+- [ ] Add a second MIDI decoder and a controller profile
+
+**Done when:** the device checks are done, the SMC-Mixer works next to the nanoKONTROL2
+or instead of it, and the hardware checklist passes on an installed release candidate.
 
 ## Phase 2 — Multiverse of Madness
 
@@ -264,6 +287,7 @@ Cycle (alone)   switch to the pinned layout (set in the config), Cycle LED lit;
 - [ ] Switch behaviour per layout: fixed value (with per-control overrides), last values, carry over
 - [ ] Pick-up after a switch; blinking M LED while a control is waiting
 - [ ] Track ◀ / ▶ to step through layouts
+- [ ] A service menu, moved from Phase 1.7 because layouts need the same button tracking and transport LEDs ([#108](https://github.com/Dzobash/apptrol/issues/108))
 - [ ] A pinned layout, named in the config (e.g. `pinned = "Stream"`): Cycle tapped alone switches to it, Cycle LED lit while it is active; pressing Cycle again returns to the previous unpinned layout. (Cycle + S / M / R to jump to a layout was dropped on 2026-10-31, [#216](https://github.com/Dzobash/apptrol/issues/216).)
 - [ ] Optional automatic switching by running application
 - [ ] Resolve open question Q-1
@@ -300,7 +324,7 @@ an installed release candidate.
 - A Home Assistant adapter ([#214](https://github.com/Dzobash/apptrol/issues/214))
 - Mute and deafen in Discord through its RPC; needs Discord's approval first ([#215](https://github.com/Dzobash/apptrol/issues/215))
 - Read the controller's LED mode over SysEx and warn only when it is "Internal" (see HW-03) ([#63](https://github.com/Dzobash/apptrol/issues/63))
-- Support for other MIDI controllers, e.g. the M-VAVE SMC-Mixer; multiple devices at once come earlier, in Phase 1.9 ([#64](https://github.com/Dzobash/apptrol/issues/64))
+- Support for further MIDI controllers; the M-VAVE SMC-Mixer is planned for `0.6.5` (Phase 1.95, [#387](https://github.com/Dzobash/apptrol/issues/387)); multiple devices at once come earlier, in Phase 1.9 ([#64](https://github.com/Dzobash/apptrol/issues/64))
 - Native journald protocol for structured log fields (Q-5) ([#65](https://github.com/Dzobash/apptrol/issues/65))
 - Man page and shell completions (bash, zsh, fish) in the packages, written without a command-line framework (ADR 0021) ([#66](https://github.com/Dzobash/apptrol/issues/66))
 

@@ -30,7 +30,13 @@ type Mixer struct {
 
 	soloFeedback soloFeedback   // wait and log state for the current solo (SOLO-08)
 	audioState   audioKnowledge // whether the stream list is current (ADR 0051)
-	playersKnown bool           // whether the player list is current (ADR 0051)
+	// audioSession numbers the audio server's connection periods: it grows at
+	// every loss and at every reconnect. The devices of another period keep
+	// their own volumes, which nobody reported in this one, so volume
+	// feedback told in one period is not true in another (OSD-12, OSD-13,
+	// ADR 0038).
+	audioSession int
+	playersKnown bool // whether the player list is current (ADR 0051)
 
 	streams          map[uint32]*streamInfo
 	volumeSeq        uint64             // orders volume actions against queued resyncs (SVC-04)
@@ -46,7 +52,11 @@ type Mixer struct {
 	// control, to ignore their buttons and log conflicts once (OUT-04, ADR 0035).
 	blockedOutputs map[string]string
 	outputMuteSent map[string]bool // last output mute sent (OUT-06, ADR 0027)
-	defaultOutput  string          // the server's default output, "" = none (OUT-03, ADR 0038)
+	// The devices whose last mute was refused, for the screen only (OSD-12).
+	deviceMuteFailed, outputMuteFailed map[string]bool
+	told                               *told // nil: nothing that still holds
+	toldOver                           bool
+	defaultOutput                      string // the server's default output, "" = none (OUT-03, ADR 0038)
 	// defaultHeld records, for each device a default-output target held at the
 	// last choice, that target's control. Any other owner before (a fixed
 	// target, the same target before a reload made it follow the default, or
@@ -87,6 +97,9 @@ type streamInfo struct {
 	target    string // assigned target id, "" if none
 	muteSent  bool
 	muteKnown bool
+	// muteFailed says that muteSent was refused, and gone that the stream had ended
+	// before it, for the screen only (OSD-12).
+	muteFailed, gone bool
 	// level is the stream's volume as last set or read, 0–1 (above 1 when
 	// boosted); levelKnown says whether it is known. Talk-over keeps a stream
 	// that is already at or below its volume where it is (INPUT-04, #291).
@@ -121,6 +134,8 @@ func New(setup Setup, saved State) *Mixer {
 		outputFor:        map[string]string{},
 		blockedOutputs:   map[string]string{},
 		outputMuteSent:   map[string]bool{},
+		deviceMuteFailed: map[string]bool{},
+		outputMuteFailed: map[string]bool{},
 		defaultHeld:      map[string]Control{},
 		players:          map[string]*playerInfo{},
 		waits:            map[waitKey]uint64{},
@@ -318,6 +333,7 @@ func (m *Mixer) Shutdown() []Action {
 // Handle applies one event and returns the actions to carry out.
 func (m *Mixer) Handle(ev Event) []Action {
 	var a actions
+	last := m.told
 	switch e := ev.(type) {
 	case ControlMoved:
 		m.controlMoved(&a, e)
@@ -356,6 +372,9 @@ func (m *Mixer) Handle(ev Event) []Action {
 		// pattern (LED-12, ADR 0051 section 4).
 		m.endWait(audioWait)
 		m.outageDue = false
+		if m.audioState != audioKnown {
+			m.audioSession++ // a new connection period begins (OSD-12, ADR 0038)
+		}
 		m.audioSnapshot(&a, e)
 		m.audioState = audioKnown
 		m.updateSoloFeedback(&a)
@@ -366,6 +385,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 		if m.audioState != audioLost {
 			// The first AudioLost opens the outage; later ones before a
 			// snapshot change nothing (LED-12, ADR 0051 section 4).
+			m.audioSession++ // this period's volumes are no longer known (OSD-12, ADR 0038)
 			m.audioState = audioLost
 			m.after(&a, audioWait)
 			m.updateSoloFeedback(&a)
@@ -394,6 +414,7 @@ func (m *Mixer) Handle(ev Event) []Action {
 	case DeviceRemoved:
 		delete(m.devices, e.Name)
 		delete(m.deviceMuteSent, e.Name)
+		delete(m.deviceMuteFailed, e.Name)
 		m.chooseDevices(&a, chooseChange)
 	case OutputAdded:
 		m.outputAdded(&a, e.Device)
@@ -409,9 +430,12 @@ func (m *Mixer) Handle(ev Event) []Action {
 		m.configChanged(&a, e.Setup)
 	case PlayerSnapshot, DesktopDisconnected, PlayerAdded, PlayerRemoved, PlayerStatusChanged:
 		m.playersChanged(&a, e)
+	case ActionFailed:
+		m.actionFailed(e)
 	case Elapsed:
 		m.elapsed(&a, e)
 	}
+	m.recheck(last)
 	return a
 }
 
@@ -444,6 +468,7 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 		return
 	}
 	vol := m.volume(id, v)
+	applied := m.appliedVolume(id, v) // what the target gets now, for the screen (OSD-13)
 	t := m.setup.Targets[id]
 	switch t.Kind {
 	case App:
@@ -453,7 +478,7 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 				// the app had when talk-over started (INPUT-06, #291).
 				if m.talkingOver() {
 					s.restore, s.restoreSet = vol, true
-					m.setStreamVolume(a, s, math.Min(vol, float64(m.talkOverPercent())/100))
+					m.setStreamVolume(a, s, applied)
 				} else {
 					s.restore, s.restoreSet = 0, false
 					m.setStreamVolume(a, s, vol) // CTRL-02, CTRL-04
@@ -492,7 +517,24 @@ func (m *Mixer) controlMoved(a *actions, e ControlMoved) {
 		attrs = append(attrs, logattr.KeyTalkOver, m.talkOverPercent())
 	}
 	a.notice(slog.LevelDebug, "volume changed", m.about(e.Control, attrs...)...)
+	// A device that is not there took no level, so there is none to show. An app that
+	// does not play gets it as soon as it does (CTRL-02, OSD-11).
+	if t.Kind == App || m.deviceFor[id] != "" || m.outputFor[id] != "" {
+		f := m.feedback(FeedbackVolume, e.Control, "")
+		f.Percent = percent(applied)
+		m.tell(a, f)
+	}
 	a.add(StateChanged{})
+}
+
+// appliedVolume is the volume that target id gets for control value v now: talk-over caps
+// apps (INPUT-04).
+func (m *Mixer) appliedVolume(id string, v int) float64 {
+	vol := m.volume(id, v)
+	if m.setup.Targets[id].Kind == App && m.talkingOver() {
+		vol = math.Min(vol, float64(m.talkOverPercent())/100)
+	}
+	return vol
 }
 
 // Volume maps a control value (0–127) linearly to 0–1 (CTRL-02).
@@ -569,16 +611,19 @@ func (m *Mixer) buttonPressed(a *actions, e ButtonPressed) {
 // the layout, the control and, if the control is assigned, the app on it
 // (LOG-14). extra attributes follow.
 func (m *Mixer) about(c Control, extra ...any) []any {
-	layout := m.setup.Layout
-	if layout == "" {
-		layout = "default"
-	}
-	attrs := []any{logattr.KeyLayout, layout, logattr.KeyControl, c.String()}
+	attrs := []any{logattr.KeyLayout, m.layoutName(), logattr.KeyControl, c.String()}
 	if id, ok := m.setup.Assignments[c]; ok {
 		t := m.setup.Targets[id]
 		attrs = append(attrs, logattr.KeyAppID, id, logattr.KeyApp, t.Name, logattr.KeyAppType, t.Kind.String())
 	}
 	return append(attrs, extra...)
+}
+
+func (m *Mixer) layoutName() string {
+	if m.setup.Layout == "" {
+		return "default"
+	}
+	return m.setup.Layout
 }
 
 // aboutTarget is about for the control target id is on.
@@ -610,6 +655,7 @@ func (m *Mixer) toggleMute(a *actions, col int, button string) {
 	}
 	a.notice(slog.LevelInfo, msg, m.about(c, logattr.KeyButton, button)...)
 	m.applyChange(a, before, c) // MUTE-04, MUTE-05; talk-over may follow M (INPUT-04)
+	m.muteFeedback(a, FeedbackMute, c, button)
 	a.add(StateChanged{})
 }
 
@@ -642,6 +688,9 @@ func (m *Mixer) toggleSolo(a *actions, col int, button string) {
 	}
 	m.applyMutes(a)
 	m.syncLEDs(a, false)
+	f := m.feedback(FeedbackSolo, c, button)
+	f.On = m.solo != 0
+	m.tell(a, f)
 	a.add(StateChanged{})
 }
 
@@ -654,6 +703,8 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 	if !ok || s.target == "" {
 		return // not ours (CTRL-06)
 	}
+	s.muteFailed, s.gone = false, false // a read says what it is (OSD-12)
+	m.contradictMute(s.target, e.Muted)
 	if s.muteKnown && s.muteSent == e.Muted {
 		return // already so
 	}
@@ -701,6 +752,11 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 		if m.deviceFor[id] != e.Name {
 			continue
 		}
+		if !e.Muted {
+			a.add(MicrophoneLive{TargetID: id}) // whatever follows from it (OSD-15)
+		}
+		delete(m.deviceMuteFailed, e.Name)
+		m.contradictMute(id, e.Muted)
 		if sent, ok := m.deviceMuteSent[e.Name]; ok && sent == e.Muted {
 			return
 		}
@@ -739,6 +795,7 @@ func (m *Mixer) followMute(a *actions, id string, muted bool, attrs ...any) {
 	}
 	a.notice(slog.LevelInfo, msg, m.aboutTarget(id, attrs...)...)
 	m.applyChange(a, before, c) // the app's other streams follow; solo silences again
+	m.muteFeedback(a, FeedbackMute, c, "")
 	if changed {
 		a.add(StateChanged{})
 	}
@@ -795,7 +852,8 @@ func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
 	if s.muteKnown && s.muteSent == want {
 		return
 	}
-	s.muteSent, s.muteKnown = want, true
+	m.invalidatePendingMute(s.target)
+	s.muteSent, s.muteKnown, s.muteFailed, s.gone = want, true, false, false
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
 }
 
@@ -803,7 +861,9 @@ func (m *Mixer) applyDeviceMute(a *actions, dev string, want bool) {
 	if sent, ok := m.deviceMuteSent[dev]; ok && sent == want {
 		return
 	}
+	m.invalidatePendingDeviceMute(Input, dev)
 	m.deviceMuteSent[dev] = want
+	delete(m.deviceMuteFailed, dev)
 	a.add(SetDeviceMute{Device: dev, Muted: want})
 }
 
@@ -940,6 +1000,7 @@ func (m *Mixer) holdPressed(a *actions, b LED) {
 		a.notice(slog.LevelInfo, "cough on", m.about(c, logattr.KeyButton, b.String())...)
 	}
 	m.applyChange(a, before, c)
+	m.heldFeedback(a, b)
 }
 
 // buttonReleased ends a held state (INPUT-07, INPUT-08). Releases of other
@@ -959,6 +1020,7 @@ func (m *Mixer) buttonReleased(a *actions, e ButtonReleased) {
 		a.notice(slog.LevelInfo, "cough off", m.about(c, logattr.KeyButton, b.String())...)
 	}
 	m.applyChange(a, before, c)
+	m.heldFeedback(a, b)
 }
 
 // endHeld ends the held states for which end is true, without their release
@@ -1128,6 +1190,7 @@ const levelSlack = 1e-4
 func (m *Mixer) setStreamVolume(a *actions, s *streamInfo, vol float64) {
 	// The service applies each action in order, even during an outage.
 	// Count exactly the same actions as Backend.Apply (SVC-04, ADR 0015).
+	m.invalidatePendingVolume(s.target)
 	m.volumeSeq++
 	s.volumeSeq = m.volumeSeq
 	s.level, s.levelKnown = vol, true
@@ -1387,7 +1450,7 @@ func (m *Mixer) audioSnapshot(a *actions, e AudioSnapshot) {
 	prevStreams := m.streams
 	m.streams = map[uint32]*streamInfo{}
 	m.devices = map[string]Device{}
-	m.deviceMuteSent = map[string]bool{}
+	m.deviceMuteSent, m.deviceMuteFailed = map[string]bool{}, map[string]bool{}
 	for _, d := range e.Devices {
 		m.devices[d.Name] = d
 	}
@@ -1503,6 +1566,8 @@ func (m *Mixer) configChanged(a *actions, s Setup) {
 		oldMax[id] = m.maxVolume(id)
 	}
 	m.setSetup(s)
+	m.forgetAnswers()
+	m.told = nil // it names what the controls had before (CFG-06)
 	for col := 1; col <= NumColumns; col++ {
 		if !wasInput[col] && m.isInputColumn(col) {
 			// No short answer on a microphone column; the mixer cannot know

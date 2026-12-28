@@ -33,5 +33,7 @@ func (m *Mixer) elapsed(a *actions, e Elapsed) {
 		m.soloElapsed(a)
 	case WaitAudio:
 		m.audioElapsed(a)
+	case WaitAnswer:
+		m.answerElapsed(e.Key)
 	}
 }

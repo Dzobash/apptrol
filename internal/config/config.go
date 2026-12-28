@@ -45,6 +45,17 @@ type Config struct {
 	// Layouts by name. Phase 1 uses only DefaultLayout.
 	Layouts map[string]Layout
 	Media   Media
+	// OSD configures the on-screen display (OSD-05, ADR 0052).
+	OSD OSD
+}
+
+// OSD configures the on-screen feedback of volume, mute and button results
+// (OSD-05, ADR 0052).
+type OSD struct {
+	// Enabled switches the ordinary on-screen feedback on or off. Problem
+	// notifications (LED-12, ADR 0021 point 4, ADR 0051 §4) are never
+	// switched off (OSD-05, ADR 0052). Default true.
+	Enabled bool
 }
 
 // Media configures the media keys (ADR 0018).

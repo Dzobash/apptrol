@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 
@@ -47,6 +49,10 @@ type rawConfig struct {
 	Media   struct {
 		Player *string `toml:"player"`
 	} `toml:"media"`
+	// [osd] configures the on-screen display (OSD-05, ADR 0052).
+	OSD struct {
+		Enabled *bool `toml:"enabled"`
+	} `toml:"osd"`
 }
 
 // rawLayout is one [layouts.<name>] after decodeLayouts.
@@ -139,11 +145,13 @@ func parse(path string, data []byte) (*Config, []Warning, error) {
 			if _, target := targetSettings[k[2]]; target {
 				continue
 			}
-			// A button with a wrong value keeps the settings the decoder did
-			// not reach, and which of them stay behind is a matter of chance;
-			// they are known settings, so only the button is reported (CFG-08).
+			// A wrong value can leave known settings undecoded. Do not call
+			// those settings, or keys below them, unknown; an unrelated unknown
+			// key must still be reported in the same pass (CFG-08).
 			if len(k) >= 4 && k[2] == "buttons" && brokenButtons[buttonPath{k[1], k[3]}] {
-				continue
+				if len(k) == 4 || knownButtonSetting(k[4]) {
+					continue
+				}
 			}
 		}
 		errs.add("%s: unknown setting", k.String())
@@ -190,6 +198,12 @@ func parse(path string, data []byte) (*Config, []Warning, error) {
 		case app.Type == TypeOutput && len(app.Player) == 0:
 			errs.add("media.player: %q is an output without player; add player = [\"<player name>\"] under [outputs.%s], or name an app", *p, *p)
 		}
+	}
+
+	// [osd] (OSD-05, ADR 0052).
+	cfg.OSD.Enabled = true
+	if raw.OSD.Enabled != nil {
+		cfg.OSD.Enabled = *raw.OSD.Enabled
 	}
 
 	// [layouts.<name>]
@@ -512,24 +526,46 @@ var targetSettings = map[string]string{
 // name, a control name and a button name each stay case-sensitive (CFG-07).
 func settingTable(path []string) bool {
 	switch len(path) {
-	case 0: // controller, log, apps, inputs, outputs, layouts, media
+	case 0: // controller, log, apps, inputs, outputs, layouts, media, osd
 		return true
-	case 1: // [controller], [log], [media]
-		switch strings.ToLower(path[0]) {
-		case "controller", "log", "media":
+	case 1: // [controller], [log], [media], [osd]
+		switch {
+		case strings.EqualFold(path[0], "controller"),
+			strings.EqualFold(path[0], "log"),
+			strings.EqualFold(path[0], "media"),
+			strings.EqualFold(path[0], "osd"):
 			return true
 		}
 	case 2: // [apps.<id>], and the nested [log.file] and [log.journald]
-		switch table := strings.ToLower(path[0]); table {
-		case tableApps, tableInputs, tableOutputs:
+		switch {
+		case strings.EqualFold(path[0], tableApps),
+			strings.EqualFold(path[0], tableInputs),
+			strings.EqualFold(path[0], tableOutputs):
 			return true
-		case "log":
+		case strings.EqualFold(path[0], "log"):
 			return strings.EqualFold(path[1], "file") || strings.EqualFold(path[1], "journald")
 		}
-	case 4: // [layouts.<name>.buttons.<button>]
-		return strings.EqualFold(path[0], "layouts") && strings.EqualFold(path[2], "buttons")
+	case 4: // [layouts.<name>.buttons.<button>]; decodeLayouts requires literal "buttons".
+		return strings.EqualFold(path[0], "layouts") && path[2] == "buttons"
 	}
 	return false
+}
+
+// foldName maps every spelling that strings.EqualFold treats as equal to one
+// text. Runes without a fold partner stay unchanged; for the others, walking
+// the SimpleFold cycle and lowering its smallest rune gives one stable spelling
+// for both map keys and messages.
+func foldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.SimpleFold(r) == r {
+			return r
+		}
+		first := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			first = min(first, f)
+		}
+		return unicode.ToLower(first)
+	}, name)
 }
 
 // duplicateSettings reports each setting that the file writes in more than one
@@ -539,7 +575,7 @@ func settingTable(path []string) bool {
 // the same file (CFG-07).
 func duplicateSettings(md toml.MetaData) problems {
 	// spellings holds every way the file writes one setting, by the setting's
-	// path folded to lower case, where a name the user chooses keeps its case.
+	// path folded with foldName, where a name the user chooses keeps its case.
 	spellings := map[string]map[string]bool{}
 	for _, key := range md.Keys() {
 		folded := make([]string, len(key))
@@ -548,7 +584,7 @@ func duplicateSettings(md toml.MetaData) problems {
 				folded[i] = name
 				continue
 			}
-			folded[i] = strings.ToLower(name)
+			folded[i] = foldName(name)
 			at := strings.Join(folded[:i+1], "\x00")
 			if spellings[at] == nil {
 				spellings[at] = map[string]bool{}
@@ -585,10 +621,32 @@ type buttonPath struct {
 	layout, button string
 }
 
+// knownButtonSetting derives the decoder's field names from rawButton, so a
+// new field cannot be forgotten when a broken button leaves keys undecoded.
+// The decoder matches these names case-insensitively (CFG-07, CFG-08).
+func knownButtonSetting(name string) bool {
+	typ := reflect.TypeOf(rawButton{})
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		tag := strings.Split(field.Tag.Get("toml"), ",")[0]
+		if tag == "-" {
+			continue
+		}
+		if tag == "" {
+			tag = field.Name // the decoder's default for an untagged field
+		}
+		if strings.EqualFold(name, tag) {
+			return true
+		}
+	}
+	return false
+}
+
 // decodeLayouts decodes each [layouts.<name>]: "control = app" entries as
 // text, and the buttons table (CFG-13). It runs before the check for unknown
 // keys, which only sees what was decoded. It also returns the buttons it
-// reported a wrong value for, so their settings are not called unknown.
+// reported a wrong value for, so known settings left undecoded are not called
+// unknown (while genuinely unknown keys still are).
 func decodeLayouts(md toml.MetaData, raw map[string]map[string]toml.Primitive, errs *problems) (map[string]rawLayout, map[buttonPath]bool) {
 	out := map[string]rawLayout{}
 	broken := map[buttonPath]bool{}
@@ -602,8 +660,8 @@ func decodeLayouts(md toml.MetaData, raw map[string]map[string]toml.Primitive, e
 			if key == "buttons" {
 				// Each button is decoded on its own: a wrong value in one of
 				// them would end the decoding of the whole table and leave the
-				// buttons and settings after it behind, which would be reported
-				// as unknown ones in a random order (CFG-08).
+				// buttons and settings after it behind, making known settings
+				// look unknown in a random order (CFG-08).
 				var buttons map[string]toml.Primitive
 				if err := md.PrimitiveDecode(prim, &buttons); err != nil {
 					errs.add("%s", valueError(err))
@@ -780,11 +838,21 @@ func expandHome(p string) (string, error) {
 
 var typeErrorPattern = regexp.MustCompile(`line (\d+) \(last key "([^"]+)"\): incompatible types: TOML value has type (\w+); destination has type (\w+)`)
 
+// osdTableMismatchPattern matches the decoder's error for "osd = false": a
+// single value where the [osd] table belongs. The struct name in the error is
+// Go internals, so tomlError replaces it with a hint (OSD-05).
+var osdTableMismatchPattern = regexp.MustCompile(`line (\d+) \(last key "([^"]+)"\): type mismatch for struct \{ Enabled \*bool .*: expected table but found \w+`)
+
 // tomlError turns a TOML syntax or type error into a one-line message with its position.
 func tomlError(err error) string {
 	var pe toml.ParseError
 	if errors.As(err, &pe) {
 		return fmt.Sprintf("line %d, column %d: %s", pe.Position.Line, pe.Position.Col, pe.Message)
+	}
+	// "osd = false" is an easy mistake for an on/off setting; name the table
+	// to write instead of showing the Go struct (OSD-05).
+	if m := osdTableMismatchPattern.FindStringSubmatch(err.Error()); m != nil && strings.EqualFold(m[2], "osd") {
+		return fmt.Sprintf("line %s: %s: write a table [osd] with enabled = true or false", m[1], m[2])
 	}
 	if m := typeErrorPattern.FindStringSubmatch(err.Error()); m != nil {
 		return fmt.Sprintf("line %s: %s: expected %s, found %s", m[1], m[2], describeGoType(m[4]), describeTOMLType(m[3]))

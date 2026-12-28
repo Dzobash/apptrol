@@ -336,6 +336,31 @@ func TestMEDIA01_ASignalNeverChangesAPlayerOfAnotherConnection(t *testing.T) {
 	}
 }
 
+// A repeated PlaybackStatus report is forwarded once per connection: it can
+// be the first report after Apptrol's own Play or Pause, which is the answer
+// the screen waits for, also when it repeats the status the tracker already
+// knows (OSD-12, ADR 0052).
+func TestOSD12_ARepeatedStatusIsForwardedOncePerConnection(t *testing.T) {
+	const sender = ":1.7"
+	x, y := mprisPrefix+"example.x", mprisPrefix+"example.y"
+	tr := newTracker(context.Background(), New(slog.New(slog.DiscardHandler), ""), nil)
+	tr.players[x] = mixer.Player{BusName: x, Connection: sender, Status: mixer.StatusPlaying}
+	tr.players[y] = mixer.Player{BusName: y, Connection: sender, Status: mixer.StatusPlaying}
+	tr.owners[sender] = map[string]struct{}{x: {}, y: {}}
+
+	want := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying}}
+	if evs := events(tr, statusSignal(sender, mixer.StatusPlaying)); !slices.Equal(evs, want) {
+		t.Errorf("a repeated report of a two-name connection = %v, want %v", evs, want)
+	}
+	want = []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPaused},
+	}
+	if evs := events(tr, statusSignal(sender, mixer.StatusPaused)); !slices.Equal(evs, want) {
+		t.Errorf("a changed report still reaches every name: %v, want %v", evs, want)
+	}
+}
+
 // A command goes to the connection the mixer chose it for, and to the bus name
 // only without one (MEDIA-04, MEDIA-07, ADR 0018, #278).
 func TestMEDIA04_ACommandGoesToTheChosenConnection(t *testing.T) {
@@ -345,6 +370,29 @@ func TestMEDIA04_ACommandGoesToTheChosenConnection(t *testing.T) {
 	}
 	if got := commandDest(mixer.PlayerCommand{BusName: name, Command: mixer.CommandPause}); got != name {
 		t.Errorf("destination without a connection = %q, want the bus name", got)
+	}
+}
+
+// The connection has just broken, and Run has not noticed yet: the send fails at once, so
+// Apply says so. The caller logs it, and nobody calls the command sent.
+func TestOSD12_AFailedSendIsReturned(t *testing.T) {
+	log := &syncBuffer{}
+	b := New(slog.New(slog.NewTextHandler(log, nil)), "")
+	apptrol, bus := net.Pipe()
+	t.Cleanup(func() { _ = bus.Close() })
+	conn, err := dbus.NewConn(apptrol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.conn = conn
+	if err := b.Apply(mixer.PlayerCommand{BusName: mprisPrefix + "example", Command: mixer.CommandPlay}); err == nil {
+		t.Error("Apply returned no error for a command that was not sent")
+	}
+	if log.String() != "" {
+		t.Errorf("logged here too:\n%s", log.String())
 	}
 }
 
@@ -419,8 +467,8 @@ func TestDESK02_ACommandChosenBeforeABusRestartIsNotSent(t *testing.T) {
 		}
 	}()
 
-	if err := b.Apply(stale); err != nil {
-		t.Fatalf("stale command: %v, want nil (dropped)", err)
+	if err := b.Apply(stale); !errors.Is(err, ErrCommandDropped) { // so nobody calls it sent (OSD-12)
+		t.Fatalf("stale command: %v, want ErrCommandDropped", err)
 	}
 	fresh := mixer.PlayerCommand{BusName: mprisPrefix + "example.other", Connection: unique, BusSession: second, Command: mixer.CommandPlay}
 	if err := b.Apply(fresh); err != nil {
@@ -722,6 +770,13 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 				value, f.cfg.playback = f.cfg.playback[0], f.cfg.playback[1:]
 			}
 			reply.Body = []any{dbus.MakeVariant(value)}
+		case mixer.CommandPlay, mixer.CommandPause, mixer.CommandNext, mixer.CommandPrevious:
+			if name, failing := f.cfg.errs[member+" "+dest]; failing {
+				fail(name)
+			} else {
+				f.mu.Unlock()
+				return
+			}
 		default:
 			f.mu.Unlock()
 			return
@@ -733,18 +788,9 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		// The handshake: "\x00AUTH", "AUTH EXTERNAL …", then "BEGIN".
-		r := bufio.NewReader(bus)
-		for _, answer := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
-			if _, err := r.ReadString('\n'); err != nil {
-				return
-			}
-			if answer == "" {
-				break
-			}
-			if _, err := bus.Write([]byte(answer)); err != nil {
-				return
-			}
+		r, err := serveAuth(bus)
+		if err != nil {
+			return
 		}
 		for {
 			call, err := dbus.DecodeMessage(r)
@@ -802,6 +848,24 @@ func fakeBus(t *testing.T, cfg fakeConfig) *fake {
 		replies.Send(signalMessage(sig), nil)
 	}
 	return f
+}
+
+// serveAuth does the bus's side of the D-Bus handshake, "\x00AUTH", "AUTH
+// EXTERNAL …", then "BEGIN", and returns the reader for the messages after it.
+func serveAuth(bus net.Conn) (*bufio.Reader, error) {
+	r := bufio.NewReader(bus)
+	for _, answer := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
+		if _, err := r.ReadString('\n'); err != nil {
+			return nil, err
+		}
+		if answer == "" {
+			break
+		}
+		if _, err := bus.Write([]byte(answer)); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 // noTimeout disables wall-clock call deadlines on a tracker in tests whose
@@ -3374,4 +3438,430 @@ func TestDESK02_PropertyDecodeErrorsDoNotEndTheSession(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A player can refuse a command before Apply looks for a failed send. That command was
+// sent, so Apply must not report it as unsent: the screen would lose "Spotify: next",
+// and the refusal would be missing from the log (OSD-12, MEDIA-04, ADR 0052).
+func TestOSD12_AFastAnswerIsNotAFailedSend(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		unsent bool
+		logged bool
+	}{
+		{"accepted", nil, false, false},
+		{"refused", dbus.Error{Name: "org.freedesktop.DBus.Error.NameHasNoOwner"}, false, true},
+		{"refused, as a pointer", &dbus.Error{Name: "org.freedesktop.DBus.Error.Failed"}, false, true},
+		{"not sent", dbus.ErrClosed, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			b := New(slog.New(slog.NewTextHandler(&log, nil)), "")
+			done := make(chan *dbus.Call, 1)
+			done <- &dbus.Call{Err: tc.err}
+			canceled := false
+			err := b.followCommand(mixer.PlayerCommand{BusName: "org.mpris.MediaPlayer2.example", Command: mixer.CommandNext},
+				done, func() { canceled = true })
+			if (err != nil) != tc.unsent || (tc.unsent && !errors.Is(err, tc.err)) {
+				t.Errorf("followCommand = %v, want an error only for a command that was not sent (%v)", err, tc.unsent)
+			}
+			if got := strings.Contains(log.String(), "media_command_failed"); got != tc.logged {
+				t.Errorf("refusal logged = %v, want %v; log:\n%s", got, tc.logged, log.String())
+			}
+			if !canceled {
+				t.Error("the call's context was not released")
+			}
+		})
+	}
+}
+
+// A PropertiesChanged signal records a timestamp (carrying Go's monotonic
+// clock reading) on wire arrival in DeliverSignal and carries that original
+// ReceivedAt unchanged through delivery — including across a blocked emit and
+// shared bus names — so a later Play or Pause cannot be answered by an earlier
+// signal (OSD-12, #396).
+func TestOSD12_SignalCarriesOriginalReceivedAtThroughDelivery(t *testing.T) {
+	b := New(slog.New(slog.DiscardHandler), "")
+	const conn = ":1.7"
+	const x, y = mprisPrefix + "alpha", mprisPrefix + "beta"
+	tr := newTracker(context.Background(), b, nil)
+	tr.track(mixer.Player{BusName: x, Connection: conn, Status: mixer.StatusPlaying})
+	tr.track(mixer.Player{BusName: y, Connection: conn, Status: mixer.StatusPlaying})
+
+	base := time.Now()
+	now := base
+	q := newSignalQueue()
+	q.now = func() time.Time { return now }
+
+	// Signal delivered at t0 keeps ReceivedAt == t0 even after clock advances.
+	q.DeliverSignal("", "", statusSignal(conn, mixer.StatusPlaying))
+	t1 := base.Add(10 * time.Millisecond)
+	now = t1
+
+	sig, receivedAt, ok := q.popWithTime()
+	if !ok {
+		t.Fatal("missing queued signal")
+	}
+	var got []mixer.Event
+	tr.signalAt(sig, receivedAt, func(evs ...mixer.Event) bool { got = append(got, evs...); return true })
+	wantPre := []mixer.Event{mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying, ReceivedAt: base}}
+	if !slices.Equal(got, wantPre) {
+		t.Fatalf("pre-dispatch repeated signal = %+v, want %+v", got, wantPre)
+	}
+
+	// Signal arriving at t1 carries ReceivedAt == t1 for all shared names.
+	q.DeliverSignal("", "", statusSignal(conn, mixer.StatusPaused))
+	sig, receivedAt, ok = q.popWithTime()
+	if !ok {
+		t.Fatal("missing post-dispatch signal")
+	}
+	got = nil
+	tr.signalAt(sig, receivedAt, func(evs ...mixer.Event) bool { got = append(got, evs...); return true })
+	wantPost := []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPaused, ReceivedAt: t1},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPaused, ReceivedAt: t1},
+	}
+	if !slices.Equal(got, wantPost) {
+		t.Fatalf("post-dispatch signal = %+v, want %+v", got, wantPost)
+	}
+
+	// Shared-name signal whose delivery blocks while time advances to t2 still
+	// carries its original arrival timestamp (t1) for every bus name.
+	q.DeliverSignal("", "", statusSignal(conn, mixer.StatusPlaying))
+	sig, receivedAt, ok = q.popWithTime()
+	if !ok {
+		t.Fatal("missing shared-name signal")
+	}
+	got = nil
+	tr.signalAt(sig, receivedAt, func(evs ...mixer.Event) bool {
+		now = base.Add(time.Second) // send/delivery delay while emit was blocked
+		got = append(got, evs...)
+		return true
+	})
+	wantShared := []mixer.Event{
+		mixer.PlayerStatusChanged{BusName: x, Status: mixer.StatusPlaying, ReceivedAt: t1},
+		mixer.PlayerStatusChanged{BusName: y, Status: mixer.StatusPlaying, ReceivedAt: t1},
+	}
+	if !slices.Equal(got, wantShared) {
+		t.Fatalf("shared-name signal blocked across delay = %+v, want %+v", got, wantShared)
+	}
+}
+
+// ApplyWithSendTime records the timestamp (carrying Go's monotonic clock
+// reading) right after GoWithContext returns, so a signal arriving while
+// ApplyWithSendTime waits on the connection mutex before submission retains
+// an earlier ReceivedAt than sentAt (OSD-12, #396).
+func TestOSD12_ApplyWithSendTimeOrdersTimestampAtSubmission(t *testing.T) {
+	const conn = ":1.7"
+	const x = mprisPrefix + "spotify"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{x: conn}, nil)
+	tr.b.startSession(f.conn)
+	_, session := tr.b.current()
+
+	// Hold b.mu to delay ApplyWithSendTime before it can acquire the connection
+	// mutex, validate the session, and submit the D-Bus call.
+	tr.b.mu.Lock()
+	type res struct {
+		sentAt time.Time
+		err    error
+	}
+	done := make(chan res, 1)
+	go func() {
+		sentAt, err := tr.b.ApplyWithSendTime(mixer.PlayerCommand{
+			BusName: x, Connection: conn, BusSession: session, Command: mixer.CommandPause,
+		})
+		done <- res{sentAt, err}
+	}()
+
+	// A repeated Playing signal arriving while ApplyWithSendTime waits before
+	// submission must have ReceivedAt before sentAt.
+	f.emit(statusSignal(conn, mixer.StatusPlaying))
+	select {
+	case <-f.queue.ready:
+	case <-time.After(5 * time.Second):
+		tr.b.mu.Unlock()
+		t.Fatal("timed out waiting for pre-submission signal")
+	}
+	sig, preReceivedAt, ok := f.queue.popWithTime()
+	if !ok || sig == nil || preReceivedAt.IsZero() {
+		tr.b.mu.Unlock()
+		t.Fatalf("pre-submission signal receivedAt = %v (ok=%v), want non-zero", preReceivedAt, ok)
+	}
+
+	// Release b.mu so ApplyWithSendTime submits the D-Bus call and captures sentAt.
+	tr.b.mu.Unlock()
+	var r res
+	select {
+	case r = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ApplyWithSendTime did not complete")
+	}
+	if r.err != nil || r.sentAt.IsZero() {
+		t.Fatalf("ApplyWithSendTime = (%v, %v), want non-zero time and nil err", r.sentAt, r.err)
+	}
+	if !preReceivedAt.Before(r.sentAt) {
+		t.Fatalf("pre-submission receivedAt %v is not before sentAt %v", preReceivedAt, r.sentAt)
+	}
+	expectCall(t, f, "Pause "+conn)
+
+	// A signal arriving after submission receives ReceivedAt >= sentAt.
+	f.emit(statusSignal(conn, mixer.StatusPaused))
+	select {
+	case <-f.queue.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for post-submission signal")
+	}
+	_, postReceivedAt, ok := f.queue.popWithTime()
+	if !ok || postReceivedAt.Before(r.sentAt) {
+		t.Fatalf("post-submission receivedAt = %v (ok=%v), want >= sentAt %v", postReceivedAt, ok, r.sentAt)
+	}
+}
+
+// A timely Paused signal arriving while the tracker is blocked discovering an
+// unrelated slow player keeps the arrival timestamp recorded in DeliverSignal
+// before the answer deadline, even when delivered after the deadline (OSD-12,
+// ADR 0052, #396).
+func TestOSD12_TimelySignalDuringSlowDiscoveryKeepsPreDeadlineTimestamp(t *testing.T) {
+	const spConn, slowConn = ":1.7", ":1.8"
+	const spName, slowName = mprisPrefix + "spotify", mprisPrefix + "slow"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{spName: spConn}, nil)
+
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	tr.callProperty = func(_ context.Context, dest, _, prop string) *dbus.Call {
+		if dest == slowConn && prop == "Identity" {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-gate
+		}
+		return &dbus.Call{Body: []any{dbus.MakeVariant(map[string]string{
+			"Identity": "Slow", "DesktopEntry": "slow", "PlaybackStatus": mixer.StatusPaused,
+		}[prop])}}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	out := make(chan mixer.Event, 8)
+	followDone := make(chan struct{})
+	go func() {
+		defer close(followDone)
+		_ = tr.follow(ctx, make(chan struct{}), f.queue, out)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-followDone:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	// Trigger unrelated slow player discovery and wait until t.add blocks.
+	f.emit(ownerSignal(slowName, "", slowConn))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(gate)
+		t.Fatal("slow discovery did not enter property read")
+	}
+
+	sentAt := time.Now()
+	// Spotify replies Paused while slow discovery is blocked.
+	f.emit(statusSignal(spConn, mixer.StatusPaused))
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.queue.snapshot()) == 0 {
+		if time.Now().After(deadline) {
+			close(gate)
+			t.Fatal("Paused signal was not queued during slow discovery")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cutoff := time.Now() // stands in for the deadline firing before discovery ends
+	time.Sleep(5 * time.Millisecond)
+	close(gate)
+
+	// Wait for Spotify's Paused event and verify ReceivedAt stayed in [sentAt, cutoff).
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-out:
+			if p, ok := ev.(mixer.PlayerStatusChanged); ok && p.BusName == spName {
+				if p.Status != mixer.StatusPaused || p.ReceivedAt.IsZero() || p.ReceivedAt.Before(sentAt) || !p.ReceivedAt.Before(cutoff) {
+					t.Fatalf("delayed timely report = %+v, want Paused with ReceivedAt in [%v, %v)", p, sentAt, cutoff)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("did not receive Spotify Paused event after slow discovery completed")
+		}
+	}
+}
+
+// ApplyWithSendTime returns the timestamp (carrying Go's monotonic clock
+// reading) recorded directly after GoWithContext returns, and Apply shares the
+// same path (OSD-12, #396).
+func TestOSD12_ApplyWithSendTimeRecordsSubmitTime(t *testing.T) {
+	const conn = ":1.7"
+	const x = mprisPrefix + "spotify"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{x: conn}, nil)
+	tr.b.startSession(f.conn)
+	_, session := tr.b.current()
+
+	before := time.Now()
+	sentAt, err := tr.b.ApplyWithSendTime(mixer.PlayerCommand{
+		BusName: x, Connection: conn, BusSession: session, Command: mixer.CommandPause,
+	})
+	after := time.Now()
+	if err != nil {
+		t.Fatalf("ApplyWithSendTime = %v, want nil", err)
+	}
+	if sentAt.IsZero() || sentAt.Before(before) || sentAt.After(after) {
+		t.Fatalf("send time %v not within [%v, %v]", sentAt, before, after)
+	}
+	expectCall(t, f, "Pause "+conn)
+
+	if err := tr.b.Apply(mixer.PlayerCommand{
+		BusName: x, Connection: conn, BusSession: session, Command: mixer.CommandPlay,
+	}); err != nil {
+		t.Fatalf("Apply = %v, want nil", err)
+	}
+	expectCall(t, f, "Play "+conn)
+}
+
+// ApplyWithSendTime returns a zero time for every command that was not sent:
+// no connection, an unsupported action, a stale session, or a closed
+// connection (OSD-12, #396).
+func TestOSD12_ApplyWithSendTimeReturnsZeroOnError(t *testing.T) {
+	b := New(slog.New(slog.DiscardHandler), "")
+
+	sentAt, err := b.ApplyWithSendTime(mixer.PlayerCommand{BusName: mprisPrefix + "x", Command: mixer.CommandPlay})
+	if !errors.Is(err, ErrNotConnected) || !sentAt.IsZero() {
+		t.Errorf("not connected: (%v, %v), want (zero, ErrNotConnected)", sentAt, err)
+	}
+
+	sentAt, err = b.ApplyWithSendTime(mixer.SetStreamVolume{StreamID: 1, Volume: 0.5})
+	if err == nil || !sentAt.IsZero() {
+		t.Errorf("unsupported action: (%v, %v), want (zero, error)", sentAt, err)
+	}
+
+	const conn = ":1.7"
+	const x = mprisPrefix + "spotify"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{x: conn}, nil)
+	tr.b.startSession(f.conn)
+	_, session := tr.b.current()
+	sentAt, err = tr.b.ApplyWithSendTime(mixer.PlayerCommand{
+		BusName: x, Connection: conn, BusSession: session + 1, Command: mixer.CommandPlay,
+	})
+	if !errors.Is(err, ErrCommandDropped) || !sentAt.IsZero() {
+		t.Errorf("stale session: (%v, %v), want (zero, ErrCommandDropped)", sentAt, err)
+	}
+
+	// Closed connection: GoWithContext fails synchronously with a transport error.
+	_ = f.conn.Close()
+	sentAt, err = tr.b.ApplyWithSendTime(mixer.PlayerCommand{
+		BusName: x, Connection: conn, BusSession: session, Command: mixer.CommandPause,
+	})
+	if err == nil || !sentAt.IsZero() {
+		t.Errorf("closed connection: (%v, %v), want (zero, transport error)", sentAt, err)
+	}
+}
+
+// slowLogHandler delays every logged record to prove ApplyWithSendTime records
+// sentAt immediately after GoWithContext returns, before inspecting or logging
+// a synchronous completed named refusal (OSD-12, #396).
+type slowLogHandler struct {
+	slog.Handler
+	delay time.Duration
+	hit   *atomic.Bool
+}
+
+func (h *slowLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	h.hit.Store(true)
+	time.Sleep(h.delay)
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h *slowLogHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return &slowLogHandler{Handler: h.Handler.WithAttrs(as), delay: h.delay, hit: h.hit}
+}
+
+func (h *slowLogHandler) WithGroup(name string) slog.Handler {
+	return &slowLogHandler{Handler: h.Handler.WithGroup(name), delay: h.delay, hit: h.hit}
+}
+
+func TestOSD12_ApplyWithSendTimePreDatesCompletedRefusal(t *testing.T) {
+	const conn = ":1.7"
+	const x = mprisPrefix + "spotify"
+	tr, f := scanned(t, &syncBuffer{}, map[string]string{x: conn}, nil)
+	f.setErr("Pause "+conn, "org.freedesktop.DBus.Error.Failed")
+	slow := &slowLogHandler{
+		Handler: slog.NewTextHandler(&syncBuffer{}, nil),
+		delay:   50 * time.Millisecond,
+		hit:     &atomic.Bool{},
+	}
+	tr.b.log = slog.New(slow)
+	tr.b.startSession(f.conn)
+	_, session := tr.b.current()
+
+	// Synchronize in b.now (right after GoWithContext, before followCommand):
+	// a ListNames round-trip on the same FIFO D-Bus connection finishes only
+	// after fakeBus has answered Pause with the named refusal and godbus has
+	// delivered it into done, deterministically exercising followCommand's
+	// synchronous refusal branch.
+	var recorded time.Time
+	var loggedBeforeNow bool
+	tr.b.now = func() time.Time {
+		loggedBeforeNow = slow.hit.Load()
+		var names []string
+		if err := f.conn.BusObject().Call(busName+".ListNames", 0).Store(&names); err != nil {
+			t.Errorf("ListNames fence failed: %v", err)
+		}
+		recorded = time.Now()
+		return recorded
+	}
+
+	sentAt, err := tr.b.ApplyWithSendTime(mixer.PlayerCommand{
+		BusName: x, Connection: conn, BusSession: session, Command: mixer.CommandPause,
+	})
+	after := time.Now()
+	if err != nil {
+		t.Fatalf("ApplyWithSendTime = %v, want nil (a named refusal is an answer, not an unsent command)", err)
+	}
+	if loggedBeforeNow {
+		t.Fatal("refusal was logged before ApplyWithSendTime captured sentAt")
+	}
+	if !slow.hit.Load() {
+		t.Fatal("synchronous refusal did not trigger followCommand's error log")
+	}
+	if sentAt.IsZero() || !sentAt.Equal(recorded) {
+		t.Fatalf("send time = %v, want %v", sentAt, recorded)
+	}
+	if elapsed := after.Sub(sentAt); elapsed < 40*time.Millisecond {
+		t.Errorf("after.Sub(sentAt) = %v, want >= 40ms (sentAt must pre-date delayed refusal logging)", elapsed)
+	}
+	expectCall(t, f, "Pause "+conn)
+	expectCall(t, f, "ListNames "+busName)
+}
+
+// DeliverSignal records the arrival timestamp (carrying Go's monotonic clock
+// reading) of each queued signal before it can queue behind a discovery, and
+// popWithTime returns it in arrival order (OSD-12, #396).
+func TestOSD12_SignalQueueRecordsReceivedAtAtArrival(t *testing.T) {
+	q := newSignalQueue()
+
+	before := time.Now()
+	q.DeliverSignal("", "", statusSignal(":1.7", mixer.StatusPlaying))
+	after := time.Now()
+
+	sig, receivedAt, ok := q.popWithTime()
+	if !ok || sig == nil {
+		t.Fatal("popWithTime returned no signal")
+	}
+	if receivedAt.IsZero() || receivedAt.Before(before) || receivedAt.After(after) {
+		t.Fatalf("receive time %v not within [%v, %v]", receivedAt, before, after)
+	}
+	if _, _, ok := q.popWithTime(); ok {
+		t.Fatal("popWithTime returned a signal from an empty queue")
+	}
 }

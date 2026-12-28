@@ -84,7 +84,7 @@ above. Cases still in the old `Setup`/`Steps` form stay valid until they are mig
 
 ## Planned slots
 
-Upcoming 0.4.0 features — the on-screen display (#31) and problem LEDs (#100) — get
+Upcoming features get
 reserved **Planned** slots in the [release runbook](../journeys.md) and area files
 instead of unwritten `TC-` ids, so no unwritten case can be mistaken for a passing one.
 A slot becomes a real case, with its id, when its feature lands.
@@ -107,6 +107,7 @@ leave audio muted or too loud come first.
 | SVC | [svc.md](svc.md) | The service: start, stop, crash, several users; the Status line *(Phase 1.6)* |
 | MEDIA | [media.md](media.md) | R on app columns and on outputs with `player`, and the media keys *(Phase 1.5)* |
 | LAUNCH | [launch.md](launch.md) | Launcher buttons and the lock screen *(Phase 1.5)* |
+| OSD | [osd.md](osd.md) | The on-screen display on KDE and GNOME *(Phase 1.7)* |
 | INPUT | [input.md](input.md) | Default microphone switching, held buttons, talk-over and ownership *(Phase 1.6 follow-up)* |
 | NFR | [nfr.md](nfr.md) | Package descriptions, copyright and license texts |
 | QA | [qa.md](qa.md) | Agent permissions, container restrictions, audit records and real systemd checks |

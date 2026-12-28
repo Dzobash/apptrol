@@ -33,8 +33,12 @@ type world struct {
 	commands     []PlayerCommand // media player commands sent
 	launched     []LaunchApp     // apps started
 	holds        []After         // pause delays the service was asked to run
+	answers      []After         // waits for a player's answer it was asked to run (OSD-12)
 	controller   []Action        // ReleaseController and TakeController, in order
 	last         []Action        // actions of the most recent do call, all its events
+	feedback     []Feedback      // outcomes for the screen (OSD-11)
+	queued       *Feedback       // what the display would still have to send (OSD-12)
+	live         []string        // microphones a read showed live (OSD-15)
 	endedAnswers []EndLEDAnswer  // answer ends the mixer asked for, in order
 
 	// The world's own simple outage model (LED-12): the server was lost and
@@ -114,8 +118,10 @@ func (w *world) do(evs ...Event) *world {
 	for _, ev := range evs {
 		wasLost := w.audioLost
 		w.forgetGone(ev)
+		shown := len(w.feedback)
 		acts := w.m.Handle(ev)
 		w.apply(acts)
+		w.queue(w.feedback[shown:])
 		if _, ok := ev.(AudioLost); ok && wasLost {
 			// A further AudioLost in the same outage changes nothing: it
 			// must not start another wait (LED-12, ADR 0051 section 4).
@@ -130,6 +136,23 @@ func (w *world) do(evs ...Event) *world {
 		}
 	}
 	return w
+}
+
+// queue does what the service and the display do with an outcome that nothing sends yet.
+func (w *world) queue(told []Feedback) {
+	w.t.Helper()
+	if w.m.OutcomeOver() {
+		w.queued = nil
+	}
+	if len(told) > 1 {
+		w.t.Fatalf("one event told %+v", told)
+	}
+	if len(told) == 1 {
+		w.queued = nil
+		if f, ok := w.m.Outcome(); ok {
+			w.queued = &f
+		}
+	}
 }
 
 // shutdown stops the mixer like the service does (SVC-07).
@@ -194,9 +217,20 @@ func (w *world) apply(acts []Action) {
 		case LaunchApp:
 			w.launched = append(w.launched, a)
 		case After:
+			if a.Reason == WaitAnswer { // only the screen waits for it (OSD-12)
+				w.answers = append(w.answers, a)
+				continue
+			}
 			w.holds = append(w.holds, a)
 		case ReleaseController, TakeController:
 			w.controller = append(w.controller, a)
+		case Feedback:
+			if a.Confirmed && a.Type == Input.String() {
+				w.t.Errorf("a microphone's mute called confirmed: %+v", a) // OSD-15, also while fuzzing
+			}
+			w.feedback = append(w.feedback, a)
+		case MicrophoneLive:
+			w.live = append(w.live, a.TargetID)
 		default:
 			w.t.Fatalf("unknown action %T", a)
 		}

@@ -56,9 +56,10 @@ type Session interface {
 }
 
 // Launcher starts apps for launcher buttons (internal/launcher, ADR 0019);
-// it does not wait for them.
+// it does not wait for them. report gets the outcome later, on another goroutine
+// (OSD-07).
 type Launcher interface {
-	Launch(l mixer.LaunchApp)
+	Launch(l mixer.LaunchApp, report func(launcher.Outcome))
 }
 
 // Controller is the MIDI controller (internal/controller/rawmidi).
@@ -109,6 +110,7 @@ type Options struct {
 	InstalledApps func() launcher.Apps
 	Launcher      Launcher // may be nil: launcher buttons do nothing
 	Status        Status   // may be nil: no Status line
+	Display       Display  // may be nil: nothing is shown on screen
 
 	// Zero values mean the defaults: the file is checked every second, and the
 	// state is saved at most once per second.
@@ -158,6 +160,10 @@ const audioOutageDelay = 2 * time.Second
 // ADR 0053 section 2).
 const controllerGraceDelay = 5 * time.Second
 
+// playerAnswerDelay is how long a player's new state counts as its answer to a button
+// (OSD-12, ADR 0052). It is as long as the desktop adapter waits for a reply.
+const playerAnswerDelay = 2 * time.Second
+
 type service struct {
 	o     Options
 	log   *slog.Logger // apptrol.component=service; see logFor for the others
@@ -168,15 +174,19 @@ type service struct {
 	leds  *leds.Driver[mixer.LED]
 	saver *state.Saver
 	// Wait timers hand Elapsed events back to the loop until actx ends with
-	// the adapters (ADR 0051).
-	events chan<- mixer.Event
-	actx   context.Context
+	// the adapters (ADR 0051). answerDeadlines hands the absolute deadline of
+	// a sent Play/Pause command from do(PlayerCommand) to the immediately
+	// following after(WaitAnswer) in the same service turn (OSD-12, #396).
+	events          chan<- mixer.Event
+	actx            context.Context
+	answerDeadlines map[string]time.Time
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
 	connected, released, stopping bool
 	controls                      int
 	status                        string
+	outage                        bool // what the display was told last
 	// The tray icon (TRAY-02, ADR 0053 sections 2, 5 and 6): the status sent
 	// last, so only a change goes out, whether any was sent yet, the one
 	// timer channel of the running controller grace (nil: none runs) and the
@@ -205,6 +215,9 @@ func Run(ctx context.Context, o Options) error {
 	if o.PauseDelay == 0 {
 		o.PauseDelay = playerPauseDelay
 	}
+	if o.Display == nil {
+		o.Display = noDisplay{}
+	}
 	if o.ControllerGrace == 0 {
 		o.ControllerGrace = controllerGraceDelay
 	}
@@ -226,6 +239,7 @@ func Run(ctx context.Context, o Options) error {
 		setup = cfg.Setup()
 		s.port = cfg.Controller.Port
 		s.controls = len(cfg.Layout().Assignments)
+		o.Display.SetEnabled(cfg.OSD.Enabled) // OSD-05
 	}
 
 	saved := s.loadState()
@@ -266,6 +280,9 @@ func Run(ctx context.Context, o Options) error {
 		},
 	}
 	if o.Desktop != nil {
+		// Hand the service event queue directly to the desktop adapter so its
+		// own sendLive sees a full queue and drops queued player reports when
+		// the session bus connection ends (DESK-02, OSD-12, ADR 0018).
 		runs = append(runs, func() { _ = o.Desktop.Run(actx, events) })
 	}
 	if o.Session != nil {
@@ -288,6 +305,9 @@ func Run(ctx context.Context, o Options) error {
 	for {
 		select {
 		case <-ctx.Done():
+			// First of all, as everything below can wait for a log that hangs. The
+			// session bus that it needs lasts until stopAdapters (OSD-28).
+			o.Display.Quit()
 			s.stopping = true
 			s.updateStatus()
 			s.shutdown()
@@ -441,6 +461,7 @@ func (s *service) configWarnings(path string, warnings []config.Warning) {
 
 // launcherWarnings warns about launchers whose desktop ID is not installed;
 // the configuration stays valid, as the app may be installed later (LAUNCH-10).
+// It also warns about a configured name that cannot be shown on screen (OSD-06).
 // The installed apps are found with the launcher component's logger, so a
 // desktop file rejected as unreadable is logged and a missing app can be
 // explained from the logs (LAUNCH-02, ADR 0019, #260).
@@ -452,6 +473,10 @@ func (s *service) launcherWarnings(cfg *config.Config) {
 	for _, m := range installed().Missing(cfg.LauncherApps()) {
 		s.logFor(logattr.Config).Warn("desktop ID not installed; the button will not start anything (`apptrol list apps` shows the installed ones)",
 			logattr.KeyLayout, m.Layout, logattr.KeyButton, buttonLabel(m.Button), logattr.KeyLauncherDesktopID, m.DesktopID)
+	}
+	for _, n := range launcher.HiddenNames(cfg) {
+		s.logFor(logattr.Config).Warn("the launcher's name cannot be shown on screen; a text without a name is shown instead",
+			logattr.KeyLayout, n.Layout, logattr.KeyButton, buttonLabel(n.Button)) // never the name itself (OSD-06)
 	}
 }
 
@@ -540,6 +565,7 @@ func (s *service) configChanged(ch config.Change) {
 		s.updateTray()
 		return
 	}
+	s.o.Display.SetEnabled(cfg.OSD.Enabled) // OSD-05, before the log (OSD-28)
 	// A successful reload ends the rejected-reload warning (TRAY-02).
 	s.reloadRejected = false
 	log.Info("configuration reloaded", logattr.KeyFilePath, path, logattr.KeyControls, len(cfg.Layout().Assignments))
@@ -714,8 +740,15 @@ func (s *service) handle(ev mixer.Event) bool {
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
 		s.leds.Suspend()
 	}
+	actions := s.m.Handle(ev)
+	// Before the actions, which write the log (OSD-28).
+	if due := s.m.AudioOutageDue(); due != s.outage {
+		s.outage = due
+		s.o.Display.AudioOutage(due) // the mixer's wait is the 2 s of OSD-22
+	}
+	s.withdrawOutcome()
 	draw := false
-	for _, a := range s.m.Handle(ev) {
+	for _, a := range actions {
 		switch a := a.(type) {
 		case mixer.SetLED:
 			s.leds.Set(a.LED, a.Pattern)
@@ -770,6 +803,12 @@ func (s *service) after(a mixer.After) {
 		delay = soloPauseDelay
 	case mixer.WaitAudio:
 		delay = audioOutageDelay
+	case mixer.WaitAnswer:
+		delay = playerAnswerDelay
+		if deadline, ok := s.answerDeadlines[a.Key]; ok {
+			delete(s.answerDeadlines, a.Key)
+			delay = max(time.Until(deadline), 0)
+		}
 	default:
 		return
 	}
@@ -787,6 +826,9 @@ func (s *service) do(a mixer.Action) {
 		mixer.SetOutputVolume, mixer.SetOutputMute, mixer.ReleaseOutput, mixer.KeepOutput, // output volume, mute and ownership (OUT-01, OUT-05, OUT-06, CTRL-06, ADR 0027)
 		mixer.ForgetOutputVolume, mixer.KeepDevice, mixer.ReleaseDevice, mixer.ForgetDeviceVolume: // default ownership (INPUT-09, OUT-03, ADR 0038)
 		err := s.o.Audio.Apply(a)
+		if err != nil {
+			s.actionFailed(a, err)
+		}
 		switch {
 		case err == nil:
 		case pulse.IsGone(err), errors.Is(err, pulse.ErrNotConnected):
@@ -800,16 +842,46 @@ func (s *service) do(a mixer.Action) {
 		}
 	case mixer.LaunchApp:
 		if s.o.Launcher != nil {
-			s.o.Launcher.Launch(a) // logs what it starts, and failures
+			// It logs what it starts, and failures. The outcome goes straight to the
+			// display, which knows the screen's state at that moment (OSD-07, OSD-09).
+			about := aboutFeedback(s.m.About(a.Button)) // here: the mixer belongs to this loop
+			s.o.Launcher.Launch(a, func(o launcher.Outcome) { s.o.Display.Show(launchMessage(about, o)) })
 		}
 	case mixer.After:
 		s.after(a)
 	case mixer.PlayerCommand:
-		if s.o.Desktop == nil {
-			return
+		var sentAt time.Time
+		err := desktop.ErrCommandDropped // without a desktop, nothing is sent
+		if s.o.Desktop != nil {
+			// Refusals are logged by the adapter when the answer arrives.
+			if d, ok := s.o.Desktop.(interface {
+				ApplyWithSendTime(mixer.Action) (time.Time, error)
+			}); ok {
+				sentAt, err = d.ApplyWithSendTime(a)
+			} else {
+				err = s.o.Desktop.Apply(a)
+			}
 		}
-		// Refusals are logged by the adapter when the answer arrives.
-		if err := s.o.Desktop.Apply(a); err != nil {
+		key := a.Connection
+		if key == "" {
+			key = a.BusName
+		}
+		if err != nil {
+			delete(s.answerDeadlines, key)
+			s.actionFailed(a, err)
+		} else if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
+			if !sentAt.IsZero() {
+				deadline := sentAt.Add(playerAnswerDelay)
+				s.m.PlayerCommandWindow(a, sentAt, deadline)
+				if s.answerDeadlines == nil {
+					s.answerDeadlines = map[string]time.Time{}
+				}
+				s.answerDeadlines[key] = deadline
+			} else {
+				delete(s.answerDeadlines, key)
+			}
+		}
+		if err != nil && !errors.Is(err, desktop.ErrCommandDropped) { // a drop is in the log already
 			s.logFor(logattr.Desktop).Debug("media player command not sent", logattr.KeyPlayerBusName, a.BusName,
 				logattr.KeyPlayerCommand, a.Command, logattr.Error(logattr.ErrMediaCommand, err))
 		}
@@ -834,8 +906,32 @@ func (s *service) do(a mixer.Action) {
 		s.updateStatus()
 	case mixer.StateChanged:
 		s.saver.Request(s.m.Snapshot())
+	case mixer.Feedback:
+		// As it is now, after the actions before it.
+		if f, ok := s.m.Outcome(); ok {
+			s.o.Display.Show(feedbackMessage(f))
+		} else {
+			s.o.Display.WithdrawQueued() // nothing would watch over an older one any more
+		}
+	case mixer.MicrophoneLive:
+		s.o.Display.WithdrawMute(a.TargetID) // OSD-15
 	case mixer.Notice:
 		s.logFor(logattr.Mixer).Log(context.Background(), a.Level, a.Msg, a.Attrs...)
+	}
+}
+
+// actionFailed tells the mixer what was not carried out: the outcome that follows would
+// otherwise call it done (OSD-12).
+func (s *service) actionFailed(a mixer.Action, err error) {
+	s.m.Handle(mixer.ActionFailed{Action: a, Gone: pulse.IsGone(err)})
+	s.withdrawOutcome()
+}
+
+// withdrawOutcome drops the last outcome from the display's queue once it is not true any
+// more (OSD-12).
+func (s *service) withdrawOutcome() {
+	if s.m.OutcomeOver() {
+		s.o.Display.WithdrawQueued()
 	}
 }
 

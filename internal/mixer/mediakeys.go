@@ -20,7 +20,7 @@ import (
 func (m *Mixer) launch(a *actions, b LED) {
 	l, ok := m.setup.Launchers[b]
 	if !ok {
-		a.notice(slog.LevelDebug, "button has no function: no launcher configured", logattr.KeyButton, b.String())
+		a.notice(slog.LevelDebug, "button has no function: no launcher configured", m.aboutButton(b)...)
 		return
 	}
 	switch {
@@ -31,10 +31,12 @@ func (m *Mixer) launch(a *actions, b LED) {
 	case m.screenLocked():
 		a.notice(slog.LevelWarn, "launcher pressed while the screen is locked; nothing started",
 			m.lockedLaunch(b, l)...)
+		m.tell(a, m.feedback(FeedbackLauncherBlocked, controlOfButton(b), b.String()))
 		return
 	default:
 		a.notice(slog.LevelInfo, "launcher not started: the screen is not known to be unlocked",
-			logattr.KeyButton, b.String(), logattr.KeyScreenState, string(m.screen))
+			m.aboutButton(b, logattr.KeyScreenState, string(m.screen))...)
+		m.tell(a, m.feedback(FeedbackLauncherBlocked, controlOfButton(b), b.String()))
 		return
 	}
 	a.add(LaunchApp{Button: b, Launch: l})
@@ -45,9 +47,28 @@ func (m *Mixer) launch(a *actions, b LED) {
 	}
 }
 
+// controlOfButton is the control that a launcher or media button belongs to: the
+// slider of R's column. A transport button belongs to none.
+func controlOfButton(b LED) Control {
+	if b.Transport != NoTransport {
+		return Control{}
+	}
+	return Control{Slider, b.Column}
+}
+
+// aboutButton returns the log attributes of a press on b, with the control it belongs
+// to, if any, and what is on that control (LOG-14).
+func (m *Mixer) aboutButton(b LED, extra ...any) []any {
+	attrs := append([]any{logattr.KeyButton, b.String()}, extra...)
+	if c := controlOfButton(b); c.Valid() {
+		return m.about(c, attrs...)
+	}
+	return attrs
+}
+
 // lockedLaunch returns the attributes of a launcher pressed while locked.
 func (m *Mixer) lockedLaunch(b LED, l Launch) []any {
-	attrs := []any{logattr.KeyButton, b.String(), logattr.KeyScreenState, string(m.screen)}
+	attrs := m.aboutButton(b, logattr.KeyScreenState, string(m.screen))
 	if l.DesktopID != "" {
 		return append(attrs, logattr.KeyLauncherDesktopID, l.DesktopID)
 	}
@@ -99,7 +120,8 @@ func (m *Mixer) mediaBlocked(a *actions, b LED) bool {
 		return false
 	}
 	a.notice(slog.LevelWarn, "media button pressed while this session is not in front; nothing sent",
-		logattr.KeyButton, b.String(), logattr.KeyScreenState, string(m.screen))
+		m.aboutButton(b, logattr.KeyScreenState, string(m.screen))...)
+	m.tell(a, m.feedback(FeedbackMediaBlocked, controlOfButton(b), b.String()))
 	return true
 }
 
@@ -258,11 +280,28 @@ func (m *Mixer) transportPressed(a *actions, b TransportButton) {
 			p.state.pauseCommanded = true // its Paused shows at once for every name of this program (ADR 0033, #278)
 		}
 	}
+	var c Control // none for a player on no control
+	if p.target != "" {
+		c = m.controlOf[p.target]
+	}
 	a.add(PlayerCommand{BusName: p.BusName, Connection: p.Connection, BusSession: p.BusSession, Command: command})
+	if b == Play {
+		// The wait starts right after the command, before the notice, as with
+		// R: the service carries out actions in order, so a notice in between
+		// would delay the wait and lose a report that comes early (OSD-12).
+		m.askPlayer(a, p, c, b.String())
+	}
 	attrs := []any{logattr.KeyButton, b.String(), logattr.KeyPlayerBusName, p.BusName,
 		logattr.KeyPlayerIdentity, p.Identity, logattr.KeyPlayerCommand, command, logattr.KeyPlayerSelection, selection}
 	if p.target != "" {
 		attrs = m.aboutTarget(p.target, attrs...)
 	}
 	a.notice(slog.LevelInfo, "media key", attrs...)
+	if b == Play {
+		return
+	}
+	f := m.feedback(FeedbackCommand, c, b.String())
+	f.Command = command
+	m.tell(a, f)
+	m.told.program = holdKeyOf(p) // a send that fails refuses only this program's outcome (OSD-12)
 }

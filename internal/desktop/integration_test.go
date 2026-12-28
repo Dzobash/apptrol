@@ -130,10 +130,17 @@ func (s *syncBuffer) String() string {
 
 func runBus(t *testing.T, address string) *harness {
 	t.Helper()
+	return runBusWith(t, address, func(*Bus) {})
+}
+
+// runBusWith is runBus with something to do before Run.
+func runBusWith(t *testing.T, address string, prepare func(*Bus)) *harness {
+	t.Helper()
 	h := &harness{t: t, events: make(chan mixer.Event, 64), log: &syncBuffer{}, done: make(chan struct{})}
 	b := New(slog.New(slog.NewTextHandler(h.log, &slog.HandlerOptions{Level: slog.LevelDebug})), address)
 	b.retryMin, b.retryMax = 20*time.Millisecond, 50*time.Millisecond
 	h.bus = b
+	prepare(b)
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	go func() { _ = b.Run(ctx, h.events); close(h.done) }()
@@ -148,7 +155,7 @@ func (h *harness) session() uint64 {
 	return session
 }
 
-func (h *harness) next() mixer.Event {
+func (h *harness) nextRaw() mixer.Event {
 	h.t.Helper()
 	select {
 	case ev := <-h.events:
@@ -157,6 +164,19 @@ func (h *harness) next() mixer.Event {
 		h.t.Fatalf("no event within 5 s; log:\n%s", h.log.String())
 		return nil
 	}
+}
+
+func (h *harness) next() mixer.Event {
+	h.t.Helper()
+	ev := h.nextRaw()
+	if p, ok := ev.(mixer.PlayerStatusChanged); ok {
+		if p.ReceivedAt.IsZero() {
+			h.t.Fatalf("PlayerStatusChanged %+v arrived without ReceivedAt (OSD-12)", p)
+		}
+		p.ReceivedAt = time.Time{}
+		return p
+	}
+	return ev
 }
 
 // snapshotWith waits for a snapshot and returns the player with the name.
@@ -438,8 +458,8 @@ func TestIntegration_DESK02_ReconnectsAfterTheBusRestarts(t *testing.T) {
 
 	// R was pressed for the old player before the mixer handled the restart.
 	stale := mixer.PlayerCommand{BusName: chosen, Connection: old.Connection, BusSession: old.BusSession, Command: mixer.CommandPause}
-	if err := h.bus.Apply(stale); err != nil {
-		t.Fatal(err)
+	if err := h.bus.Apply(stale); !errors.Is(err, ErrCommandDropped) {
+		t.Fatalf("stale command: %v, want ErrCommandDropped", err)
 	}
 	h.waitForLog("media player command dropped", chosen)
 	// A command chosen on the new bus reaches the other program; the stale

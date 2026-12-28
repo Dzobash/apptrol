@@ -53,13 +53,13 @@ How the service is put together. Decisions and their reasons are in
 | Package | Responsibility |
 |---|---|
 | `cmd/apptrol` | Command line: `run`, `list` (whole or one section, LAUNCH-16), `check`, `test`, `version`; wires everything together |
-| `internal/service` | Event loop; the `Controller`, `Audio`, `Desktop`, `Power`, `Launcher` and `Status` interfaces; turns mixer actions into adapter calls; owns the LED driver and the mixer's wait timers; keeps the Status line up to date; config reload and its warnings, each logged by its text or with its own message and attributes; shutdown |
+| `internal/service` | Event loop; the `Controller`, `Audio`, `Desktop`, `Power`, `Launcher`, `Status` and `Display` interfaces; turns mixer actions into adapter calls, and outcomes into on-screen text (`display.go`); owns the LED driver and the mixer's wait timers; keeps the Status line up to date; config reload and its warnings, each logged by its text or with its own message and attributes; shutdown |
 | `internal/mixer` | Core logic (pure): matching streams, inputs, output devices and media players to controls, following default inputs and outputs, device ownership, device volume, positions, `max_volume`, user mutes, solo, held microphone buttons and talk-over, R, media keys, launcher presses, what is blocked in each screen state, LED computation |
 | `internal/leds` | LED shapes and frames, short answers such as the Record flash, and scheduling animation and retries in the service loop (LED-10, ADR 0051) |
 | `internal/controller` | MIDI decoding; the nanoKONTROL2 CC/LED map, including which buttons have LEDs |
 | `internal/controller/rawmidi` | Linux raw MIDI backend: discovery by sound card id, plug/unplug, read/write; lets go of the controller and takes it back (ADR 0029) |
 | `internal/audio/pulse` | PulseAudio-protocol backend for PipeWire (`pipewire-pulse`): playback streams, capture devices and output devices, their volume and mute; default inputs and outputs and their changes; output channel positions and ratios; input/output ownership guards; reconnects; `apptrol list` data |
-| `internal/desktop` | D-Bus session bus (`godbus`, ADR 0017): finds MPRIS media players and follows them, sends them commands; exports the status tray icon (ADR 0053); reconnects; never starts a service |
+| `internal/desktop` | D-Bus session bus (`godbus`, ADR 0017): finds MPRIS media players and follows them, sends them commands; exports the status tray icon (ADR 0053); also the sender for the on-screen display (ADR 0052); reconnects; never starts a service, except that a Notify may make the bus start a notification service (DESK-03, OSD-18) |
 | `internal/session` | logind on the D-Bus system bus (`godbus`, ADR 0023, ADR 0024): reports each wake-up, repeated while the controller starts, whether the user's graphical session is unlocked, locked, behind another session or unknown, and whose session is in front at the seat (ADR 0029); reconnects |
 | `internal/launcher` | Installed apps from their desktop files (XDG folders, `Exec` parsing) for `apptrol list apps`; starts launcher apps through systemd (`go-systemd`, ADR 0019) |
 | `internal/systemd` | The unit's Status line: sends `STATUS=` to systemd through go-systemd's `daemon` package (pure Go, no `sdjournal`, ADR 0017); sends nothing without `NOTIFY_SOCKET` (SVC-13, ADR 0007) |
@@ -238,6 +238,11 @@ attributes so far (CFG-18, ADR 0026 point 7):
 apptrol check   - inputs.mic: the same id is defined in two tables ([apps] and [inputs])
 log             ERROR the changed configuration is invalid; keeping the current settings … apptrol.app.id=mic error.type=config_invalid exception.message="inputs.mic: the same id …"
 ```
+
+`[osd]` (OSD-05, [ADR 0052](adr/0052-on-screen-display.md)) and a launcher button's
+optional `name` (OSD-06) belong to the [on-screen display](#on-screen-display). The
+service hands over `enabled` at the start and on a valid reload; a rejected reload
+changes nothing.
 
 ## Default input and microphone ownership
 
@@ -1099,6 +1104,114 @@ The D-Bus session bus, through `godbus` (ADR 0017, ADR 0018):
   limit:** godbus sends under one lock, so a stalled bus socket blocks a tray write and
   every other write behind it, media commands and shutdown included (TRAY-06, ADR 0053).
 
+### On-screen display
+
+The sender for desktop notifications (`org.freedesktop.Notifications`, ADR 0052, simple
+version) uses the same connection. The service tells it what happened (#31).
+
+```text
+session watcher ── SetScreen ────────────────┐
+service, launchers ── Show, AudioOutage, … ──┤ under a lock, memory only
+                                             ▼
+session bus ── answers, signals ────────► osdState ── records ──► log writer
+            ◄── one command at a time ── osdSession               (own goroutine)
+                                         (one goroutine per connection)
+```
+
+**What is shown.** The mixer decides what a press or an outside change led to, and
+returns it as a `Feedback` action after the changes that it needs. The service carries
+those out first and sends the mixer an `ActionFailed` for each one that was not taken.
+Then it asks for the outcome as it is by now (`Mixer.Outcome`), and `feedbackMessage`, a
+pure function, makes the text:
+
+```text
+M pressed ──► mixer ──► SetStreamMute, Feedback{muted, confirmed}
+                              │               │
+              audio server ◄──┘               ▼
+              takes it          ──────►  "Spotify: muted"
+              refuses it        ──────►  "Spotify: muting…"
+```
+
+- **An outcome that waits must stay true (OSD-12):** the mixer checks the last one after
+  every event. When it is over (`Mixer.OutcomeOver`), the service calls the display's
+  `WithdrawQueued` before it carries out anything, because a write can take seconds.
+
+- **Only outcomes (OSD-11):** a volume that the audio server refused, a refused unmute,
+  an unmute of something that is not there, and a command that was not sent show nothing
+  (`desktop.ErrCommandDropped` tells the service about the last one). Starting, stopping,
+  a reload and new streams show nothing either: nobody asked for them at that moment.
+- **Play and pause** show the first "playing" or "paused" that the player itself reports.
+  The mixer waits 2 s for it (`WaitAnswer`, one of the service's timers). A command that
+  was not sent, a player that goes, a new session bus and a reload end the wait. A refusal
+  is only logged.
+  Stop, Next and Previous are shown as sent, because a player may have nothing to report
+  after them (OSD-12).
+- **A mute is shown as it is heard:** an app that solo keeps silent stays "muted" when
+  its own mute ends. Apps and outputs count as confirmed when they are there and the
+  server took the change. An `ActionFailed` changes no audio, but the mixer remembers it:
+  the next press then still shows "muting…", although nothing new is written. A stream
+  that had just ended counts as gone, not as failed.
+- **Talk-over:** the percentage is the lowered one that was applied (OSD-13).
+- **Microphones never show "muted" yet.** That needs the confirmation of ADR 0051 §3.1,
+  which comes in a later version. Until then a muted microphone shows "muting…"
+  (OSD-15). Each read that shows a microphone live already reaches the display
+  (`MicrophoneLive`).
+- **Launchers** report how the start ended on their own goroutine, straight to the
+  display. It knows the screen's state at that moment, so a program that takes long to
+  start still shows no name on a screen that was locked meanwhile (OSD-07, OSD-09).
+- **Order:** the session watcher gives a new screen state to the display before it logs
+  it or queues it for the mixer, so neither a busy event loop nor a slow log keeps a name
+  on a locked screen (OSD-09, OSD-17). A signal about the session, or a lost connection,
+  makes it "unknown" for the display at that moment, until the watcher has read the state
+  again. The display gets it from nowhere else. `Quit` runs
+  first when the service stops, before anything is logged and before the session bus ends
+  (OSD-28).
+- **The audio warning** follows the mixer's `AudioOutageDue`, the same 2 s wait as the
+  running light (LED-12, OSD-22). The display has no clock of its own for it.
+
+Not connected:
+
+- The **LED warning** and its repeat after a rejected microphone open: the detection of
+  ADR 0054 does not exist yet (#371).
+- **Rejected reload, invalid configuration, unplugged controller** (OSD-20). Decided:
+  they share one extra notification, which comes in a later change.
+- **Menu pages** (OSD-12) and a **held Cycle** (OSD-10): neither exists yet.
+
+**How it is sent:**
+
+- **State:** `osdState` has three boxes: feedback, audio warning and LED warning. Each
+  holds what it should show, what it shows, and at most one open `Notify`. `next`
+  compares them and returns one command: show, replace or close. It does no I/O
+  (OSD-19, OSD-27).
+- **Checked twice:** the session chooses a command, prepares the whole call, and then
+  chooses again. If the command is no longer the same, the call is not sent. After this
+  check nothing but the call follows. A lock or a live microphone in between therefore
+  stops it (OSD-15, OSD-17).
+- **Order without a queue:** `godbus` reads the connection on one goroutine. That one
+  puts each answer (through an interceptor, which leaves the call open if somebody else
+  sent it) and each of the display's signals straight into the state. So nothing piles up
+  while a write hangs, and no owner change is lost. While a warning's `Notify` is
+  open, the newest 64 closes are remembered; if the user's close is an older one, the
+  warning counts as visible (OSD-19, OSD-23).
+- **Nobody waits:** a report from the service only takes the lock for work in memory. Log
+  records go to a goroutine of their own, which runs only while there are some. At most 64
+  wait; the rest is counted (`on-screen log records dropped`). `Quit` closes all three
+  boxes and waits at most 200 ms (OSD-28).
+- **Nothing grows:** a call that no longer matters is given up, a close asks for no
+  answer, and the connection numbers its messages with a plain counter. The generator
+  of `godbus` would remember each number until its answer comes (OSD-19).
+- **Whose id:** an id counts only for the unique bus name that gave it, and belongs to one
+  notification for good, as the specification says. So a lock closes the last feedback of
+  the present service, even if it seems to be gone, and so do Quit and an answer that gives
+  the box another id (OSD-17, OSD-28). Closes from an earlier owner
+  are ignored. If the present service answers a call that was given up, that
+  notification is closed (OSD-18).
+- **Starting a service:** only a `Notify` while no service runs may start one. This is
+  the one exception to DESK-03. When the service goes, the wanted warnings wait 30 s, so
+  one that fails on a warning is not started again and again (OSD-26).
+- **Failures stay here:** no error of the display ends the connection that the media
+  players use.
+
 ## LED frames
 
 ```text
@@ -1302,6 +1415,18 @@ Launcher buttons (ADR 0019, LAUNCH-*):
   A check that fails is not "not running": if no check found the app and one failed,
   the app is not started and a warning (`error.type=running_check_failed`) says why;
   an app found by one check counts as running although another failed (LAUNCH-07, #296).
+- **The name on screen** (`launcher.DisplayName`, part of the `Outcome` that each start reports): a launcher's feedback shows its
+  configured `name`, else an app launcher's desktop-file `Name`, else a command's
+  program file name — never the folder, the arguments or the command line — and the
+  fixed "Command started" when that program is a wrapper (OSD-06, OSD-08, ADR 0052).
+  A command's first word shows no default name when it holds whitespace, `=` or `://`,
+  because then it is a command line, an assignment or a link rather than a program. An
+  app's `Name` that looks like a path or a command line is not shown either; this check is best effort (OSD-13), and
+  a shown name is cut to 64 characters with `…` at the end.
+  Wrapper means the union of the two lists that already exist, the running check's
+  (`isWrapper`) and the blocked-command check's (`config.WrapperPrograms`), read through
+  the one helper `isWrapperProgram`; each check keeps its own list, so neither check's
+  behaviour changes.
 - **The connection** to the systemd user manager is opened on the first press. The
   10-second press timeout includes dialing, authenticating, saying `Hello` and registering
   for job signals. Other presses share the setup attempt and can stop waiting when
@@ -1506,7 +1631,11 @@ warning (`error.type=status_not_sent`); Apptrol runs on. The unit has
   order, without sleeps (QA-11); the tray's reply deadlines and its 30 s retry timer
   are injected hooks, so those unit tests also run without real waits, on a fake clock
   only for the deadlines the test fires itself. The running tray goroutine is tested
-  with its real 30 s timer under `testing/synctest`.
+  with its real 30 s timer under `testing/synctest`. The on-screen display runs against
+  a fake bus in simulated time (`testing/synctest` too), which can stop the session
+  between choosing and calling, hold a write or the log, and send answers and signals in
+  any order. `TestOSD19_RandomPlays` and `FuzzOSD` compare random plays with a simple
+  model of a desktop. A few cases also run on the private bus.
 - `session`: the same private bus stands in for the system bus, with a fake logind that
   sends the sleep signal and offers a user and a graphical session: wake-ups and their
   repeats, a signal from another program, lock, unlock, another session in front, no
