@@ -196,7 +196,8 @@ notification appears before you go on.
 - [ ] Apply `docs/testing/apply-fixture.sh two-apps` with the controller plugged in, so no problem notification is up
 - [ ] Run `docs/testing/release-helper.sh mark` (first mark)
 - [ ] Edit `"${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`: add `knob3 = "nothing"` under `[layouts.default]` and save; wait until the notification reading `Configuration reload rejected; previous configuration active` appears
-- [ ] Change the line to `knob3 = "nothing-else"` and save; wait until the notification appears again
+- [ ] Close that notification by hand (its close button, or dismiss it in the desktop's notification list)
+- [ ] Change the line to `knob3 = "nothing-else"` and save; wait until a new notification with the same text appears (OSD-27: every rejected reload is shown again, even after the previous copy was closed)
 - [ ] Remove the line again and save; wait until the notification has closed
 - [ ] Unplug the controller; wait until the notification `Controller not connected` appears
 - [ ] Plug the controller back in; wait until the notification has closed
@@ -229,7 +230,7 @@ notification appears before you go on.
 
 **See & Hear**
 - [ ] First invalid save: one notification appears, reading `Configuration reload rejected; previous configuration active`; it names no app, device or file
-- [ ] Second invalid save: the same notification appears again
+- [ ] After you closed it by hand, the second invalid save shows a new notification with the same text (the desktop may otherwise update the first one in place, which says nothing about a new occurrence)
 - [ ] Valid save: the notification closes by itself
 - [ ] Each unplug: `Controller not connected` within about a second; after replugging it closes
 - [ ] After you closed the notification by hand it does not come back while the controller stays unplugged (30 seconds)

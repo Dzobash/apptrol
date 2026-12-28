@@ -8,7 +8,7 @@ point 7). This file is an index only: the steps of each case live in its
 ```text
 Pass 0  pre-flight, zero hardware     ─► Pass 1  controller, core audio, state, mic
                                         ─► Pass 2  outputs (virtual, then real)
-                                        ─► Pass 3  media players & Phase 1.7 LEDs
+                                        ─► Pass 3  media players & Phase 1.7 LEDs and on-screen display
                                         ─► Pass 4  one combined session pass
                                         ─► Pass 5  exploratory session + --restore
 ```
@@ -74,8 +74,9 @@ instead of re-applying the fixture.
 | 11 | [TC-CFG-003](cases/cfg.md#tc-cfg-003--an-input-in-its-own-table-loads-without-a-warning) | `full-layout` |
 | 12 | [TC-CFG-008](cases/cfg.md#tc-cfg-008--output-selectors-appear-in-the-installed-command) (live part) | `outputs-table` |
 | 13 | [TC-INPUT-003](cases/input.md#tc-input-003--microphone-column-leds-mute-cough-hold-to-talk-talk-over-and-unplug-safety) | `full-layout --tone both` |
-| 14 | [TC-INPUT-001](cases/input.md#tc-input-001--default-microphone-saved-mute-cough-and-ownership) | `input-default` |
-| 15 | [TC-INPUT-002](cases/input.md#tc-input-002--a-held-m-cannot-open-the-new-default-microphone) | `input-default-hold --tone a` |
+| 14 | [TC-INPUT-004](cases/input.md#tc-input-004--talk-over-leaves-a-stream-turned-down-elsewhere-at-its-lower-volume) | `full-layout --tone both` |
+| 15 | [TC-INPUT-001](cases/input.md#tc-input-001--default-microphone-saved-mute-cough-and-ownership) | `input-default` |
+| 16 | [TC-INPUT-002](cases/input.md#tc-input-002--a-held-m-cannot-open-the-new-default-microphone) | `input-default-hold --tone a` |
 
 ## Pass 2 — Outputs (virtual, then real speakers/headphones)
 
@@ -94,9 +95,11 @@ last, with its hearing-safety setup.
 | 7 | [TC-OUT-010](cases/out.md#tc-out-010--output-volume-keeps-channel-balance) | `output-balance` |
 | 8 | [TC-OUT-011](cases/out.md#tc-out-011--real-speakers-and-headphones-a-listening-pass-on-the-output-controls) | `outputs-table` + your real outputs |
 
-## Pass 3 — Media players & Phase 1.7 LEDs
+## Pass 3 — Media players & Phase 1.7 LEDs and on-screen display
 
-Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spotify, #67).
+The media-player cases and TC-OSD-006 need real players: a browser, a music app, VLC/Elisa
+for volume steps (not Spotify, #67). TC-LED-002, TC-LED-003 and TC-OSD-001 to TC-OSD-004
+need no media player; they run on their fixtures as listed.
 
 | Order | Case | Fixture |
 |---|---|---|
