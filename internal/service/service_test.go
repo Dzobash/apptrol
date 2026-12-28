@@ -1530,6 +1530,49 @@ func TestOSD12_RefusedMicOpenIsNeverShownLive(t *testing.T) {
 	}
 }
 
+// A newer write or an outside change can supersede a refused mute. Show
+// the resulting live state only when it succeeded (OSD-12, MUTE-07, ADR 0049).
+func TestOSD12_UnmuteAfterRefusedMicMute(t *testing.T) {
+	for _, path := range []string{"button", "outside", "refused"} {
+		t.Run(path, func(t *testing.T) {
+			s, _, audio, _ := micService(t, mixer.ModeMute)
+			defer s.cancelDeviceMuteRetry("test-mic")
+			press := mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8}
+			audio.err = func(mixer.Action) error { return errors.New("refused") }
+			micTurn(s, press)
+			display := &fakeDisplay{}
+			s.o.Display = display
+			if path != "refused" {
+				audio.err = nil
+			}
+			if path == "outside" {
+				micTurn(s, mixer.DeviceMuteChanged{Name: "test-mic", Muted: false})
+			} else {
+				micTurn(s, press)
+			}
+			if path == "refused" {
+				if len(display.about) != 0 {
+					t.Fatalf("showed failed opening: %v", display.calls)
+				}
+				return
+			}
+			if len(display.about) != 1 || !strings.HasSuffix(display.calls[len(display.calls)-1], ": unmuted") {
+				t.Fatalf("missing unmute feedback: %v", display.calls)
+			}
+		})
+	}
+}
+
+func TestSVC04_MicTimeoutWaitsForResync(t *testing.T) {
+	s, _, audio, _ := holdToTalkService(t)
+	defer s.cancelDeviceMuteRetry("test-mic")
+	audio.err = func(mixer.Action) error { return context.DeadlineExceeded }
+	micTurn(s, mixer.ButtonReleased{Button: mixer.ButtonM, Column: 8})
+	if len(s.deviceMuteTimers) != 0 {
+		t.Fatal("scheduled a retry while waiting for resync")
+	}
+}
+
 func holdToTalkService(t *testing.T) (s *service, events chan mixer.Event, audio *fakeAudio, logs *syncBuf) {
 	t.Helper()
 	s, events, audio, logs = micService(t, mixer.ModeHoldToTalk)

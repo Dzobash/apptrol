@@ -307,6 +307,7 @@ at shutdown ends first, so its refused mute gets one unmute instead, and an unmu
 that fails is logged as leaving the microphone muted, not live.
 
 Automated: `TestSVC09_StaleResyncCannotStartLEDFault`,
+`TestOSD12_UnmuteAfterRefusedMicMute`, `TestSVC04_MicTimeoutWaitsForResync`,
 `TestOSD12_RefusedMicOpenIsNeverShownLive`,
 `TestLED04_KeepDeviceDuringResyncReportsDueMute`,
 `TestINPUT03_ReleaseRetriesARefusedMuteWithCappedBackoff`,

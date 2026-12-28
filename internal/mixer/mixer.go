@@ -820,11 +820,11 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 					m.aboutTarget(id, logattr.KeyDeviceName, e.Name, logattr.KeyMuted, e.Muted)...)
 				m.applyDeviceMute(a, e.Name, m.effectiveMute(id))
 			}
+			if m.effectiveMute(id) == e.Muted && m.confirmDeviceMute(a, e.Name, e.Muted) {
+				m.syncLEDs(a, false)
+			}
 		} else {
 			m.followMute(a, id, e.Muted, logattr.KeyDeviceName, e.Name)
-		}
-		if m.effectiveMute(id) == e.Muted && m.confirmDeviceMute(a, e.Name, e.Muted) {
-			m.syncLEDs(a, false)
 		}
 		return
 	}
@@ -851,6 +851,11 @@ func (m *Mixer) followMute(a *actions, id string, muted bool, attrs ...any) {
 		msg = "unmuted outside Apptrol, but solo keeps it silent"
 	}
 	a.notice(slog.LevelInfo, msg, m.aboutTarget(id, attrs...)...)
+	// Settle an outside microphone change before computing the LEDs and
+	// feedback. A held cough can still override the read (MUTE-07, ADR 0049).
+	if dev := m.deviceFor[id]; dev != "" && m.effectiveMute(id) == muted {
+		m.confirmDeviceMute(a, dev, muted)
+	}
 	m.applyChange(a, before, c) // the app's other streams follow; solo silences again
 	m.muteFeedback(a, FeedbackMute, c, "")
 	if changed {

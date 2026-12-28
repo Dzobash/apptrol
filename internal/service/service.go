@@ -778,10 +778,10 @@ func (s *service) cancelDeviceMuteRetry(dev string) {
 	delete(s.deviceMuteTimers, dev)
 }
 
-// awaitAudio reports a failure that a device removal or a reconnect
-// snapshot settles, so retrying it now does not help (SVC-04, ADR 0049).
+// awaitAudio reports a mute failure settled by device removal, a resync
+// after a reply timeout, or a reconnect snapshot (SVC-04, ADR 0049).
 func awaitAudio(err error) bool {
-	return pulse.IsGone(err) || errors.Is(err, pulse.ErrNotConnected)
+	return pulse.IsGone(err) || errors.Is(err, pulse.ErrNotConnected) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // applyAudio carries out one audio action and logs a failure.
@@ -789,7 +789,7 @@ func (s *service) applyAudio(a mixer.Action) error {
 	err := s.o.Audio.Apply(a)
 	switch {
 	case err == nil:
-	case awaitAudio(err):
+	case pulse.IsGone(err), errors.Is(err, pulse.ErrNotConnected):
 		// The app just ended, or the audio server is away; everything is
 		// applied again when it returns (SVC-04).
 		s.logFor(logattr.Audio).Debug("audio change not applied",

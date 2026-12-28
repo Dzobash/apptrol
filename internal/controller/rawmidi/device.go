@@ -104,9 +104,9 @@ type Device struct {
 	released atomic.Bool
 	releases atomic.Uint64
 	wake     chan struct{}
-	// epoch is the mixer's epoch from the last Take, published before clearing released. A session
-	// reads it under mu together with released, and reports it in its plain
-	// ControllerConnected (SVC-09, INPUT-07).
+	// Take publishes the mixer's epoch before clearing released. A session
+	// checks it under mu and stamps both its connect and LED resends
+	// with the epoch seen before open (SVC-09, INPUT-07).
 	epoch atomic.Uint64
 }
 
@@ -305,7 +305,7 @@ func (d *Device) Run(ctx context.Context, out chan<- mixer.Event) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if d.releasedSince(seen) {
+			if d.releasedSince(seen) || errors.Is(err, errReleased) {
 				// Let go on purpose; the mixer already ended held states
 				// (SVC-09). Still so when Take has already come (#337): the
 				// loop then starts the taken_back grace.

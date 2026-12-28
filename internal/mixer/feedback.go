@@ -268,7 +268,10 @@ func (m *Mixer) muteSettled(id string) bool {
 	case Input:
 		dev, ok := m.deviceFor[id]
 		_, failed := m.inputMuteFailures[dev]
-		return ok && !failed && !m.deviceMuteFailed[dev]
+		// A new opening supersedes the earlier refusal. The service reports
+		// its own failure before showing feedback (OSD-12, ADR 0049).
+		_, pending := m.deviceMutePending[dev]
+		return ok && (!failed || pending) && !m.deviceMuteFailed[dev]
 	case Output:
 		dev, ok := m.outputFor[id]
 		return ok && !m.outputMuteFailed[dev]
