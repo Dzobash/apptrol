@@ -26,9 +26,9 @@ A complete example is in [`examples/config.toml`](https://github.com/Dzobash/app
 
 > This page describes the development branch. The latest stable release is v0.3.0;
 > default input following, output `player` lists, section-specific `list` commands,
-> the launcher button `name` setting, Marker Set's `show_player` mode and the `[osd]`
-> section are unreleased and do not work in v0.3.0. Use an input `match` list and
-> `apptrol list` there. Sections marked *(later)* are reserved for future work.
+> the launcher button `name` setting, Marker Set's `show_player` and `off` modes and
+> the `[osd]` section are unreleased and do not work in v0.3.0. Use an input `match`
+> list and `apptrol list` there. Sections marked *(later)* are reserved for future work.
 
 ---
 
@@ -623,7 +623,7 @@ move its control, or set its volume on the desktop if it no longer has one.
 
 ### Marker Set
 
-**Unreleased:** v0.3.0 does not accept `mode = "show_player"` on `marker_set`; Marker Set did nothing there unless set up as a launcher.
+**Unreleased:** v0.3.0 rejects any `mode` on `marker_set` (`show_player` and `off` included); Marker Set did nothing there unless set up as a launcher.
 
 Marker Set shows which player the media keys control. The R LED of that player's
 slider blinks three times if R is in `play_pause`. Otherwise the ▶ LED blinks, for
