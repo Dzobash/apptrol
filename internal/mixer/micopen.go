@@ -26,6 +26,9 @@ import (
 //     column after the reload (including a reload that also changes
 //     at_login_screen to "release", because applyChange runs before
 //     decideController; a cough ended only by the release is not reported)
+//
+// MicOpensAndReloadMutes answers the same opens together with the closing
+// capture-device mutes of a reload, from one simulation.
 func (m *Mixer) MicOpens(ev Event) []LED {
 	switch e := ev.(type) {
 	case ButtonPressed:
@@ -64,10 +67,42 @@ func (m *Mixer) MicOpens(ev Event) []LED {
 		}
 		return []LED{{Button: ButtonM, Column: e.Column}}
 	case ConfigChanged:
-		return m.micOpensOnReload(e.Setup)
+		opens, _ := m.simulateReload(e.Setup)
+		return opens
 	default:
 		return nil
 	}
+}
+
+// MicOpensAndReloadMutes reports, for one event, the deliberate microphone
+// opens it would make — exactly MicOpens — together with the closing
+// capture-device mutes a configuration reload would issue as new
+// SetDeviceMute{Muted: true} actions, in the order the reload issues them
+// (LED-14, ADR 0054 section 4). Muted is always true on the returned actions.
+// Both answers come from one simulation of the reload. For any event but
+// ConfigChanged the mutes are nil.
+//
+// Like MicOpens it does not modify mixer state and does not check whether the
+// controller is connected or released; the service owns that gate (ADR 0015).
+// The mutes are the reload's own writes for devices still bound to an input
+// after it: chooseDevices' mute for a newly chosen device and the applyMutes
+// pass that configChanged's final applyChange runs for every bound input, so
+// a device that keeps its binding while the reload turns it muted is reported
+// too. A mute whose last sent state is already true is not reported — the
+// reload would not write it again — and neither are unmutes, nor the mute of
+// a device the reload releases (its write is Muted: false), nor a mute only
+// decideController's controller release would write (SVC-09): that runs after
+// the reload's applyChange and first writes the unmute of the held microphone
+// the release ends, so pre-applying it would race the reload's own writes —
+// the same boundary MicOpens has for a cough only the release ends. Mutes the
+// rejected-open path (HandleRejectedMicOpens) latches for columns whose
+// direct M-on write failed are also not reported; the caller reconciles its
+// early writes with the reload's own.
+func (m *Mixer) MicOpensAndReloadMutes(ev Event) (opens []LED, mutes []SetDeviceMute) {
+	if reload, ok := ev.(ConfigChanged); ok {
+		return m.simulateReload(reload.Setup)
+	}
+	return m.MicOpens(ev), nil
 }
 
 // HandleRejectedMicOpens applies ev when the direct M-on write failed for the
@@ -140,15 +175,17 @@ func (m *Mixer) HandleRejectedMicOpens(ev Event, rejected []LED) []Action {
 	return a
 }
 
-// micOpensOnReload simulates the input side of configChanged on a scratch copy
-// so reload open detection stays aligned with the real reload rules without
-// mutating m (LED-14, ADR 0054 section 4).
-func (m *Mixer) micOpensOnReload(s Setup) []LED {
+// simulateReload runs the input side of configChanged on a scratch copy and
+// reports the microphone columns the reload would make live and the closing
+// capture-device mutes it would issue as new SetDeviceMute{Muted: true}
+// actions, without mutating m (LED-14, ADR 0054 section 4).
+func (m *Mixer) simulateReload(s Setup) (opens []LED, closingMutes []SetDeviceMute) {
 	// configChanged runs applyChange before decideController, so a reload that
 	// both changes at_login_screen from "keep" to "release" and changes a mode
 	// (e.g. hold_to_talk -> mute) still unmutes the device before releasing the
 	// controller. A cough that only the release itself ends stays held here and
-	// is not reported.
+	// is not reported; the release's own writes are likewise no closing mutes
+	// (MicOpensAndReloadMutes).
 	sim := m.cloneForReload()
 	var a actions
 	old := m.setup.Assignments
@@ -160,6 +197,21 @@ func (m *Mixer) micOpensOnReload(s Setup) []LED {
 		sim.waiting = nil
 	}
 	sim.chooseDevices(&a, chooseReload)
+	// The reload's own mute pass for capture devices: chooseDevices writes the
+	// mute of a newly chosen device, and the applyChange at the end of
+	// configChanged writes that of every bound input through applyMutes.
+	// chooseDevices alone misses a device that keeps its binding while the
+	// reload turns it muted, such as a live microphone whose column switches
+	// to hold_to_talk, so run the same pass here and keep the closing writes
+	// it issues, in the reload's order. Unmutes, mutes whose last sent state
+	// is already true, and the writes for released or never-bound devices are
+	// not among them by applyDeviceMute's own rules.
+	sim.applyMutes(&a)
+	for _, act := range a {
+		if mute, ok := act.(SetDeviceMute); ok && mute.Muted {
+			closingMutes = append(closingMutes, mute)
+		}
+	}
 
 	// Record whether each device held before the reload was muted so renaming
 	// a target ID or handing the device to another input still counts as
@@ -171,7 +223,7 @@ func (m *Mixer) micOpensOnReload(s Setup) []LED {
 		}
 	}
 
-	var opens []LED
+	var openCols []LED
 	for col := 1; col <= NumColumns; col++ {
 		if !sim.isInputColumn(col) {
 			continue
@@ -182,10 +234,10 @@ func (m *Mixer) micOpensOnReload(s Setup) []LED {
 			continue
 		}
 		if m.wasMutedMic(newID, sim.deviceFor[newID], sim, oldDevMuted) {
-			opens = append(opens, LED{Button: ButtonM, Column: col})
+			openCols = append(openCols, LED{Button: ButtonM, Column: col})
 		}
 	}
-	return opens
+	return openCols, closingMutes
 }
 
 func (m *Mixer) coughHeld(col int) bool {

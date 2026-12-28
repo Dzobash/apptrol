@@ -128,10 +128,11 @@ func captureState(m *Mixer) mixerState {
 }
 
 // TestLED14_MicOpensIsPure proves the side-effect-free guarantee of the open
-// question (LED-14, ADR 0054 section 4): asking which M LEDs an event would
-// open must not mutate the mixer, not even for events that do open a
-// microphone, and not while a cough is held, a mute is saved, an input is
-// blocked, or no valid configuration is loaded yet (m.waiting != nil).
+// question and of the reload's closing mutes (LED-14, ADR 0054 section 4):
+// asking which M LEDs an event would open, and which capture-device mutes a
+// reload would issue, must not mutate the mixer, not even for events that do
+// open a microphone, and not while a cough is held, a mute is saved, an input
+// is blocked, or no valid configuration is loaded yet (m.waiting != nil).
 func TestLED14_MicOpensIsPure(t *testing.T) {
 	// reloadOpens would make a held-to-talk-muted microphone live (M back to
 	// mode mute), so the reload simulation runs its full path in these worlds.
@@ -209,9 +210,18 @@ func TestLED14_MicOpensIsPure(t *testing.T) {
 			m := wc.build(t)
 			before := captureState(m)
 			for _, ev := range battery {
-				m.MicOpens(ev)
+				opens := m.MicOpens(ev)
+				other, mutes := m.MicOpensAndReloadMutes(ev)
+				if !slices.Equal(opens, other) {
+					t.Errorf("MicOpensAndReloadMutes(%T) opens = %v, but MicOpens reports %v", ev, other, opens)
+				}
+				for _, mute := range mutes {
+					if !mute.Muted {
+						t.Errorf("MicOpensAndReloadMutes(%T) reported an unmute: %v", ev, mute)
+					}
+				}
 				if after := captureState(m); !reflect.DeepEqual(before, after) {
-					t.Errorf("MicOpens(%T) mutated the mixer:\nbefore: %+v\nafter:  %+v", ev, before, after)
+					t.Errorf("MicOpens/MicOpensAndReloadMutes(%T) mutated the mixer:\nbefore: %+v\nafter:  %+v", ev, before, after)
 				}
 			}
 		})
