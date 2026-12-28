@@ -165,14 +165,13 @@ Split from Phase 1.5 on 2026-10-02, and from output volume on 2026-10-15: the on
 display differs per desktop and needs a trial on GNOME first (#116).
 
 - [ ] Trial: on-screen display and tray icon on KDE and GNOME, before the `0.4.0` release ([ADR 0052](adr/0052-on-screen-display.md), accepted 2026-12-19; the tray icon's check from ADR 0053)
-- [ ] On-screen feedback: a desktop notification by default. KDE's native volume OSD is no longer an opt-in of `0.4.0`; it is planned for a later release ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052, simple version of 2026-12-27](adr/0052-on-screen-display.md#2026-12-27-simple-version))
-- [ ] Config switch to turn on-screen feedback off
+- [x] Unreleased: on-screen feedback: a desktop notification by default. KDE's native volume OSD is no longer an opt-in of `0.4.0`; it is planned for a later release ([#31](https://github.com/Dzobash/apptrol/issues/31), [ADR 0052, simple version of 2026-12-27](adr/0052-on-screen-display.md#2026-12-27-simple-version))
+- [x] Unreleased: config switch `[osd] enabled` to turn on-screen feedback off (OSD-05, [ADR 0052](adr/0052-on-screen-display.md))
 - [x] Unreleased: desktop notifications when something needs attention: a rejected reload, no valid configuration and an unplugged controller share the fourth problem box, with the tray's texts and priority ([ADR 0021](adr/0021-no-desktop-gui.md), [ADR 0052, fourth-box decision](adr/0052-on-screen-display.md#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision)). The audio and LED warnings keep their own boxes (OSD-20, OSD-27)
-- [ ] Status tray icon: OK, Warning (controller missing, LED output failing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([ADR 0053](adr/0053-status-tray-icon.md), [ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
+- [x] Unreleased: status tray icon: OK, Warning (controller missing, LED output failing, reload rejected) and Problem (audio server gone, no valid configuration); no menu ([#346](https://github.com/Dzobash/apptrol/issues/346), [ADR 0053](adr/0053-status-tray-icon.md), [ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
 - [x] Unreleased: detected LED write fault and microphone open gate: after 2 s without a complete LED frame, a normal-urgency desktop warning (at most one repeat on a rejected microphone open after it is gone) and a Warning tray line; deliberate microphone opens gated immediately on a direct M-on write ([#371](https://github.com/Dzobash/apptrol/issues/371), [ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md))
-- [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (ADR 0020)
-- [ ] Decision record for the LED language: steady, blinking by itself, blinking on request, per screen state
-- [ ] LEDs show problems, solo on a silent app, and the media keys' column ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103))
+- [x] Decision record for the LED language: steady, blinking by itself, blinking on request, per screen state ([ADR 0051](adr/0051-the-controllers-led-language.md), accepted 2026-12-13)
+- [x] Unreleased: LEDs show problems, solo on a silent app, and the media keys' column ([#100](https://github.com/Dzobash/apptrol/issues/100), [#101](https://github.com/Dzobash/apptrol/issues/101), [#103](https://github.com/Dzobash/apptrol/issues/103), [ADR 0051](adr/0051-the-controllers-led-language.md)); the service menu ([#108](https://github.com/Dzobash/apptrol/issues/108)) moved to Phase 2 (0.7.0)
 - [x] Unreleased: R plays and pauses a player that plays into its own output: `player` on outputs, also for `[media] player` ([#231](https://github.com/Dzobash/apptrol/issues/231), [ADR 0045](adr/0045-a-player-list-on-outputs.md))
 - [x] Media players: every player name of one program is followed, and a player that is ready a moment after taking its name is found (MEDIA-01, [#254](https://github.com/Dzobash/apptrol/issues/254), [ADR 0018](adr/0018-media-players-through-mpris.md), [media cases](testing/cases/media.md))
 
@@ -206,11 +205,13 @@ security base                 features
 - [ ] OBS record and stream: ● starts and stops recording, lit while OBS records or streams; ▶ starts the stream, ■ stops it after a hold (3 s by default); nothing starts or stops while the screen is locked; OBS offline shown with an LED pattern from [#100](https://github.com/Dzobash/apptrol/issues/100) (ADR 0043, [#212](https://github.com/Dzobash/apptrol/issues/212))
 - [ ] OBS audio sources on faders; M blinks while the fader is not at OBS's level (SHOULD, [#213](https://github.com/Dzobash/apptrol/issues/213))
 - [ ] Finishes recording control beyond starting an app ([#62](https://github.com/Dzobash/apptrol/issues/62))
+- [ ] Show microphone button states and hints, e.g. "cough has no use with hold-to-talk: release M to mute" (moved from Phase 1.7 on 2026-12-28, [#399](https://github.com/Dzobash/apptrol/issues/399), ADR 0020)
 
 **Done when:** all Phase 1.8 MUST requirements are met, recording and streaming start
 and stop from the controller and REC shows their state against a real OBS, Apptrol
-connects only to allowed hosts and keeps the OBS password out of `config.toml`, and the
-hardware checklist passes on an installed release candidate.
+connects only to allowed hosts and keeps the OBS password out of `config.toml`, a
+microphone button that has no effect in the current mode shows a short on-screen hint,
+and the hardware checklist passes on an installed release candidate.
 
 ## Phase 1.9 — Put Your Foot Down
 
