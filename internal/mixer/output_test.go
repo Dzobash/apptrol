@@ -593,6 +593,9 @@ func TestOUT04_ThreeControlsFollowTwoSinks(t *testing.T) {
 	if got := w.noticesNamed(conflict); len(got) != 0 {
 		t.Errorf("a kept sink changed a conflict: %v", got)
 	}
+	if got := w.noticesNamed(several); len(got) != 0 {
+		t.Errorf("warned about several matches while keeping the chosen sink: %v", got)
+	}
 	if names, _ := idleOutputs(t, w.notices); len(names) != 1 || names[0] != extra.Name {
 		t.Errorf("the new sink logged as %v, want it on no control", names)
 	}

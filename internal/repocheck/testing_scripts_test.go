@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1370,11 +1371,11 @@ func TestReleaseHelperCheckAssertsValuesAndOrder(t *testing.T) {
 			code: 1,
 		},
 		{
-			name: "a later step still reports after a failed one, without claiming it",
+			name: "a later step is skipped after a failed one",
 			args: []string{"--expect-order", "never-logged", "--expect-order", "slider moved"},
 			want: []string{
 				"FAIL expect-order: step 1 of 2 is not in the journal: never-logged",
-				"PASS expect-order: step 2 of 2 matched: slider moved",
+				"SKIP expect-order: step 2 of 2 needs the preceding record: slider moved",
 			},
 			code: 1,
 		},
@@ -1419,7 +1420,7 @@ func TestReleaseHelperCheckAssertsValuesAndOrder(t *testing.T) {
 				"\tCorked: no\n" +
 				"\tapplication.name = \"" + toneA + "\"\n",
 			args: []string{"--expect-stream-volume", toneA + "=100%"},
-			want: []string{"FAIL expect-volume stream " + toneA + ": the volume shows no percent"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": expected one Volume line with a percent for each channel"},
 			code: 1,
 		},
 		{
@@ -1429,7 +1430,7 @@ func TestReleaseHelperCheckAssertsValuesAndOrder(t *testing.T) {
 				"\tapplication.name = \"" + toneA + "\"\n" +
 				"\tmedia.name = \"Test tone 100%\"\n",
 			args: []string{"--expect-stream-volume", toneA + "=100%"},
-			want: []string{"FAIL expect-volume stream " + toneA + ": the volume shows no percent"},
+			want: []string{"FAIL expect-volume stream " + toneA + ": expected one Volume line with a percent for each channel"},
 			code: 1,
 		},
 		{
@@ -1456,7 +1457,7 @@ func TestReleaseHelperCheckAssertsValuesAndOrder(t *testing.T) {
 			name:      "a sink volume without a percent",
 			overrides: map[string]string{"APPTROL_TEST_SINK_VOLUME_ANSWER": "Volume: front-left: 65536\n"},
 			args:      []string{"--expect-sink-volume", "apptrol-test-mic-sink=100%"},
-			want:      []string{"FAIL expect-volume sink apptrol-test-mic-sink: the volume shows no percent"},
+			want:      []string{"FAIL expect-volume sink apptrol-test-mic-sink: expected one Volume line with a percent for each channel"},
 			code:      1,
 		},
 		{
@@ -1465,6 +1466,19 @@ func TestReleaseHelperCheckAssertsValuesAndOrder(t *testing.T) {
 			args:      []string{"--expect-sink-mute", "apptrol-test-mic-sink=no"},
 			want:      []string{"FAIL expect-mute sink apptrol-test-mic-sink: there is no Mute line"},
 			code:      1,
+		},
+		{
+			name:      "conflicting mute lines",
+			overrides: map[string]string{"APPTROL_TEST_SINK_MUTE_ANSWER": "Mute: no\nMute: yes\n"},
+			args:      []string{"--expect-sink-mute", "apptrol-test-mic-sink=no"},
+			want:      []string{"FAIL expect-mute sink apptrol-test-mic-sink: more than one Mute line"},
+			code:      1,
+		},
+		{
+			name:      "a decimal at the tolerance boundary",
+			overrides: map[string]string{"APPTROL_TEST_SINK_VOLUME_ANSWER": "Volume: front-left: 49349 / 75.3% / -7.39 dB\n"},
+			args:      []string{"--expect-sink-volume", "apptrol-test-mic-sink=75.1%±0.2"},
+			want:      []string{"PASS expect-volume sink apptrol-test-mic-sink: got 75.3%, expected 75.1%±0.2"},
 		},
 		{
 			name:      "pactl cannot answer the volume",
@@ -1555,6 +1569,42 @@ func TestReleaseHelperCheckReusesTheEvidenceData(t *testing.T) {
 		if n := strings.Count(pactl, question+"\n"); n != 1 {
 			t.Errorf("pactl was asked %q %d times, want once:\n%s", question, n, pactl)
 		}
+	}
+}
+
+// TestHW08_ReleaseCheckRequiresRealControllerRecords (HW-08, ADR 0031)
+// runs the case's exact patterns against both journald formats.
+func TestHW08_ReleaseCheckRequiresRealControllerRecords(t *testing.T) {
+	doc := string(readRepoFile(t, "docs", "testing", "cases", "hw.md"))
+	patterns := regexp.MustCompile("--expect-order '([^']+)'").FindAllStringSubmatch(doc, -1)
+	if len(patterns) != 2 {
+		t.Fatalf("the case has %d ordered patterns, want 2", len(patterns))
+	}
+	const header = "2026-12-15T10:00:02Z host apptrol[4242]: "
+	const device = " apptrol.controller.device=apptrol-test-controller\n"
+	const disconnected = "controller disconnected"
+	const connected = "controller connected"
+	for _, tc := range []struct {
+		name, journal string
+		code          int
+	}{
+		{"text records", header + "INFO " + disconnected + device + header + "INFO " + connected + device, 0},
+		{"logfmt records", header + "level=info msg=\"" + disconnected + "\"" + device +
+			header + "time=2026-12-15T10:00:02Z level=info msg=\"" + connected + "\"" + device, 0},
+		{"embedded text", header + "INFO configuration reloaded detail=\"" + header + "INFO " +
+			disconnected + strings.TrimSuffix(device, "\n") + "\"\n" + header + "INFO " + connected + device, 1},
+		{"message-like attribute", header + "level=info msg=\"configuration reloaded\" detail=msg=\"" +
+			disconnected + "\"" + device + header + "INFO " + connected + device, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newScriptEnv(t)
+			e.write(t, e.journalFile, tc.journal, 0o644)
+			out, code := e.run(t, "release-helper.sh", "check", "--since", "cursor-1",
+				"--expect-order", patterns[0][1], "--expect-order", patterns[1][1])
+			if code != tc.code {
+				t.Errorf("check exited %d, want %d:\n%s", code, tc.code, out)
+			}
+		})
 	}
 }
 
@@ -1972,7 +2022,10 @@ func TestReleaseHelperUsage(t *testing.T) {
 		{"check", "--source"},
 		{"check", "--expect-status"},
 		{"check", "--expect-status", ""},
+		{"check", "--since", "cursor-1", "--expect-status", "wrong", "--expect-status", "v9.9.9-test · 2 apps, 1 input, 1 controller"},
 		{"check", "--expect-order"},
+		{"check", "--since", "cursor-1", "--expect-order", "["},
+		{"check", "--since", "cursor-1", "--forbid-log", "["},
 		{"check", "--expect-stream-volume"},
 		{"check", "--expect-stream-volume", "apptrol-test-a=65"},
 		{"check", "--expect-stream-volume", "apptrol-test-a=-5%"},

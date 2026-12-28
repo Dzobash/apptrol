@@ -106,45 +106,17 @@ knob7   ──► "Test output (knob)"        ──► ignored: slider6 owns it
 ### TC-OUT-004 — Several matching outputs: the first by name, with a warning
 
 Covers: OUT-02, OUT-05, OUT-13 · Phase 1.6
-Config: none (Go test); `output-fixed` for the optional reproduction
+Config: none (Go test)
 Type: Automated
 
 Test: `TestOUT02_SeveralMatchesUseFirstByNameAndWarn`,
 `TestOUT02_ChosenDeviceIsKeptWhileItMatches` and `TestOUT04_ThreeControlsFollowTwoSinks`
 in `internal/mixer/output_test.go` check the selection, warnings and ownership changes,
-including applying the saved level. `TestOUT12_ListShowsOutputControl` in
+including applying the saved level. `TestOUT12_ListShowsOwnersAfterSeveralMatches` in
 `cmd/apptrol/list_test.go` checks how the owner is shown. All run with `make check`.
 
-**Optional reproduction on an installed candidate**
-
-Slider 6's `match = ["apptrol-test"]` fits every test output. A second one,
-`apptrol-test-extra-sink`, comes before `apptrol-test-mic-sink` by name.
-
-**Setup**
-- [ ] Slider 6 has been moved once, so its position is known
-
-**Steps**
-- [ ] Run `pactl load-module module-null-sink sink_name=apptrol-test-extra-sink` → it
-  prints a module number (`<module>` below)
-- [ ] Run `journalctl --user -u apptrol --since -1min | grep 'apptrol-test-extra-sink'` →
-  `output device not on a control` (debug) and no warning: slider 6 keeps the output it
-  has while that still matches
-- [ ] Run `date +%T; systemctl --user restart apptrol` → it prints the time (`<time>`
-  below)
-- [ ] Run `journalctl --user -u apptrol --since <time> | grep 'several output devices match'`
-  → one warning with `apptrol.control=slider6`,
-  `apptrol.device.name=apptrol-test-extra-sink` and
-  `apptrol.device.matches="apptrol-test-extra-sink, apptrol-test-mic-sink"`; the message
-  says that `apptrol list` shows each device's unique name
-- [ ] Run `apptrol list` → slider6 owns `apptrol-test-extra-sink`; slider7 now owns
-  `apptrol-test-mic-sink`. The journal has `output match ignored` with
-  `apptrol.device.controls="slider7, knob7"` for the mic sink.
-- [ ] Run `pactl get-sink-volume apptrol-test-extra-sink` → slider 6's position: a
-  device that appears for a control with a known position gets it at once
-- [ ] Run `pactl unload-module <module>` → the journal has `output matched` for slider 6
-  with `apptrol.device.name=apptrol-test-mic-sink`
-- [ ] Read the new `output match ignored` warnings → `slider6, slider7` and
-  `slider6, knob7`. `apptrol list` shows slider6 owning the mic sink again.
+At the installed candidate, TC-OUT-003 separately checks the CONTROL column
+and the ownership warnings for the silent test output.
 
 **Result:** Pass / Fail / Blocked
 **Notes:**

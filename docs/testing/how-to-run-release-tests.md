@@ -59,7 +59,9 @@ commit runs/vX.Y.Z-rcN.md
 
 A MINOR release (a new phase, `0.3.0`) runs every case. A PATCH release (`0.2.2`) runs
 the smoke set and the cases that check what changed
-([ADR 0032](../adr/0032-patch-releases-test-what-changed.md)):
+([ADR 0032](../adr/0032-patch-releases-test-what-changed.md)). Both collect Pass 0
+evidence for the cases in scope and record the real launcher check in Pass 4.
+Only run the container release cases on PATCH when selected by the changed requirements.
 
 1. **List the changed requirements:** the IDs in the code commits from the last
    release's tag to the tag of the candidate you test (not `docs:`, `test:`, `ci:` or
@@ -98,7 +100,10 @@ the binary, service and package version in use.
 
 `make check` alone leaves integration tests off. CI's Test jobs enable private
 D-Bus and headless PipeWire. Only reuse CI evidence from the candidate's exact
-SHA if the relevant tests ran. Always record the live launcher result separately.
+SHA if the relevant tests ran. A green job without per-test output can hide
+runtime skips. For cases whose execution you cannot verify, record missing
+evidence or use the relevant local integration target. Always record the live
+launcher result separately.
 
 Mark missing or skipped evidence `NOT RUN` with its reason. If a case needs
 that evidence, mark the case `Blocked`. For mixed cases, record the automated

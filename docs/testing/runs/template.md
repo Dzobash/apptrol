@@ -15,7 +15,8 @@ media titles. Use placeholders (`<pid>`, `<device>`, `/home/you`).
 | **PipeWire** | e.g. 1.4.x (`pactl info`, *Server Name*) |
 | **Hardware** | e.g. Korg nanoKONTROL2, USB 2 port |
 | **Install** | `.deb`, `.rpm` or built from source |
-| **Automated evidence** | runbook Pass 0 commands or CI job links, tested SHA and results, including the installed preflight `SUMMARY:`. Record `make test-launcher` under Pass 4. [Runbook](../journeys.md) |
+| **Automated evidence** | Pass 0 commands or CI job links, tested SHA and results. Include the installed preflight `SUMMARY:` and the relevant check lines. Record each missing or skipped check as `NOT RUN` with its reason. [Runbook](../journeys.md) |
+| **Real launcher integration** | Pass 4 `make test-launcher` on the tested SHA. Record Pass, Fail, or `NOT RUN` with its reason, including for a PATCH. |
 | **Scope** | *Full* (MINOR), or *Patch*: the changed IDs, the cases they gave, the smoke set, and any case added with its reason ([ADR 0032](../../adr/0032-patch-releases-test-what-changed.md)); always also the 30-minute exploratory session |
 
 ## Results

@@ -21,7 +21,8 @@ write the result in the run record) is in
 ([apply-fixture.sh](apply-fixture.sh)); `release-helper.sh mark` / `check` bracket the
 steps whose log a case quotes ([release-helper.sh](release-helper.sh)).
 
-A **MINOR** release runs every pass below. A **PATCH** release runs Pass 0 and the
+A **MINOR** release runs every pass below. A **PATCH** release runs Pass 0 for
+its selected cases, the live launcher check in Pass 4, and the
 [smoke set](#the-patch-smoke-set) plus the cases whose `Covers:` names a requirement
 changed since the last release ([ADR 0032](../adr/0032-patch-releases-test-what-changed.md));
 the run record's *Scope* row says which. `Scope: dev-tooling` cases
@@ -46,11 +47,15 @@ for what to do when a required check did not run.
   TC-MEDIA-005 and the D-Bus portions of TC-MEDIA-007, TC-MEDIA-008, TC-LAUNCH-003
   and TC-OSD-005. It also exercises tray watchers and fake logind. Check the real
   tray icons, notifications and lock screen in their manual passes.
+- [ ] **PipeWire integration** — Use verified headless CI results for the selected
+  cases. A local `make test-audio` run uses the tester's running audio server;
+  agents need the owner's live-setup grant. Record which tests ran.
 - [ ] **CI evidence** — A Test job on the exact candidate SHA can supply both the
   ordinary Go test and private D-Bus results above, plus the headless PipeWire
-  tests. Check that the relevant tests ran. Record Packaging and Systemd in
-  containers evidence separately.
-- [ ] **Rootless containers** — `make test-systemd` checks Status and limits for
+  tests. Check which tests ran, especially where a scenario can skip at runtime.
+  The tag workflow's ordinary Go test step leaves integration tests off.
+  Record Packaging and Systemd in containers evidence separately.
+- [ ] **Rootless containers** — For selected QA cases, `make test-systemd` checks Status and limits for
   [TC-QA-003](cases/qa.md#tc-qa-003--rootless-systemd-reports-each-status-transition);
   run its sample recipe and check its audit and cleanup steps as listed in the case.
   `make snapshot` followed by `make test-install` checks apt, dnf and the installed
@@ -59,7 +64,8 @@ for what to do when a required check did not run.
   The install target uses snapshots built from that checkout's commit.
 - [ ] **Installed-candidate preflight** — Run `docs/testing/release-helper.sh preflight`
   with `--deb <path>` if testing a Debian package. Record the `SUMMARY` and relevant
-  `PASS`, `FAIL` or `SKIP` lines. It supplies evidence for parts of
+  `PASS` and `FAIL` lines, and record skips as `NOT RUN`. If the Debian artifact
+  is missing, record lintian as `NOT RUN` too. Preflight supplies evidence for parts of
   [TC-SVC-002](cases/svc.md#tc-svc-002--the-unit-has-apptrols-summary-as-its-title-and-still-starts-at-once),
   [TC-CFG-008](cases/cfg.md#tc-cfg-008--output-selectors-appear-in-the-installed-command)
   and [TC-NFR-001](cases/nfr.md#tc-nfr-001--the-debian-package-includes-descriptive-text-copyright-and-licenses).
@@ -160,7 +166,8 @@ cancel-back check for `at_login_screen = "release"`).
 
 ## The PATCH smoke set
 
-For a PATCH release, Pass 0 plus these four cases (they replace the old H-00, H-01, H-03,
+For a PATCH release, collect Pass 0 evidence and run the live launcher check in Pass 4.
+Run these four smoke cases (they replace the old H-00, H-01, H-03,
 H-08 smoke set — [ADR 0032](../adr/0032-patch-releases-test-what-changed.md) point 5):
 
 [TC-HW-001](cases/hw.md#tc-hw-001--every-control-and-led-answers-in-apptrol-test) ·

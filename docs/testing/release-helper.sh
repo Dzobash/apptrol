@@ -77,8 +77,8 @@ need_value() {
 # place so the argument check and the assertion driver cannot disagree
 # about what a valid value is: a name without spaces or '=', then a percent
 # with an optional tolerance in percentage points, or a yes/no.
-volume_value_re='^([^[:space:]=]+)=([0-9]+([.][0-9]+)?)%(±([0-9]+([.][0-9]+)?))?$'
-mute_value_re='^([^[:space:]=]+)=(yes|no)$'
+volume_value_re='^([^-[:space:]=][^[:space:]=]*)=([0-9]+([.][0-9]+)?)%(±([0-9]+([.][0-9]+)?))?$'
+mute_value_re='^([^-[:space:]=][^[:space:]=]*)=(yes|no)$'
 
 # bad_value reports one rejected flag value and then the usage, as a usage
 # error: a mistyped assertion must fail the run, never silently mean
@@ -97,6 +97,14 @@ volume_arg_check() { # $1 the flag, $2 the value
 mute_arg_check() { # $1 the flag, $2 the value
 	if ! [[ $2 =~ $mute_value_re ]]; then
 		bad_value "$1" "$2" "want name=yes or name=no, e.g. apptrol-test-a=no"
+	fi
+}
+
+regex_arg_check() { # $1 flag, $2 expression
+	local rc=0
+	grep -E -- "$2" /dev/null >/dev/null 2>&1 || rc=$?
+	if ((rc > 1)); then
+		bad_value "$1" "$2" "want a valid extended regular expression"
 	fi
 }
 
@@ -156,7 +164,6 @@ stream_block() { # $1 name, $2 pactl answer, $3 whether to require a unique matc
 				if (lines[i] == name) {
 					block = $0
 					count++
-					break
 				}
 			}
 		}
@@ -189,7 +196,8 @@ distinct_percents() {
 		/^[[:space:]]*Volume:/ {
 			if (++volumes > 1) exit 1
 			for (i = 1; i <= NF; i++) {
-				if (!match($i, /\/[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*%[[:space:]]*(\/|$)/)) exit 1
+				if ($i !~ /%[[:space:]]*(\/[[:space:]]*-?([0-9]+([.][0-9]+)?|inf)[[:space:]]+dB)?[[:space:]]*$/ ||
+				    !match($i, /\/[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*%/)) exit 1
 				percent = substr($i, RSTART, RLENGTH)
 				gsub(/[\/[:space:]%]/, "", percent)
 				if (!seen[percent + 0]++) print percent
@@ -206,7 +214,8 @@ in_range() { # $1 observed, $2 expected, $3 tolerance
 		if (d < 0) {
 			d = -d
 		}
-		exit !(d <= tol)
+		# Subtraction can round a decimal boundary just above its tolerance.
+		exit !(d <= tol || (tol > 0 && d - tol < 1e-9))
 	}'
 }
 
@@ -229,7 +238,7 @@ assert_volume() { # $1 kind, $2 name, $3 expected percent, $4 tolerance ("" = ex
 		text=$pactl_out
 	fi
 	if ! percents=$(distinct_percents "$text") || [[ -z $percents ]]; then
-		fail "$label" "the volume shows no percent"
+		fail "$label" "expected one Volume line with a percent for each channel"
 		return
 	fi
 	if [[ $(grep -c '' <<<"$percents") -gt 1 ]]; then
@@ -262,9 +271,13 @@ assert_mute() { # $1 kind, $2 name, $3 expected (yes or no)
 	else
 		text=$pactl_out
 	fi
-	line=$(grep -m1 '^[[:space:]]*Mute:' <<<"$text" || true)
+	line=$(grep '^[[:space:]]*Mute:' <<<"$text" || true)
 	if [[ -z $line ]]; then
 		fail "$label" "there is no Mute line"
+		return
+	fi
+	if [[ $line == *$'\n'* ]]; then
+		fail "$label" "more than one Mute line"
 		return
 	fi
 	value=$(sed 's/^[[:space:]]*Mute:[[:space:]]*//; s/[[:space:]]*$//' <<<"$line")
@@ -507,14 +520,21 @@ check() {
 	while [[ $# -gt 0 ]]; do
 		case $1 in
 		--since) cursor=$(need_value "$@"); shift 2 ;;
-		--expect-log) expect_logs+=("$(need_value "$@")"); shift 2 ;;
-		--forbid-log) forbid_logs+=("$(need_value "$@")"); shift 2 ;;
+		--expect-log|--forbid-log|--expect-order)
+		val=$(need_value "$@")
+		regex_arg_check "$1" "$val"
+		case $1 in
+		--expect-log) expect_logs+=("$val") ;;
+		--forbid-log) forbid_logs+=("$val") ;;
 		--expect-order)
-		val=$(need_value "$@"); shift 2
-		[[ -n $val ]] || bad_value --expect-order '""' "the expected journal expression is empty"
-		order_logs+=("$val")
+			[[ -n $val ]] || bad_value "$1" '""' "the expected journal expression is empty"
+			order_logs+=("$val")
+			;;
+		esac
+		shift 2
 		;;
 	--expect-status)
+		[[ -z $expect_status ]] || bad_value "$1" "" "supply one expected Status text per check"
 		val=$(need_value "$@"); shift 2
 		[[ -n $val ]] || bad_value --expect-status '""' "the expected Status text is empty"
 		expect_status=$val
@@ -549,7 +569,7 @@ check() {
 
 	local journal journal_ok=0
 	journal=$(mktemp)
-	trap 'rm -f "$journal"' EXIT
+	trap 'rm -f -- "$journal"' EXIT
 	if journalctl --user -u apptrol --after-cursor "$cursor" >"$journal" 2>/dev/null; then
 		pass journal "read the journal after the marked cursor"
 		journal_ok=1
@@ -599,34 +619,29 @@ check() {
 			fi
 		done
 
-		# --expect-order is the ordered counterpart of --expect-log: its
-		# regexes must match records in the given order, each strictly
-		# after the record its predecessor matched — one record can never
-		# satisfy two steps. A step that fails leaves the position at the
-		# last matched step, so later steps still say what they found, but
-		# without claiming a predecessor that did not match.
+		# Each expression must match a different record in sequence. Later
+		# matches cannot establish order after an earlier step has failed.
 		if ((${#order_logs[@]} > 0)); then
 			local total=${#order_logs[@]} step=0 last=0 rest hit prev_ok=1
 			for re in "${order_logs[@]}"; do
 				step=$((step + 1))
+				if ((!prev_ok)); then
+					skip "expect-order" "step $step of $total needs the preceding record: $re"
+					continue
+				fi
 				rest=$(tail -n +"$((last + 1))" "$journal")
 				if [[ -n $rest ]] && hit=$(grep -nE -m1 -- "$re" <<<"$rest"); then
 					last=$((last + ${hit%%:*}))
 					if ((step == 1)); then
 						pass "expect-order" "step 1 of $total matched: $re"
-					elif ((prev_ok)); then
-						pass "expect-order" "step $step of $total matched after step $((step - 1)): $re"
 					else
-						pass "expect-order" "step $step of $total matched: $re"
+						pass "expect-order" "step $step of $total matched after step $((step - 1)): $re"
 					fi
-					prev_ok=1
 				else
 					if ((step == 1)); then
 						fail "expect-order" "step 1 of $total is not in the journal: $re"
-					elif ((prev_ok)); then
-						fail "expect-order" "step $step of $total has no record after the one for step $((step - 1)): $re"
 					else
-						fail "expect-order" "step $step of $total is not in the journal: $re"
+						fail "expect-order" "step $step of $total has no record after the one for step $((step - 1)): $re"
 					fi
 					prev_ok=0
 				fi

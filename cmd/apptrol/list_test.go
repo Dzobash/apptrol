@@ -214,6 +214,45 @@ slider5 = "main"
 	}
 }
 
+// TestOUT12_ListShowsOwnersAfterSeveralMatches covers the listing in TC-OUT-004
+// (OUT-02, OUT-04, OUT-12, ADR 0027, ADR 0035).
+func TestOUT12_ListShowsOwnersAfterSeveralMatches(t *testing.T) {
+	path := writeConfig(t, `
+[outputs.any]
+name = "Any test sink"
+match = ["alsa_output"]
+
+[outputs.main]
+name = "Test speakers"
+match = ["speakers"]
+
+[outputs.second]
+name = "Speakers too"
+match = ["speakers"]
+
+[layouts.default]
+slider6 = "any"
+slider7 = "main"
+knob7 = "second"
+`)
+	var out bytes.Buffer
+	if err := cmdList(path, &out, func() (*pulse.Listing, error) { return testListing(), nil }); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"  * Built-in Speakers  alsa_output.speakers     45%         slider7 (Test speakers)\n",
+		"    GoXLR Music        alsa_output.goxlr-music  100% muted  slider6 (Any test sink)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "knob7") {
+		t.Errorf("the yielding knob shows up as an owner:\n%s", got)
+	}
+}
+
 func TestCFG10_ListWithoutConfig(t *testing.T) {
 	for name, path := range map[string]string{
 		"missing": filepath.Join(t.TempDir(), "none.toml"),
