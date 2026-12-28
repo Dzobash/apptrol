@@ -67,8 +67,9 @@ what you're doing.
 
 The [roadmap](docs/roadmap.md) has the details; its future versions are plans.
 The development branch also has unreleased features: the on-screen display, a status tray
-icon in the panel, following the default microphone, media player lists on fixed outputs,
-and commands to list one section at a time.
+icon in the panel, problem patterns and new signals on the LEDs, a warning when the
+controller stops accepting LED writes, following the default microphone, media player
+lists on fixed outputs, and commands to list one section at a time.
 The [configuration reference](docs/config.md) labels these features.
 
 ## Before you install

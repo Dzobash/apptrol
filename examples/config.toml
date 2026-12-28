@@ -158,8 +158,8 @@ slider8 = "mic"
 # r4 = { app = "steam", if_running = "skip" }
 # record      = { app = "com.obsproject.Studio" }
 # r3          = { app = "discord", name = "Chat" }      # unreleased: name labels its feedback
-# marker_set  = { mode = "show_player" }            # default: blink R or ▶ for the media-key player
-# marker_set  = { mode = "off" }                    # disable Marker Set
+# marker_set  = { mode = "show_player" }            # unreleased: default; blink R or ▶ for the media-key player
+# marker_set  = { mode = "off" }                    # unreleased: disable Marker Set
 # marker_prev = { command = ["konsole", "-e", "htop"] }
 
 # ── Media keys ────────────────────────────────────────────────────────────────
@@ -177,5 +177,4 @@ slider8 = "mic"
 #                                  # problem notifications: an unreachable audio
 #                                  # server (LED-12), failing controller LED output,
 #                                  # a rejected reload, an invalid configuration,
-#                                  # and an unplugged controller (so far only the
-#                                  # one for the audio server exists)
+#                                  # and an unplugged controller
