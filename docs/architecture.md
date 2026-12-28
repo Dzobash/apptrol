@@ -1141,9 +1141,12 @@ M pressed ──► mixer ──► SetStreamMute, Feedback{muted, confirmed}
   (`desktop.ErrCommandDropped` tells the service about the last one). Starting, stopping,
   a reload and new streams show nothing either: nobody asked for them at that moment.
 - **Play and pause** show the first "playing" or "paused" that the player itself reports.
-  The mixer waits 2 s for it (`WaitAnswer`, one of the service's timers). A command that
-  was not sent, a player that goes, a new session bus and a reload end the wait. A refusal
-  is only logged.
+  The answer window starts when the D-Bus `GoWithContext` call that sends the command
+  returns and lasts 2 s: the start is included and the end excluded
+  (`[sentAt, sentAt + 2 s)`). The report's receipt time counts, so a timely report that
+  reaches the mixer late still answers, while one received at or after the end never does
+  (`WaitAnswer`, one of the service's timers). A command that was not sent, a player that
+  goes, a new session bus and a reload end the wait. A refusal is only logged.
   Stop, Next and Previous are shown as sent, because a player may have nothing to report
   after them (OSD-12).
 - **A mute is shown as it is heard:** an app that solo keeps silent stays "muted" when
@@ -1168,21 +1171,32 @@ M pressed ──► mixer ──► SetStreamMute, Feedback{muted, confirmed}
   (OSD-28).
 - **The audio warning** follows the mixer's `AudioOutageDue`, the same 2 s wait as the
   running light (LED-12, OSD-22). The display has no clock of its own for it.
+- **The shared problem notification** (`No valid configuration`, `Controller not
+  connected`, `Configuration reload rejected; previous configuration active`) comes from
+  the tray's own table and facts (`trayConditions`, `sharedProblems`) in the same
+  `updateTray()` pass, before the level-change log, and even without a tray icon
+  (OSD-20, OSD-27, OSD-28). A rejected reload reaches the display before its log record,
+  and a valid reload clears a rejected reload before `configuration reloaded`. One exception
+  is `No valid configuration` on the first valid reload after a start without one: it clears
+  only when the mixer handles `ConfigChanged`, so its closing leaves after that record.
+  Each rejected reload increments a counter so the display sees it as a new occurrence
+  even when the tray status stays unchanged.
 
 Not connected:
 
 - The **LED warning** and its repeat after a rejected microphone open: the detection of
   ADR 0054 does not exist yet (#371).
-- **Rejected reload, invalid configuration, unplugged controller** (OSD-20). Decided:
-  they share one extra notification, which comes in a later change.
 - **Menu pages** (OSD-12) and a **held Cycle** (OSD-10): neither exists yet.
 
 **How it is sent:**
 
-- **State:** `osdState` has three boxes: feedback, audio warning and LED warning. Each
-  holds what it should show, what it shows, and at most one open `Notify`. `next`
-  compares them and returns one command: show, replace or close. It does no I/O
-  (OSD-19, OSD-27).
+- **State:** `osdState` has four boxes: feedback, audio warning, LED warning, and the
+  shared problem box. Each holds what it should show, what it shows, and at most one open
+  `Notify`. The shared problem box tracks each active problem by occurrence number. While a
+  replacement is open, a close of the replaced id counts for the occurrence that was shown;
+  after the answer, a close of that id counts for the new occurrence, because D-Bus delivers
+  one sender's messages in order. `next` compares them and returns one command: show, replace
+  or close. It does no I/O (OSD-19, OSD-23, OSD-27).
 - **Checked twice:** the session chooses a command, prepares the whole call, and then
   chooses again. If the command is no longer the same, the call is not sent. After this
   check nothing but the call follows. A lock or a live microphone in between therefore
@@ -1190,12 +1204,12 @@ Not connected:
 - **Order without a queue:** `godbus` reads the connection on one goroutine. That one
   puts each answer (through an interceptor, which leaves the call open if somebody else
   sent it) and each of the display's signals straight into the state. So nothing piles up
-  while a write hangs, and no owner change is lost. While a warning's `Notify` is
-  open, the newest 64 closes are remembered; if the user's close is an older one, the
-  warning counts as visible (OSD-19, OSD-23).
+  while a write hangs, and no owner change is lost. While a warning's or the shared
+  problem box's `Notify` is open, the newest 64 closes are remembered; if the user's close
+  is an older one, that notification counts as visible (OSD-19, OSD-23, OSD-27).
 - **Nobody waits:** a report from the service only takes the lock for work in memory. Log
   records go to a goroutine of their own, which runs only while there are some. At most 64
-  wait; the rest is counted (`on-screen log records dropped`). `Quit` closes all three
+  wait; the rest is counted (`on-screen log records dropped`). `Quit` closes all four
   boxes and waits at most 200 ms (OSD-28).
 - **Nothing grows:** a call that no longer matters is given up, a close asks for no
   answer, and the connection numbers its messages with a plain counter. The generator

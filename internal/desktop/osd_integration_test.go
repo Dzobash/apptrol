@@ -369,6 +369,42 @@ func TestIntegration_OSD25_DaemonsComeAndGo(t *testing.T) {
 	}
 }
 
+// The other problems share one notification: it changes in place, a close by the user
+// counts until the next rejected reload, and an outage has its own beside it (OSD-20,
+// OSD-25, OSD-27).
+func TestIntegration_OSD20_SharedNotification(t *testing.T) {
+	bus := newOSDPrivateBus(t)
+	d := newOSDDaemon(t, connectAt(t, bus.address), 0, nil)
+	h := runOSDBus(t, bus.address)
+	o := h.bus.OSD()
+	d.waitSeen(h)
+
+	o.Problems([]OSDProblem{missing})
+	d.waitFor(h, missingText)
+	h.waitForSent(1)
+	o.Problems([]OSDProblem{noConfig(1), missing})
+	d.waitFor(h, noConfigText)
+	h.waitForSent(2)
+	d.close(d.idOf(noConfigText), closedDismissed)
+	d.waitFor(h, missingText)
+	h.waitForSent(3)
+	o.Problems([]OSDProblem{noConfig(2), missing})
+	d.waitFor(h, noConfigText)
+	h.waitForSent(4)
+	o.AudioOutage(true)
+	d.waitFor(h, audioWarningText, noConfigText)
+	h.waitForSent(5)
+	o.Problems(nil)
+	d.waitFor(h, audioWarningText)
+
+	for i, want := range []osdShown{{Replaces: 0, Summary: missingText}, {Replaces: 1, Summary: noConfigText},
+		{Replaces: 0, Summary: missingText}, {Replaces: 2, Summary: noConfigText}} {
+		if got := d.all()[i]; got.Replaces != want.Replaces || got.Summary != want.Summary || len(got.Hints) != 0 || got.Expire != -1 {
+			t.Errorf("Notify %d = %+v, want %q in place of %d, with no hints and default expiry", i, got, want.Summary, want.Replaces)
+		}
+	}
+}
+
 // The bus restarts during an outage: the warning comes again on the new one, as a
 // new notification, and feedback goes on (OSD-18, DESK-02).
 func TestIntegration_OSD18_TheBusRestarts(t *testing.T) {

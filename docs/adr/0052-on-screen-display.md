@@ -52,7 +52,7 @@ that shows notifications, the owner of `org.freedesktop.Notifications`.
 
 ### The rules
 
-1. **Three boxes:** feedback (volume, mute, solo, … of all targets together), the audio
+1. **Three boxes** *(amended on 2026-12-27 by the [fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision))*: feedback (volume, mute, solo, … of all targets together), the audio
    warning (LED-12) and the LED warning (ADR 0054). In the feedback box the newest result
    replaces the one before, whatever its target.
 2. **One open Notify per box.** While it is open, only the newest wanted content of that
@@ -105,7 +105,9 @@ that shows notifications, the owner of `org.freedesktop.Notifications`.
     ```
 11. **`enabled = false`** drops waiting feedback and sends none; the warnings still work.
     Turning it on again never shows an old value.
-12. **Quit:** nothing new is sent after Quit has returned, and all three boxes are closed.
+12. **Quit:** nothing new is sent after Quit has returned, and all boxes (including the
+    [fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision))
+    are closed.
     The feedback is closed as in rule 9, also when it seems gone. Quit waits for an open
     Notify, so that it can be closed too, but takes about 200 ms at most, also with a silent
     bus, a stalled write or a slow log.
@@ -158,10 +160,12 @@ Details that follow from these rules:
   ```
 - A close that is reported while a feedback Notify is open can be about the old or the new
   content. The feedback then counts as visible.
-- A warning is never a replacement, so its id is always new. A close reported for that id is
-  a close of that warning, also when it arrives before the answer. For this, Apptrol
-  remembers the newest 64 closes while a warning's Notify is open. If the warning's close
-  is an older one, the warning counts as visible.
+- The audio and LED warnings are never replacements, so their ids are always new (the
+  [fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision)
+  replaces in place). A close reported for a new id is
+  a close of that notification, also when it arrives before the answer. For this, Apptrol
+  remembers the newest 64 closes while a warning's or problem box's Notify is open. If the
+  close is an older one, the notification counts as visible.
 - A close asks for no answer: the service reports what it closes, and nothing else about it
   matters.
 - Feedback from a time without a session bus is not kept: it would be old news.
@@ -262,10 +266,11 @@ Apptrol knew, or said it too late. These details follow from the rules above:
   screen, until the service or the user closes it.
 - The log is not rebuilt for this. A log that hangs still holds up whoever writes to it,
   and with it what comes next: the event loop, the session watcher and the audio adapter.
-  So it can delay the closing of the audio warning at the end of an outage, a return to
-  "unlocked", and the start of Quit's work if the event loop hangs at that moment. The same
-  holds for the watcher while the event queue is full. A lock is never delayed: the display
-  hears of it as soon as the signal arrives.
+  So it can delay the closing of the audio warning at the end of an outage, the closing of
+  `No valid configuration` after a first valid reload (which clears only after `ConfigChanged`
+  runs), a return to "unlocked", and the start of Quit's work if the event loop hangs at
+  that moment. The same holds for the watcher while the event queue is full. A lock is
+  never delayed: the display hears of it as soon as the signal arrives.
 - After Play or Pause, a change that somebody makes elsewhere within 2 s is shown as well.
   It is what the player reports, so it is true.
 - Feedback that waits behind an open Notify is dropped at a reload of the configuration,
@@ -292,6 +297,10 @@ Apptrol knew, or said it too late. These details follow from the rules above:
   the user's own close of it is an older one, the warning counts as visible: it can come
   back after a restart of the service, and the LED warning is not shown again on a rejected
   microphone open. Apptrol never guesses that a warning was closed.
+- The same 64-entry bound can forget another program's close of the id that an open
+  warning or shared-problem Notify later names. If newer close reports push that close out
+  before the answer arrives, Apptrol counts the notification as visible and can show it
+  once more after a service restart or bus reconnect, although the other program closed it.
 - A program that gives up the name of the service but keeps running keeps what it showed:
   Apptrol has forgotten those ids (OSD-18).
 - D-Bus says who answered a call: the bus puts the sender into every answer, and Apptrol
@@ -303,6 +312,106 @@ Apptrol knew, or said it too late. These details follow from the rules above:
   more blocks each of them. `Quit` still returns after its 200 ms, but `Bus.Run` waits for
   the display's goroutine, and that one can hang in a write. If the socket never accepts
   anything again, `Bus.Run` does not return. ADR 0053 accepts the same for the tray icon.
+
+## 2026-12-27: a fourth box for the other problems (owner's decision)
+
+The owner decided that a rejected reload, no valid configuration and an unplugged
+controller share **one additional problem box**. This section amends the simple version
+for that box only. The LED-12 audio warning and the ADR 0054 LED warning keep their own
+boxes and their existing rules. The box is built for `0.4.0`, since the same day.
+
+### Rules
+
+1. **One box, one open Notify.** The problem box holds at most one notification. The
+   general rules for one open Notify, no second try, and comparing the answer with what is
+   shown and wanted apply (rules 2–4 and OSD-19), as do the close and answer handling of
+   OSD-23 and OSD-25, trusting the specification's ids. It is not the feedback box, and it
+   never carries the audio or LED warning.
+2. **Use the tray's facts, texts and priority.** The three rows are the corresponding
+   rows of `trayConditions`, in this order:
+
+   | Priority | Tray fact | Fixed text |
+   |---|---|---|
+   | 1 | `no_config` (`trayFacts.noConfig`) | `No valid configuration` |
+   | 2 | `controller_missing` (`trayFacts.controllerMissing`) | `Controller not connected` |
+   | 3 | `reload_rejected` (`trayFacts.reloadRejected && !trayFacts.noConfig`) | `Configuration reload rejected; previous configuration active` |
+
+   `audio_outage` and `led_output_failing` are deliberately not rows of this box. The
+   service MUST give the display the same fact snapshot in the same event-loop pass in
+   which it evaluates the tray line, including when the tray's published status is
+   unchanged. The problem therefore becomes due and ends with the tray line, and inherits
+   the tray's 5 s controller grace, its released-controller suppression (a controller
+   released to another user is no problem), and its rule that a rejected reload counts only
+   while a valid configuration runs. The display MUST NOT keep a second grace timer,
+   controller flag or reload flag. A repeated rejected reload
+   MUST still reach the display when neither the tray fact nor its text changes. The fact
+   snapshot alone cannot carry that event: the service MUST also report a new rejected
+   reload as an event or generation, including while `noConfig` is true.
+3. **Select one current occurrence.** For `no_config` and `controller_missing`, an
+   occurrence begins when its fact first becomes true, including the first evaluation at
+   start, and ends when the fact becomes false. For `reload_rejected`, every rejected
+   reload while a valid configuration runs begins a new occurrence and supersedes the
+   earlier reload occurrence for this box, even though the tray fact remains true until a
+   successful reload. The box wants the highest-priority current occurrence that has not
+   been closed by the user or expired since that occurrence began. A higher-priority
+   occurrence becomes wanted under the same one-open-Notify and answer comparison as any
+   other content; while a Notify is open, only the newest wanted occurrence is remembered.
+   When the wanted occurrence changes, the box MUST use the normal replace/close decision
+   for the shown notification, not leave the old text until it expires. If the shown
+   occurrence ends, the next eligible current occurrence takes its place, or the box
+   closes when there is none. A replacement or withdrawal asked by Apptrol does
+   not count as the user closing an occurrence.
+4. **A close or expiry is per occurrence.** A notification closed by the user or expired
+   is not sent again while that occurrence's problem lasts; it does not suppress the other
+   problems or a later occurrence. Close reports that race a Notify answer are handled as
+   OSD-23 describes, and a report for an earlier occurrence must not suppress a newer one.
+   As with the feedback box, a close reported for the replaced id while a replacement
+   Notify is open can be about either text, so the replacement counts as visible; and when
+   a problem ends, Apptrol still closes its last shown id even after an earlier close
+   report, so a late report about older content never leaves a finished problem on screen.
+   **Exception:** each new rejected reload is a new event and shows its text again under
+   rule 3, even after the previous copy was closed or expired. Occurrence identity, not
+   text alone, distinguishes that event from the previous copy. If no valid configuration
+   is running, that event instead re-arms `No valid configuration`; it does not raise
+   `reload_rejected` or add a tray line. The user has just saved a file and must see that
+   it failed. The one-box rules still prevent a second simultaneous copy or a second try
+   while a Notify is open.
+5. **Normal urgency, default expiry.** The problem box uses normal (default) urgency and
+   the notification service's default `expire_timeout`, like the LED warning. It never
+   becomes critical and never uses `expire_timeout = 0`; only the LED-12 audio warning is
+   critical.
+6. **Generic text, independent of screen state and `enabled`.** Its text names no app,
+   target, device, file or path. A screen-state change therefore MUST NOT close, replace
+   or send it, including on lock or unlock. `[osd] enabled = false` MUST NOT switch it off.
+7. **Errors and a lost service.** Error answers and loss of the notification service or
+   session bus use OSD-26's 30 s wait, whether the notification was visible, had an open
+   Notify or was already waiting after an error; only a service that appears ends the wait
+   early. When the wait ends, send only the currently wanted occurrence, and only if its
+   problem still lasts then; never send the old text after its problem has ended. A closed
+   or expired occurrence stays suppressed unless rule 4's rejected-reload exception
+   applies. After a service restart or bus reconnect, ids are forgotten as OSD-18 says,
+   and an occurrence that was not closed or expired may be shown again after this wait.
+8. **Quit.** Quit closes all four boxes within the same approximately 200 ms limit as
+   today, including an open Notify whose answer arrives while Quit waits. Nothing new is
+   sent after Quit has returned.
+9. **The other warnings stay separate.** The LED-12 audio warning and the LED write-fault
+   warning keep their own boxes, texts, urgency and lifetime rules; neither is part of this
+   shared box.
+
+```text
+same service facts, same event-loop pass
+           ├─► tray line (all tray conditions)
+           └─► shared problem box
+                 no_config > controller_missing > reload_rejected
+                 one wanted occurrence, one open Notify
+```
+
+Example: the controller is unplugged → `Controller not connected`. The user closes it →
+that occurrence stays suppressed. A reload is then rejected →
+`Configuration reload rejected; previous configuration active` appears. The controller
+returns → nothing changes on screen, because the rejected-reload problem is still current.
+If the rejected reload happens while no valid configuration is running, the event re-arms
+`No valid configuration` instead.
 
 ## Context
 
@@ -495,7 +604,7 @@ mixer outcome (volume, confirmed mute, solo, transport, launcher, menu, problem,
         or blocked by a gate)
         ▼
 OSD sender in internal/desktop (shared session bus, ADR 0017)
-        │  three boxes, one open Notify each (simple version, rules 1 to 3)
+        │  four boxes, one open Notify each (simple version + fourth-box decision)
         └─ org.freedesktop.Notifications.Notify
            (later, as an opt-in: org.kde.plasmashell, /org/kde/osdService)
 ```
@@ -709,7 +818,8 @@ to fixed text, everything else to one fixed `other D-Bus error`.
 
 The first, second and fourth record are about one Notify. They name the layout, control,
 app and button of what that Notify carried, also when something newer was reported since.
-The two warnings belong to no control, so their records name none. The other records are
+The audio warning, LED warning and shared problem box belong to no control, so their
+records name none. The other records are
 about a notification's id or the service, not about a control.
 
 With the native slots, in a later release: `on-screen display route changed` (info),
@@ -893,7 +1003,9 @@ later release (simple version, rule 14).*
 - **Decided on 2026-12-26:** a late audio warning stays while its outage lasts, and
   quitting closes it.
 - **Decided on 2026-12-27:** the [simple version](#2026-12-27-simple-version) of the
-  sender's rules, and the native slots in a later release.
+  sender's rules, the native slots in a later release, and the
+  [shared fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision),
+  built the same day.
 - **Left open:** the exact wording per event, settled in the implementation PR.
 - **On acceptance (done 2026-12-19):** `docs/roadmap.md` names the decided route A
   (notification default, KDE native opt-in); #31's native-first wording is updated
@@ -927,13 +1039,14 @@ GNOME lock-screen behaviour on versions other than 47.0.
   limitation: a genuinely fast player report received while `GoWithContext` is still
   executing can be ignored for on-screen feedback (playback state and LEDs still
   update normally).
-- 2026-12-27: the service is connected to the sender. Three things are left out.
+- 2026-12-27: the service is connected to the sender. Two things are left out.
   - A microphone always shows "muting…", because the confirmation of ADR 0051 §3.1 comes
     in a later version (OSD-15).
   - The LED warning waits for the detection of ADR 0054 (#371).
-  - A rejected reload, an invalid configuration and an unplugged controller are not shown
-    yet (OSD-20). The three boxes of rule 1 have no place for them. Decided: they share one
-    extra notification, which comes in a later change.
+  - The owner decided where a rejected reload, no valid configuration and an unplugged
+    controller are shown (OSD-20): the
+    [shared fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision).
+    It was built the same day on the current simple-version rules.
 - 2026-12-27: tests found two mistakes in the code that all boxes share, both with a
   service that soon gives out an id again. A late report of Apptrol's own close was taken
   for a close of the notification that has the id now, so a name could stay on a locked

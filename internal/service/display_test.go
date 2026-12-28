@@ -95,6 +95,8 @@ type fakeDisplay struct {
 	about     []desktop.OSDAbout // of each message
 	quit      func()             // called in Quit
 	onEnabled func(bool)         // optional hook called synchronously in SetEnabled
+	// The problems of the shared notification, at each call. Not among calls.
+	problems [][]desktop.OSDProblem
 }
 
 func (f *fakeDisplay) add(format string, args ...any) {
@@ -118,7 +120,12 @@ func (f *fakeDisplay) Show(m desktop.OSDFeedback) {
 func (f *fakeDisplay) WithdrawQueued()            { f.add("withdraw") }
 func (f *fakeDisplay) WithdrawMute(target string) { f.add("live %s", target) }
 func (f *fakeDisplay) AudioOutage(due bool)       { f.add("outage %v", due) }
-func (f *fakeDisplay) Quit()                      { f.add("quit"); f.quit() }
+func (f *fakeDisplay) Problems(p []desktop.OSDProblem) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.problems = append(f.problems, p)
+}
+func (f *fakeDisplay) Quit() { f.add("quit"); f.quit() }
 
 // take returns the calls since the last one.
 func (f *fakeDisplay) take() []string {
@@ -128,6 +135,18 @@ func (f *fakeDisplay) take() []string {
 	got := f.calls
 	f.calls = nil
 	return got
+}
+
+// wantProblems checks the shared notification's problems at each call since the last check.
+func (f *fakeDisplay) wantProblems(t *testing.T, what string, want ...[]desktop.OSDProblem) {
+	t.Helper()
+	synctest.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.problems; len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: problems = %+v, want %+v", what, got, want)
+	}
+	f.problems = nil
 }
 
 // want leaves the withdrawals out: they go before most changes, and change nothing when

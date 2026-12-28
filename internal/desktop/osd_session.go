@@ -230,6 +230,9 @@ func (s *osdSession) end() {
 	for _, c := range s.calls {
 		c.end()
 	}
+	if s.sending != nil {
+		s.sending.end()
+	}
 	s.calls, s.sending = nil, nil
 	s.o.session = nil
 	s.o.state.disconnect(time.Now())
@@ -290,6 +293,12 @@ func (s *osdSession) find() {
 		s.sending = c
 		s.o.mu.Unlock()
 		s.conn.SendWithContext(c.ctx, c.msg, nil)
+		s.o.mu.Lock()
+		if s.sending == c {
+			s.sending = nil
+			c.end()
+		}
+		s.o.mu.Unlock()
 	}
 }
 
@@ -367,7 +376,9 @@ func (s *osdSession) outgoing(msg *dbus.Message) {
 	s.sending = nil
 	if c.notify == 0 || s.o.state.expects(c.notify) {
 		s.calls[msg.Serial()] = c
+		return
 	}
+	c.end()
 }
 
 // incoming sees each message to the connection, on godbus's reading goroutine.

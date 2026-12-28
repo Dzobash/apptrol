@@ -318,7 +318,18 @@ func (w *Watcher) session(ctx context.Context, conn *dbus.Conn, signals *signalQ
 		return fmt.Errorf("subscribe to logind starting: %w", err)
 	}
 	// A lost connection is noticed below only when this goroutine is not busy (OSD-09).
-	defer context.AfterFunc(conn.Context(), scr.doubt)()
+	// Wait for a started callback before returning, so it cannot mark the screen unknown
+	// after a reconnect.
+	doubtDone := make(chan struct{})
+	stopDoubt := context.AfterFunc(conn.Context(), func() {
+		defer close(doubtDone)
+		scr.doubt()
+	})
+	defer func() {
+		if !stopDoubt() {
+			<-doubtDone
+		}
+	}()
 	// Logged once subscribed: from here on, no wake-up is missed.
 	w.log.Info("connected to the system bus", logattr.KeySessionBusAddress, addr)
 

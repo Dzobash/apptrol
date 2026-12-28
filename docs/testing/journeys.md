@@ -109,6 +109,8 @@ Real players only: a browser, a music app, VLC/Elisa for volume steps (not Spoti
 | 7 | [TC-OSD-001](cases/osd.md#tc-osd-001--each-press-and-move-shows-one-notification-that-the-next-one-replaces) | `full-layout`, once on KDE and once on GNOME |
 | 8 | [TC-OSD-002](cases/osd.md#tc-osd-002--a-locked-screen-shows-no-name) | `full-layout`, lock screen, once on KDE and once on GNOME |
 | 9 | [TC-OSD-003](cases/osd.md#tc-osd-003--the-audio-warning-stays-until-the-audio-server-is-back-also-with-enabled--false) | `two-apps` |
+| 10 | [TC-OSD-004](cases/osd.md#tc-osd-004--a-rejected-reload-an-invalid-configuration-and-an-unplugged-controller-share-one-notification-that-closes-when-the-problem-ends) | `two-apps`, then `broken` |
+| 11 | [TC-OSD-006](cases/osd.md#tc-osd-006--play-and-pause-show-the-reported-state-inside-the-two-second-answer-window) | `browser-player` |
 
 ## Pass 4 — One combined session pass (Status, launchers, lock screen, suspend & Switch User)
 

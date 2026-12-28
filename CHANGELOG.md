@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names no app. A warning appears when the audio server has been away for two seconds,
   and goes when it is back. A muted microphone shows `muting…` for now, because Apptrol
   cannot yet confirm that it is silent; so does an app without a stream.
-  - `[osd] enabled = false` turns the feedback off; the warning stays.
+  - `[osd] enabled = false` turns the feedback off; warnings stay.
   - `name` on a launcher button sets the name that is shown for it. If it cannot be shown,
     including when it is explicitly empty or whitespace-only, a text without a name appears,
     and the log and `apptrol check` warn about the button. Only an omitted `name` uses the
@@ -35,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   StatusNotifierWatcher — GNOME needs the AppIndicator extension for it, and GNOME shows
   no tooltip for tray icons. No menu (TRAY-01, TRAY-02,
   [ADR 0053](docs/adr/0053-status-tray-icon.md), #346).
+- A notification when Apptrol needs your attention: `Configuration reload rejected;
+  previous configuration active`, `No valid configuration` or `Controller not connected`.
+  The three share one notification, which shows the most important problem and goes when
+  it is solved. If you close it, that problem stays quiet, but each new save of a
+  configuration with a mistake shows it again. It also appears on a locked screen and with
+  `[osd] enabled = false`, and names no app, device or file (OSD-05, OSD-17, OSD-20,
+  OSD-26 to OSD-28, [ADR 0052](docs/adr/0052-on-screen-display.md), #31).
 - Problem patterns on the controller's LEDs: a running light across S, M and R
   shows at once when no valid configuration is loaded, and a running light across
   M and R starts once an audio server outage has lasted two seconds (the missing

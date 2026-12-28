@@ -260,6 +260,88 @@ func TestOSD09_TheDisplayDoesNotWaitForASlowRead(t *testing.T) {
 	})
 }
 
+// A started context.AfterFunc callback from a lost connection must finish before
+// session() returns, so it cannot mark the screen unknown after a reconnect
+// (OSD-09, ADR 0052). The session may also stop the callback before it starts.
+// Both orders are safe; a callback that outlives the session is not.
+func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
+	bus := newFakeSystemBus(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+	var holdUnknown sync.Once
+	w := New(slog.New(slog.DiscardHandler), bus.address, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	signals := newSignalQueue()
+	conn, err := dbus.Connect(bus.address, dbus.WithContext(ctx), dbus.WithSignalHandler(signals))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(releaseCallback)
+
+	out := make(chan mixer.Event, 16)
+	scr := &screen{
+		log: w.log,
+		out: out,
+		onScreen: func(s mixer.ScreenState) {
+			if s == mixer.ScreenUnknown {
+				holdUnknown.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+		},
+	}
+	st := &seat{log: w.log, out: out}
+	established := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- w.session(ctx, conn, signals, bus.address, scr, st, func() { close(established) })
+	}()
+	select {
+	case <-established:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not establish")
+	}
+
+	// Both 50 ms waits below are best effort: they can miss a very late callback.
+	// The guarantee that a started callback finishes before session() returns comes
+	// from the wait in session.go (OSD-09, ADR 0052), not from these time limits.
+	bus.dropClient()
+	select {
+	case <-entered:
+		select {
+		case err := <-done:
+			t.Fatalf("session returned (%v) while AfterFunc was still running", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		releaseCallback()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("session returned nil after connection drop")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("session did not return after AfterFunc finished")
+		}
+	case err := <-done:
+		if err == nil {
+			t.Fatal("session returned nil after connection drop")
+		}
+		releaseCallback()
+		select {
+		case <-entered:
+			t.Fatal("AfterFunc called scr.doubt() after session returned")
+		case <-time.After(50 * time.Millisecond):
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("neither the callback nor the session reacted to the connection drop")
+	}
+}
+
 // ---- the real path: watcher, event loop, session bus and display -------------
 
 // notifications is a notification service that remembers what it was asked to show.

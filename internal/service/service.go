@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -198,6 +199,9 @@ type service struct {
 	grace          <-chan time.Time
 	reloadRejected bool
 	releases       uint64
+	// All rejected reloads, and the problems that the display was told last (OSD-20).
+	rejectedReloads uint64
+	problems        []desktop.OSDProblem
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -546,28 +550,33 @@ func (s *service) configChanged(ch config.Change) {
 	path := s.o.ConfigPath
 	switch {
 	case ch.Removed:
+		s.rejectReload()
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		log.Warn("the configuration file was removed; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigRemoved, nil))
-		s.rejectReload()
 		s.updateTray()
 		return
 	case ch.Err != nil:
+		s.rejectReload()
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		log.Error("cannot read the changed configuration; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
-		s.rejectReload()
 		s.updateTray()
 		return
 	}
 	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
-		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		s.rejectReload()
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
+		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		s.updateTray()
 		return
 	}
 	s.o.Display.SetEnabled(cfg.OSD.Enabled) // OSD-05, before the log (OSD-28)
-	// A successful reload ends the rejected-reload warning (TRAY-02).
+	// A successful reload ends the rejected-reload warning (TRAY-02); close its
+	// notification before logging, which can hang (OSD-20, OSD-28).
 	s.reloadRejected = false
+	s.sendProblems(s.trayFacts())
 	log.Info("configuration reloaded", logattr.KeyFilePath, path, logattr.KeyControls, len(cfg.Layout().Assignments))
 	s.applyLogging(cfg)
 	s.configWarnings(path, warnings)
@@ -691,8 +700,9 @@ func (s *service) updateStatus() {
 // invalid — for the tray icon: a warning only while a valid configuration
 // still runs, until a reload succeeds (TRAY-02, ADR 0053 section 2). While
 // Apptrol waits for a valid configuration, the failure adds nothing: the
-// icon already shows that Problem (CFG-07).
+// icon already shows that Problem (CFG-07). The display is told of each one (OSD-27).
 func (s *service) rejectReload() {
+	s.rejectedReloads++
 	if !s.m.Waiting() {
 		s.reloadRejected = true
 	}
@@ -707,6 +717,19 @@ func (s *service) trayFacts() trayFacts {
 		noConfig:          s.m.Waiting(),
 		controllerMissing: !s.connected && !s.released && s.grace == nil,
 		reloadRejected:    s.reloadRejected,
+		rejectedReloads:   s.rejectedReloads,
+	}
+}
+
+// sendProblems hands the shared notification's current problems to the display whenever
+// they changed, from these tray facts and table (OSD-20, OSD-27).
+func (s *service) sendProblems(facts trayFacts) {
+	if s.stopping {
+		return
+	}
+	if problems := sharedProblems(facts); !slices.Equal(problems, s.problems) {
+		s.problems = problems
+		s.o.Display.Problems(problems)
 	}
 }
 
@@ -716,11 +739,19 @@ func (s *service) trayFacts() trayFacts {
 // A changed level is logged at info with the level and the first current
 // condition — never the first level, and never a second condition that joins
 // the same level (TRAY-07). During shutdown nothing is sent.
+//
+// The display gets its problems here too, from the same facts, also if the tray's status
+// stays the same. Before the tray's level-change log, which can hang (OSD-20, OSD-28).
 func (s *service) updateTray() {
-	if s.o.Desktop == nil || s.stopping {
+	if s.stopping {
 		return
 	}
-	st := trayStatus(s.trayFacts())
+	facts := s.trayFacts()
+	s.sendProblems(facts)
+	if s.o.Desktop == nil {
+		return
+	}
+	st := trayStatus(facts)
 	if s.traySent && st == s.tray {
 		return
 	}
