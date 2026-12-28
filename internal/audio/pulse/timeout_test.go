@@ -1406,7 +1406,24 @@ func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
 	b.retryMin, b.retryMax, b.stableAfter = 500*time.Millisecond, 5*time.Second, 5*time.Second
 
 	clock := newPulseClock()
-	b.now = clock.now
+	// nowReads reports every read of the fake clock, in the order the session
+	// makes them. A reported read has already captured its value, so once the
+	// test has consumed a report, advancing the clock cannot change what that
+	// read returned (SVC-04, #339).
+	nowReads := make(chan struct{}, 64)
+	b.now = func() time.Time {
+		t := clock.now()
+		nowReads <- struct{}{}
+		return t
+	}
+	waitRead := func(what string) {
+		t.Helper()
+		select {
+		case <-nowReads:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for the %s clock read", what)
+		}
+	}
 	waitCh := make(chan time.Duration, 16)
 	releaseWait := make(chan struct{}, 16)
 	b.after = func(d time.Duration) <-chan time.Time {
@@ -1479,7 +1496,10 @@ func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	out := make(chan mixer.Event, 32)
+	// Unbuffered: a snapshot send blocks until the test receives it, so the
+	// receive happens before the session's next clock read — the one that
+	// records recoveredAt after the send returns (SVC-04, #339).
+	out := make(chan mixer.Event)
 	runDone := make(chan error, 1)
 	go func() {
 		runDone <- b.runWith(ctx, out, func(ctx context.Context, srv string) (*conn, error) {
@@ -1492,16 +1512,22 @@ func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
 		}, b.session)
 	}()
 
-	<-out // startup AudioLost
-	<-out // initial AudioSnapshot
+	<-out                             // startup AudioLost
+	waitRead("initial resync")        // resync reads the clock at its start
+	waitRead("initial resyncVolumes") // resyncVolumes reads the clock
+	<-out                             // initial AudioSnapshot
+	waitRead("onReady")               // markEstablished reads the clock after the snapshot
 
 	var gotWaits []time.Duration
 	for i := range 6 {
 		if i == 5 {
 			// After cycle 5's successful resync, let stableAfter elapse cleanly.
+			// Safe here only because the previous cycle ended by waiting for the
+			// clock read that records recoveredAt (SVC-04, #339).
 			clock.advance(b.stableAfter)
 		}
 		nextEvent <- struct{}{}
+		waitRead("event") // the events case reads the clock before handle
 		select {
 		case d := <-waitCh:
 			gotWaits = append(gotWaits, d)
@@ -1509,6 +1535,9 @@ func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("cycle %d: timed out waiting for resync backoff", i+1)
 		}
+		waitRead("resyncAgain")   // resyncAgain reads the clock before the resync
+		waitRead("resync")        // resync reads the clock at its start
+		waitRead("resyncVolumes") // resyncVolumes reads the clock
 		select {
 		case ev := <-out:
 			if !isAudioSnapshot(ev) {
@@ -1517,6 +1546,11 @@ func TestSVC04_PartialSlownessBacksOffResyncUntilStable(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("cycle %d: timed out waiting for resync snapshot", i+1)
 		}
+		// The snapshot is sent before the session records recoveredAt, so
+		// receiving it does not yet mean recoveredAt is recorded. Wait for the
+		// read that follows the snapshot — recoveredAt = now() — before any
+		// further clock advance (SVC-04, #339).
+		waitRead("recoveredAt")
 	}
 
 	cancel()
