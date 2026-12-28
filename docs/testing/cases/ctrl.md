@@ -59,17 +59,19 @@ case is the one that can get loud. Put slider 1 at the bottom before saving the 
 - [ ] Run `docs/testing/release-helper.sh mark`
 - [ ] In the fixture's configuration, set `max_volume = 150` under `[apps.tone-a]` and save
   (the file reloads without a restart)
-- [ ] Move slider 1 from the bottom to the top, then to the middle
+- [ ] Move slider 1 from the bottom to the top. Run the top check below before
+  moving it to the middle and running the middle check.
 
 **See & Hear**
-- [ ] At the top, the desktop's volume settings show 150 % for `apptrol-test-a`; in the
-  middle, 75 %; the tone follows smoothly, with no jumps
+- [ ] The tone follows the slider smoothly, with no jumps
 
 **Auto-check**
-- [ ] With slider 1 at the top, run
-  `docs/testing/release-helper.sh check --expect-log 'configuration reloaded' --stream apptrol-test-a` →
-  the reload is logged (captured since `mark` before the save) and the stream's `Volume:`
-  line shows 150 % (the cap, CTRL-03)
+- [ ] At the top, run
+  `docs/testing/release-helper.sh check --expect-log 'configuration reloaded' --expect-stream-volume apptrol-test-a=150%` →
+  the helper checks the reload and the 150 % cap (CTRL-03)
+- [ ] At the middle, run
+  `docs/testing/release-helper.sh check --expect-stream-volume 'apptrol-test-a=75%±2'` →
+  the helper checks for 75 % within two percentage points
 
 **Result:** Pass / Fail / Blocked
 **Notes:** Misplacing `max_volume` under a layout is covered by

@@ -51,8 +51,8 @@ Was: H-01, H-02
 
 **Auto-check**
 - [ ] `release-helper.sh mark`, then do the unplug/replug, then
-  `release-helper.sh check --expect-log 'controller disconnected' --expect-log 'controller connected' --forbid-log 'no permission to open the controller'` →
-  disconnect and reconnect are logged in order, with no permission error (at debug,
+  `release-helper.sh check --expect-order '(INFO controller disconnected |msg="controller disconnected" ).*apptrol[.]controller[.]device=' --expect-order '(INFO controller connected |msg="controller connected" ).*apptrol[.]controller[.]device=' --forbid-log 'no permission to open the controller'` →
+  the helper checks that disconnect came before reconnect, with no permission error (at debug,
   `controller not accessible yet` may appear while access is granted, HW-08)
 
 **Result:** Pass / Fail / Blocked
