@@ -19,6 +19,8 @@ type Display interface {
 	WithdrawMute(target string)
 	WithdrawQueued()
 	AudioOutage(due bool)
+	LEDFault(due bool)
+	MicOpenRejected()
 	Problems(current []desktop.OSDProblem)
 	Quit()
 }
@@ -31,6 +33,8 @@ func (noDisplay) Show(desktop.OSDFeedback)      {}
 func (noDisplay) WithdrawMute(string)           {}
 func (noDisplay) WithdrawQueued()               {}
 func (noDisplay) AudioOutage(bool)              {}
+func (noDisplay) LEDFault(bool)                 {}
+func (noDisplay) MicOpenRejected()              {}
 func (noDisplay) Problems([]desktop.OSDProblem) {}
 func (noDisplay) Quit()                         {}
 

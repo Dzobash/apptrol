@@ -42,6 +42,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configuration with a mistake shows it again. It also appears on a locked screen and with
   `[osd] enabled = false`, and names no app, device or file (OSD-05, OSD-17, OSD-20,
   OSD-26 to OSD-28, [ADR 0052](docs/adr/0052-on-screen-display.md), #31).
+- Detected LED write-fault handling and microphone open gate: when the connected
+  controller has not accepted LED writes for two seconds without a complete frame,
+  `Controller LED output is failing` appears in the tray icon (Warning) and as a
+  normal-urgency desktop notification, clearing once a full frame succeeds or the
+  controller disconnects, is released or Apptrol stops. While the controller is connected
+  and owned, every deliberate microphone open (`mode = "mute"` unmute, `hold_to_talk` M
+  press, `cough` S release and configuration reloads that would open a muted microphone on
+  a slider) is gated immediately on a direct M-on write ahead of the frame: if that write
+  fails with a non-unplug error, the microphone stays muted (a rejected cough S release or
+  reload latches a saved user mute), a warning is logged, and once the desktop warning was
+  shown and gone the first rejected open repeats it once. Apptrol only knows whether the
+  system accepted the write: LED mode `"Internal"`, a broken LED, or a controller that
+  accepts writes and hangs give no warning and are not gated (LED-13, LED-14, OSD-31,
+  TRAY-02, [ADR 0054](docs/adr/0054-led-write-fault-warning-and-tray-line.md), #371).
 - Problem patterns on the controller's LEDs: a running light across S, M and R
   shows at once when no valid configuration is loaded, and a running light across
   M and R starts once an audio server outage has lasted two seconds (the missing
@@ -111,6 +125,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- An LED write fault that has lasted two seconds now shows its tray line and desktop
+  warning even when the controller is slow to answer the retry that is already running:
+  the warning is sent while that frame is still incomplete and goes only when a full
+  frame succeeds, instead of being swallowed by the write that crossed the deadline. A
+  write that lands together with the deadline warns nothing only when it completes the
+  full frame; if another LED write follows, the frame fails, or it was a direct M-on
+  write before a microphone opens, the warning is still shown (LED-13, LED-14, OSD-31,
+  TRAY-02, [ADR 0054](docs/adr/0054-led-write-fault-warning-and-tray-line.md), #371).
+- While the controller is connected and owned, a gated configuration reload now
+  mutes the microphones it must mute before it waits on another column's direct
+  M-on write, so a slow or blocked write on one microphone column no longer delays
+  the mute another column needs. The reload still applies once: a mute already
+  written early is not written again, a failed early write is written again by
+  the reload's own pass with its normal error bookkeeping, and an intervening
+  unmute of the same device is never
+  suppressed (LED-14,
+  [ADR 0054](docs/adr/0054-led-write-fault-warning-and-tray-line.md), #371).
 - When a reload or a change to an app's stream ends its assignment, Apptrol
   stops defending the old volume and mute when the audio adapter receives
   the mixer's release. A stream moved to a

@@ -318,8 +318,8 @@ re-registration (5); tray work off the event loop, with the shared-connection li
   refused and failed registrations, the withheld answer that holds nothing up, and the
   one-snapshot `GetAll` (`internal/desktop`, `make test-desktop`); the grace expiry is
   covered by the service's own tests. What remains open is step 3's manual KDE and
-  GNOME checks, and the LED write fault's warning line, which comes with
-  [#371](https://github.com/Dzobash/apptrol/issues/371) (ADR 0054).
+  GNOME checks. The LED write fault's warning line (ADR 0054) was added on 2026-12-28
+  ([#371](https://github.com/Dzobash/apptrol/issues/371)).
 - 2026-12-25: [ADR 0054](0054-led-write-fault-warning-and-tray-line.md) (accepted
   2026-12-25) adds a fifth condition to §2, §3 and §6: a detected LED write fault that
   has lasted **2 s** without a complete active LED frame delivered (the same moment as

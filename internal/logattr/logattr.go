@@ -152,7 +152,7 @@ const (
 	KeyOSDDropped        = "apptrol.osd.dropped"         // how many of its log records did not fit, as the log was too slow
 
 	KeyTrayLevel  = "apptrol.tray.level"  // the tray icon's level on "tray icon level changed": ok, warning or problem (TRAY-07, ADR 0053 section 6)
-	KeyTrayReason = "apptrol.tray.reason" // the first current tray condition on that record: audio_outage, no_config, controller_missing or reload_rejected, none when OK; led_output_failing joins with the LED write fault (#371, ADR 0054)
+	KeyTrayReason = "apptrol.tray.reason" // the first current tray condition on that record: audio_outage, no_config, controller_missing, led_output_failing or reload_rejected, none when OK (ADR 0053, ADR 0054)
 
 	KeySessionBusAddress = "apptrol.session.bus_address"        // the system bus address in use
 	KeySessionResend     = "apptrol.session.resend"             // which repeat of the LEDs after a wake-up: 1, 2, 3

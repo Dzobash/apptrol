@@ -146,3 +146,35 @@ Test: `TestLED12_AudioOutageRunsMAndRAfterTheWait`,
   the quick restart (the pattern names the product's own record with its
   attributes, as in the main-outage window above, so an unrelated record that
   merely contains these words does not fail the check)
+
+### TC-LED-004 — A detected LED write fault warns after 2 seconds on both surfaces and clears on recovery
+
+Covers: LED-13 · Phase 1.7
+Config: none (Go test)
+Type: Automated
+Scope: release
+
+Test: `TestLED13_IsUnplug` in `internal/controller/rawmidi/rawmidi_test.go`;
+`TestLED13_DrawReportsWhatBecameOfTheFrame` in `internal/leds/driver_test.go`;
+`TestLED13_OSD31_TRAY02_BothWarnAfterTwoSecondsAndStopTogether`,
+`TestLED13_RecoveryBeforeTwoSecondsShowsNothing`,
+`TestLED13_OSD31_AFrameCrossingTwoSecondsKeepsItsWarning`,
+`TestLED13_TieWithFailedWriteKeepsWarning`,
+`TestLED13_TieSuccessThenStalledWriteKeepsWarning`,
+`TestLED13_TieSuccessThenFailedWriteKeepsWarning`,
+`TestLED13_TieCompletingFullFrameShowsNoWarning`,
+`TestLED13_DirectWriteSuppliesMissingLightThenEmptyDrawClearsFault`,
+`TestLED13_LED14_TieOnDirectMicOpenWriteKeepsWarning`,
+`TestLED13_TieFollowedByDisconnectEndsFault`,
+`TestLED13_ASkippedDrawClearsNothing`, `TestLED13_APartialFrameClearsNothing`,
+`TestLED13_AnUnplugErrorOpensNoFault`,
+`TestLED13_DisconnectReleaseAndStopEndTheFault`,
+`TestLED13_UnpluggedAndBackAtOnceIsANewStart` and `TestLED13_RandomPlays` in
+`internal/service/led_fault_test.go` (`make check`).
+
+No manual case exists: we know no safe way for a person to make a connected
+controller refuse LED writes without unplugging it, and nobody has seen this
+fault on real hardware. Unplugging does not cause it (it supersedes the fault
+with `Controller not connected`), and neither does LED mode `Internal`. See
+[Testing](../testing.md#led-write-fault-and-microphone-open-gate) for the full
+list of automated coverage.

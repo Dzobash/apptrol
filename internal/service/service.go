@@ -154,6 +154,11 @@ const soloPauseDelay = 2 * time.Second
 // shows nothing (LED-12, ADR 0051 section 4).
 const audioOutageDelay = 2 * time.Second
 
+// ledFaultDelay is how long LED writes to the connected controller must fail,
+// without one complete frame in between, before the tray icon and the display say so
+// (LED-13, ADR 0054 section 1).
+const ledFaultDelay = 2 * time.Second
+
 // controllerGraceDelay is how long the tray icon does not warn about a
 // missing controller after Apptrol starts and after it takes the controller
 // back: a controller that is missing from the start warns after 5 s, and one
@@ -202,6 +207,15 @@ type service struct {
 	// All rejected reloads, and the problems that the display was told last (OSD-20).
 	rejectedReloads uint64
 	problems        []desktop.OSDProblem
+	// The LED write fault (LED-13, ADR 0054 section 1): ledFaultWait is its one timer
+	// while the fault is open but not due yet, then ledFaultDue is set. Neither: there
+	// is no fault. drawLEDs, gateMicOpenLEDs, endLEDFault, the event loop and writeLED
+	// touch them; writeLED also waits on the timer while the one raw write is out, and
+	// keeps an elapsed deadline on ledFaultWait across a tie until a complete frame
+	// clears it or another write, incomplete frame, direct M-on write or the loop
+	// publishes it.
+	ledFaultWait <-chan time.Time
+	ledFaultDue  bool
 }
 
 // Run runs Apptrol until ctx is canceled (SIGTERM or Ctrl+C), then saves the
@@ -329,12 +343,17 @@ func Run(ctx context.Context, o Options) error {
 			// even without any other event (TRAY-02, ADR 0053 section 2).
 			s.grace = nil
 			s.updateTray()
+		case <-s.ledFaultWait:
+			// The one moment for both the display and the tray icon (LED-13).
+			s.ledFaultIsDue()
 		case <-ledResync:
 			ledResync = nil
 			s.handle(mixer.ControllerConnected{Resync: true})
 			s.drawLEDs()
+			s.updateTray() // a complete frame ends an LED write fault
 		case <-s.leds.Wake():
 			s.drawLEDs()
+			s.updateTray() // a complete frame ends an LED write fault
 		case ev := <-events:
 			batch := []mixer.Event{ev}
 		more:
@@ -716,6 +735,7 @@ func (s *service) trayFacts() trayFacts {
 		audioOutageDue:    s.m.AudioOutageDue(),
 		noConfig:          s.m.Waiting(),
 		controllerMissing: !s.connected && !s.released && s.grace == nil,
+		ledFaultDue:       s.ledFaultDue,
 		reloadRejected:    s.reloadRejected,
 		rejectedReloads:   s.rejectedReloads,
 	}
@@ -764,21 +784,154 @@ func (s *service) updateTray() {
 	s.o.Desktop.SetTray(st)
 }
 
+// rejectedOpen is one microphone column whose direct M-on write failed with a
+// non-unplug error (LED-14, ADR 0054 section 4).
+type rejectedOpen struct {
+	led mixer.LED
+	err error
+}
+
+// gateMicOpens gates deliberate microphone opens on a direct M-on write ahead of
+// the frame while the controller is connected and owned (LED-14, ADR 0054 section 4).
+// It reports the columns whose write failed with an ordinary error, and whether a
+// write reported the controller unplugged. An unplug error is no LED fault: once
+// one is seen, no further direct write is made in this attempt and the ordinary
+// rejections collected before it are kept — the caller drops a deliberate opening
+// M press, while a cough S release and the unplugged columns of a reload proceed
+// as for a disconnected controller.
+//
+// For a gated reload it first issues the reload's closing device mutes, from the
+// same MicOpensAndReloadMutes answer as the opens, before the first direct M-on
+// write can block the event loop on another column (#371, LED-14, ADR 0054
+// section 4), and reports per device which of those early writes succeeded so
+// the reload's own pass does not write the same mute twice. Only closing mutes
+// are ever early: the answer carries no unmute, and no removed or unmanaged
+// device, because it keeps only the mutes of devices still bound to an input.
+func (s *service) gateMicOpens(ev mixer.Event) (earlyMuted map[string]bool, rejected []rejectedOpen, unplug bool) {
+	if !s.connected || s.released {
+		return nil, nil, false
+	}
+	opens, mutes := s.m.MicOpensAndReloadMutes(ev)
+	if len(opens) == 0 {
+		return nil, nil, false
+	}
+	earlyMuted = s.applyReloadMutesEarly(mutes)
+	rejected, unplug = s.gateMicOpenLEDs(opens)
+	return earlyMuted, rejected, unplug
+}
+
+// gateMicOpenLEDs writes the direct M-on LED of every open, ahead of the frame
+// (LED-14, ADR 0054 section 4), and reports the columns whose write failed with
+// an ordinary error and whether a write reported the controller unplugged.
+func (s *service) gateMicOpenLEDs(opens []mixer.LED) (rejected []rejectedOpen, unplug bool) {
+	for _, led := range opens {
+		err := s.leds.WriteOn(led)
+		switch {
+		case err == nil:
+			// A single direct M-on write is not a complete frame and cannot clear an
+			// open fault; if the 2 s deadline elapsed with it, publish now (LED-13).
+			s.checkLEDFaultDue()
+		case rawmidi.IsUnplug(err):
+			// The controller is gone; a ControllerDisconnected is on its way.
+			return rejected, true
+		default:
+			// Publish before MicOpenRejected if the deadline elapsed with this write.
+			s.checkLEDFaultDue()
+			rejected = append(rejected, rejectedOpen{led: led, err: err})
+		}
+	}
+	return rejected, false
+}
+
+// applyReloadMutesEarly issues a reload's closing device mutes ahead of the
+// gate's first direct M-on write, so a write that blocks the single-threaded
+// event loop on one column does not delay the mute another column needs
+// (#371, LED-14, ADR 0054 section 4). It reports per device whether the write
+// succeeded. A failed early write is not booked here: the reload's own action
+// for the device follows in the same turn and carries the normal error
+// bookkeeping and retry (SVC-04), so only a successful early mute is one the
+// reload's pass must not write again.
+func (s *service) applyReloadMutesEarly(mutes []mixer.SetDeviceMute) map[string]bool {
+	applied := map[string]bool{}
+	for _, mute := range mutes {
+		if !mute.Muted || applied[mute.Device] {
+			continue // never an early unmute; one write per device is enough
+		}
+		if err := s.o.Audio.Apply(mute); err == nil {
+			applied[mute.Device] = true
+		}
+	}
+	return applied
+}
+
+// logRejectedMicOpen logs one warning for a microphone open that was rejected because
+// M-on could not be written, using LOG-14's attributes and error.type=led_failed
+// (LED-14, LOG-12, ADR 0054 section 4 rule 3). Call after HandleRejectedMicOpens so
+// a ConfigChanged reload has the new layout and target attributes.
+func (s *service) logRejectedMicOpen(ev mixer.Event, led mixer.LED, err error) {
+	about := s.m.About(led)
+	attrs := []any{
+		logattr.KeyLayout, about.Layout,
+		logattr.KeyControl, about.Control,
+	}
+	if about.TargetID != "" {
+		attrs = append(attrs,
+			logattr.KeyAppID, about.TargetID,
+			logattr.KeyApp, about.Name,
+			logattr.KeyAppType, about.Type,
+		)
+	}
+	switch e := ev.(type) {
+	case mixer.ButtonPressed:
+		attrs = append(attrs, logattr.KeyButton, mixer.LED{Button: e.Button, Column: e.Column}.String())
+	case mixer.ButtonReleased:
+		attrs = append(attrs, logattr.KeyButton, mixer.LED{Button: e.Button, Column: e.Column}.String())
+	}
+	attrs = append(attrs, logattr.Error(logattr.ErrLEDFailed, err))
+	s.log.Warn("microphone open rejected; LED output is failing", attrs...)
+}
+
 // handle passes one event to the mixer and carries out its actions. It reports
 // whether the LED frame needs drawing once the batch is handled (LED-10, ADR 0051).
 func (s *service) handle(ev mixer.Event) bool {
 	s.trackController(ev)
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
-		s.leds.Suspend()
+		s.suspendLEDs()
 	}
-	actions := s.m.Handle(ev)
-	// Before the actions, which write the log (OSD-28).
+	earlyMuted, rejected, unplug := s.gateMicOpens(ev)
+	// An unplug error on the direct M-on write of a deliberate opening M press
+	// drops the press and keeps the microphone muted: the controller is gone, so
+	// the press must not reach the mixer — no saved mute, no LED write fault, no
+	// warning and no rejection feedback. The mixer's state is untouched, so
+	// nothing else of this turn changes either (LED-14, ADR 0054 section 4).
+	if _, press := ev.(mixer.ButtonPressed); press && unplug {
+		return false
+	}
+	var actions []mixer.Action
+	if len(rejected) > 0 {
+		rejectedLEDs := make([]mixer.LED, len(rejected))
+		for i, r := range rejected {
+			rejectedLEDs[i] = r.led
+		}
+		actions = s.m.HandleRejectedMicOpens(ev, rejectedLEDs)
+	} else {
+		actions = s.m.Handle(ev)
+	}
+	// Before the actions and rejection warnings, which write the log (OSD-28).
 	if due := s.m.AudioOutageDue(); due != s.outage {
 		s.outage = due
 		s.o.Display.AudioOutage(due) // the mixer's wait is the 2 s of OSD-22
 	}
+	if len(rejected) > 0 {
+		s.o.Display.MicOpenRejected()
+	}
 	s.withdrawOutcome()
-	draw := false
+	for _, r := range rejected {
+		s.logRejectedMicOpen(ev, r.led, r.err)
+	}
+	// A rejected open triggers one normal Draw() in the same turn so an idle
+	// controller opens the LED write fault (LED-14, ADR 0054 section 4 rule 2).
+	draw := len(rejected) > 0
 	for _, a := range actions {
 		switch a := a.(type) {
 		case mixer.SetLED:
@@ -795,6 +948,21 @@ func (s *service) handle(ev mixer.Event) bool {
 			} else {
 				s.leds.EndAnswerOn(func(l mixer.LED) bool { return l.Transport == 0 && l.Column == a.Column })
 			}
+		case mixer.SetDeviceMute:
+			if a.Muted && earlyMuted[a.Device] {
+				// The same closing mute was already applied before the
+				// gate's first direct M-on write, so write it once
+				// (#371, LED-14, ADR 0054 section 4).
+				continue
+			}
+			if !a.Muted {
+				// An unmute of the device makes any early mute stale:
+				// a later mute of the same batch is written again, never
+				// suppressed by the early write.
+				delete(earlyMuted, a.Device)
+			}
+			s.do(a)
+			continue
 		default:
 			s.do(a)
 			continue
@@ -804,11 +972,47 @@ func (s *service) handle(ev mixer.Event) bool {
 	return draw
 }
 
+// drawLEDs draws the current frame, and learns from it whether the controller still
+// takes LED writes. Only a frame opens or clears a fault, never a single write; one
+// that the driver skips until its next retry does neither (LED-13, ADR 0054
+// section 1). The caller updates the tray icon afterwards.
 func (s *service) drawLEDs() {
-	if s.connected {
-		s.leds.Draw()
-	} else {
-		s.leds.Suspend()
+	if !s.connected {
+		s.suspendLEDs()
+		return
+	}
+	frame := s.leds.Draw()
+	switch {
+	case frame.Complete:
+		s.endLEDFault()
+	case frame.Err == nil, rawmidi.IsUnplug(frame.Err):
+		// Skipped; or unplugged, and ControllerDisconnected is on its way.
+	case s.ledFaultWait == nil && !s.ledFaultDue:
+		s.ledFaultWait = time.After(ledFaultDelay) // further failures do not restart it
+	default:
+		// The frame ended incomplete with a non-unplug error while a fault was already
+		// open: if the 2 s deadline elapsed together with the write, publish it now.
+		s.checkLEDFaultDue()
+	}
+}
+
+// suspendLEDs stops drawing: the controller is gone or let go, or Apptrol stops. That
+// ends an LED write fault too (LED-13, ADR 0054 section 1).
+func (s *service) suspendLEDs() {
+	s.leds.Suspend()
+	s.endLEDFault()
+}
+
+// endLEDFault ends the LED write fault, if there is one, and takes its warning off the
+// screen. The tray icon follows at the end of the same pass of the event loop. During
+// shutdown Quit has already closed every box (OSD-28).
+func (s *service) endLEDFault() {
+	s.ledFaultWait = nil
+	if s.ledFaultDue {
+		s.ledFaultDue = false
+		if !s.stopping {
+			s.o.Display.LEDFault(false)
+		}
 	}
 }
 
@@ -817,12 +1021,99 @@ func (s *service) drawLEDs() {
 // at the first failure and backs off, so this logs at most once per retry
 // (SVC-05, LED-10, ADR 0051).
 func (s *service) sendLED(led mixer.LED, on bool) error {
-	err := s.ctl.SetLED(led, on)
+	err := s.writeLED(led, on)
 	if err != nil && !errors.Is(err, rawmidi.ErrNotConnected) {
 		s.logFor(logattr.Controller).Debug("could not set an LED",
 			logattr.KeyLED, led.String(), logattr.Error(logattr.ErrLEDFailed, err))
 	}
 	return err
+}
+
+// beforeLEDWait is a test-only synchronization hook run after the raw LED write
+// goroutine starts and before writeLED selects on done and the fault deadline.
+// Always nil in production.
+var beforeLEDWait func()
+
+// writeLED makes the one raw MIDI write of a frame LED, or of a direct M-on gate, and
+// lets the LED write fault become due while that write is still out (LED-13, LED-14,
+// OSD-31, TRAY-02, ADR 0054 section 1). A controller may take as long as it likes to
+// answer; without this, the event loop would sit inside the driver's Draw for that
+// whole time, the fault's one timer would fire unseen, and a frame that completes
+// afterwards would take the due warning away with it instead of letting it be sent.
+//
+// Only the raw write leaves the service goroutine, and at most one is ever in flight:
+// this goroutine waits here until that write answers, so the driver, the fault, the tray
+// icon and the log stay its own. The due transition runs on the service goroutine before
+// the write answers, and the single result is joined before the driver carries on, so
+// frame writes, direct M-on writes, retries, disconnect, release and shutdown keep their
+// strict order.
+//
+// When a write result and the deadline are ready together, writeLED does not publish yet
+// because that write might be the last one of a complete frame; instead it keeps the
+// elapsed tick on s.ledFaultWait. Only a complete active Draw() frame (through
+// endLEDFault) clears it without warning; any following write in the same frame, an
+// incomplete non-unplug frame, a direct M-on write, or the event loop still publishes it.
+func (s *service) writeLED(led mixer.LED, on bool) error {
+	deadline := s.ledFaultWait
+	if deadline == nil {
+		return s.ctl.SetLED(led, on) // no fault waits for its deadline: the ordinary path
+	}
+	select {
+	case <-deadline:
+		// The deadline already elapsed before this write began (for example during an
+		// earlier write of the same frame): another write is still needed, so the fault
+		// is due now, also if this write then stalls.
+		s.ledFaultIsDue()
+		return s.ctl.SetLED(led, on)
+	default:
+	}
+	ctl := s.ctl // the worker touches nothing else: not the driver, the fault, the tray or the log
+	done := make(chan error, 1)
+	go func() { done <- ctl.SetLED(led, on) }()
+	if beforeLEDWait != nil {
+		beforeLEDWait()
+	}
+	select {
+	case err := <-done:
+		return err // the write answered before, or together with, the deadline
+	case tick := <-deadline:
+		select {
+		case err := <-done:
+			// Both were ready together: do not publish yet because this write might
+			// complete the full frame, and put the tick back so the elapsed deadline
+			// is never lost if more writes follow, the frame fails, or it was a direct
+			// M-on write. endLEDFault still clears it on a complete frame or disconnect.
+			rearmed := make(chan time.Time, 1)
+			rearmed <- tick
+			s.ledFaultWait = rearmed
+			return err
+		default:
+		}
+		s.ledFaultIsDue()
+		return <-done // join the one write before the driver draws on
+	}
+}
+
+// checkLEDFaultDue publishes the LED write fault if its 2 s deadline has already
+// elapsed without blocking on an unexpired timer (LED-13, OSD-31, TRAY-02).
+func (s *service) checkLEDFaultDue() {
+	select {
+	case <-s.ledFaultWait:
+		s.ledFaultIsDue()
+	default:
+	}
+}
+
+// ledFaultIsDue publishes the due moment of an LED write fault, the one moment both
+// surfaces read from the service, so the desktop warning and the tray line never
+// disagree (LED-13, OSD-31, TRAY-02). The event loop publishes it when the fault's timer
+// fires there; the one write that is still out publishes it from writeLED, so a warning
+// that is already due reaches both surfaces while the frame is incomplete instead of
+// being lost when that frame ends up complete.
+func (s *service) ledFaultIsDue() {
+	s.ledFaultWait, s.ledFaultDue = nil, true
+	s.o.Display.LEDFault(true)
+	s.updateTray()
 }
 
 func (s *service) after(a mixer.After) {
@@ -1025,7 +1316,7 @@ func (s *service) shutdown() {
 // ledsOff turns every LED off, so none shows a state that no longer applies:
 // when Apptrol stops (LED-08), and before it lets go of the controller (SVC-09).
 func (s *service) ledsOff() {
-	s.leds.Suspend()
+	s.suspendLEDs()
 	// While released, the other user's session owns the controller (SVC-09).
 	// Otherwise write even if the connect event is still queued: a closed device
 	// just answers ErrNotConnected, and LED-08 wants the all-off frame.

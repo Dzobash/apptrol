@@ -212,3 +212,70 @@ Automated: `TestINPUT04_TalkOverLeavesAStreamTurnedDownElsewhere`,
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-INPUT-005 — A rejected microphone open stays muted and is saved as a user mute
+
+Covers: LED-14, INPUT-02, INPUT-05, STATE-01 · Phase 1.7
+Config: none (Go test)
+Type: Automated
+Scope: release
+
+Test: `TestLED14_WriteOnIsRememberedForTheFrame`,
+`TestLED14_WriteOnWritesAnAlreadySentLEDAgain`,
+`TestLED14_WriteOnReturnsTheWriteErrorUnchanged`,
+`TestLED14_WriteOnErrorWhileIdleIsForgotten`,
+`TestLED14_WriteOnDuringBackoffKeepsTheRetryDeadline` and
+`TestLED14_WriteOnErrorDuringBackoffKeepsTheRetryDeadline` in
+`internal/leds/driver_test.go`; `TestLED14_MicOpensIsPure`,
+`TestLED14_MicOpensButtonPressedMuteMode`,
+`TestLED14_MicOpensButtonPressedHoldToTalk`,
+`TestLED14_MicOpensButtonPressedIgnoresNonMicColumns`,
+`TestLED14_MicOpensButtonPressedOtherButtons`,
+`TestLED14_MicOpensButtonPressedNoDevice`,
+`TestLED14_MicOpensButtonReleasedCough`,
+`TestLED14_MicOpensButtonReleasedCoughNotHeld`,
+`TestLED14_MicOpensButtonReleasedNonCough`, `TestLED14_MicOpensOtherEvents`,
+`TestLED14_MicOpensConfigChangedModeSwitch`,
+`TestLED14_MicOpensConfigChangedMoved`,
+`TestLED14_MicOpensConfigChangedRenamed`,
+`TestLED14_MicOpensConfigChangedBlocked`,
+`TestLED14_MicOpensConfigChangedMultiColumn`,
+`TestLED14_MicOpensConfigChangedLoginScreen`,
+`TestLED14_MicOpensConfigChangedFirstLoad`,
+`TestLED14_RejectedButtonPressedMuteMode`,
+`TestLED14_RejectedButtonPressedHoldToTalk`,
+`TestLED14_RejectedButtonReleasedCough`, `TestLED14_RejectedConfigChanged`,
+`TestLED14_RejectedConfigChangedMultiColumn`,
+`TestLED14_RejectedConfigChangedRenamedUnavailable` and
+`TestLED14_RejectedIgnoredEntries` in `internal/mixer/micopen_test.go`;
+`TestLED14_ReloadMutesMatchHandle`,
+`TestLED14_ReloadMutesHoldToTalkSwitch`,
+`TestLED14_ReloadMutesExcludeControllerRelease` and
+`TestLED14_MicOpensAndReloadMutesOtherEvents` in
+`internal/mixer/reloadmutes_test.go`; `TestLED14_MuteModeUnmuteRejectedImmediately`,
+`TestLED14_HoldToTalkPressRejectedLeavesNoHeldState`,
+`TestLED14_CoughSReleaseRejectedLatchesMute`,
+`TestLED14_CoughWithMPressDuringFaultStillGatesSRelease`,
+`TestLED14_MicOpenRejectedComesBeforeTheLog`,
+`TestLED14_RejectedOpenTriggersOneDrawAndOpensTheFault`,
+`TestLED14_DirectWriteDuringBackoff`,
+`TestLED14_RecoveryOpensNothingSpontaneously`,
+`TestLED14_UnplugErrorsAreNoLEDFault`,
+`TestLED14_UnplugOnDeliberateMPressDropsThePress`,
+`TestLED14_ReloadOpeningsAreGatedWhileConnected`,
+`TestLED14_RejectedOpenNeverStartsTalkOver`,
+`TestLED14_MultiColumnReloadPartialRejection`,
+`TestLED14_MixedErrorReloadKeepsEarlierRejection`,
+`TestLED14_ReloadNotGatedWhileDisconnectedOrReleased`,
+`TestLED14_ReloadRemovingTheMicIsNotGated`, `TestLED14_NeverGatedActions`,
+`TestLED14_NonReleaseCoughEndingsAreNotGated` and `TestLED14_RandomPlays` in
+`internal/service/led_mic_gate_test.go`;
+`TestLED14_ReloadMuteDoesNotWaitOnAnotherColumnsMOnWrite` in
+`internal/service/led_mic_gate_reload_test.go` (`make check`).
+
+No manual case exists: the gate needs a failed direct M-on write, and we know no
+safe way for a person to make a connected controller refuse LED writes. See
+[TC-LED-004](led.md#tc-led-004--a-detected-led-write-fault-warns-after-2-seconds-on-both-surfaces-and-clears-on-recovery)
+for the fault itself and
+[Testing](../testing.md#led-write-fault-and-microphone-open-gate) for the full
+list of automated coverage.

@@ -12,12 +12,13 @@ const (
 	trayLineAudio      = "Audio server not reachable"
 	trayLineConfig     = "No valid configuration"
 	trayLineController = "Controller not connected"
+	trayLineLEDs       = "Controller LED output is failing"
 	trayLineReload     = "Configuration reload rejected; previous configuration active"
 )
 
-// trayCase is one hand-written row of the tray rule: the four status facts and
-// the level, text, title and reason that ADR 0053 sections 2, 3 and 6 require
-// for them. The expectations are spelled out, never derived from trayStatus's
+// trayCase is one hand-written row of the tray rule: the five status facts and
+// the level, text, title and reason that ADR 0053 sections 2, 3 and 6 and ADR 0054
+// section 3 require for them. The expectations are spelled out, never derived from trayStatus's
 // own rule (TRAY-02, TRAY-03).
 type trayCase struct {
 	name   string
@@ -163,11 +164,78 @@ var trayCases = []trayCase{
 		title:  "Apptrol: " + trayLineAudio,
 		reason: "audio_outage",
 	},
+	// The LED write fault with everything but a missing controller (LED-13, ADR 0054
+	// section 3).
+	{
+		name:   "led_output_failing",
+		facts:  trayFacts{ledFaultDue: true},
+		level:  desktop.TrayWarning,
+		text:   trayLineLEDs,
+		title:  "Apptrol: " + trayLineLEDs,
+		reason: "led_output_failing",
+	},
+	{
+		name:   "led_output_failing+reload_rejected",
+		facts:  trayFacts{ledFaultDue: true, reloadRejected: true},
+		level:  desktop.TrayWarning,
+		text:   trayLineLEDs + "\n" + trayLineReload,
+		title:  "Apptrol: " + trayLineLEDs,
+		reason: "led_output_failing",
+	},
+	{
+		name:   "no_config+led_output_failing",
+		facts:  trayFacts{noConfig: true, ledFaultDue: true},
+		level:  desktop.TrayProblem,
+		text:   trayLineConfig + "\n" + trayLineLEDs,
+		title:  "Apptrol: " + trayLineConfig,
+		reason: "no_config",
+	},
+	{
+		name:   "no_config+led_output_failing+reload_rejected",
+		facts:  trayFacts{noConfig: true, ledFaultDue: true, reloadRejected: true},
+		level:  desktop.TrayProblem,
+		text:   trayLineConfig + "\n" + trayLineLEDs,
+		title:  "Apptrol: " + trayLineConfig,
+		reason: "no_config",
+	},
+	{
+		name:   "audio_outage+led_output_failing",
+		facts:  trayFacts{audioOutageDue: true, ledFaultDue: true},
+		level:  desktop.TrayProblem,
+		text:   trayLineAudio + "\n" + trayLineLEDs,
+		title:  "Apptrol: " + trayLineAudio,
+		reason: "audio_outage",
+	},
+	{
+		name:   "audio_outage+led_output_failing+reload_rejected",
+		facts:  trayFacts{audioOutageDue: true, ledFaultDue: true, reloadRejected: true},
+		level:  desktop.TrayProblem,
+		text:   trayLineAudio + "\n" + trayLineLEDs + "\n" + trayLineReload,
+		title:  "Apptrol: " + trayLineAudio,
+		reason: "audio_outage",
+	},
+	{
+		name:   "audio_outage+no_config+led_output_failing",
+		facts:  trayFacts{audioOutageDue: true, noConfig: true, ledFaultDue: true},
+		level:  desktop.TrayProblem,
+		text:   trayLineAudio + "\n" + trayLineConfig + "\n" + trayLineLEDs,
+		title:  "Apptrol: " + trayLineAudio,
+		reason: "audio_outage",
+	},
+	{
+		name:   "audio_outage+no_config+led_output_failing+reload_rejected",
+		facts:  trayFacts{audioOutageDue: true, noConfig: true, ledFaultDue: true, reloadRejected: true},
+		level:  desktop.TrayProblem,
+		text:   trayLineAudio + "\n" + trayLineConfig + "\n" + trayLineLEDs,
+		title:  "Apptrol: " + trayLineAudio,
+		reason: "audio_outage",
+	},
 }
 
 // TestTRAY02_CasesCoverEveryCombination keeps trayCases complete: every row
-// has its own facts, so sixteen rows are all sixteen combinations of the four
-// facts, and a repeated row cannot hide a missing one (TRAY-02, TRAY-03).
+// has its own facts, so 24 rows are all combinations of the five facts but the
+// eight that cannot happen: a missing controller ends the LED write fault (LED-13). A
+// repeated row cannot hide a missing one (TRAY-02, TRAY-03).
 func TestTRAY02_CasesCoverEveryCombination(t *testing.T) {
 	seen := map[trayFacts]string{}
 	for _, c := range trayCases {
@@ -175,9 +243,12 @@ func TestTRAY02_CasesCoverEveryCombination(t *testing.T) {
 			t.Errorf("rows %q and %q have the same facts", other, c.name)
 		}
 		seen[c.facts] = c.name
+		if c.facts.controllerMissing && c.facts.ledFaultDue {
+			t.Errorf("row %q cannot happen", c.name)
+		}
 	}
-	if len(seen) != 16 {
-		t.Errorf("the table holds %d different fact combinations, want all 16", len(seen))
+	if len(seen) != 24 {
+		t.Errorf("the table holds %d different fact combinations, want all 24", len(seen))
 	}
 }
 

@@ -360,3 +360,23 @@ Scope: release
 
 **Result:** Pass / Fail / Blocked
 **Notes:**
+
+### TC-TRAY-012 — A detected LED write fault shows the warning icon with its own tooltip line, superseded by disconnect
+
+Covers: TRAY-02, TRAY-03, TRAY-07 · Phase 1.7
+Config: none (Go test)
+Type: Automated
+Scope: release
+
+Test: `TestLED13_OSD31_TRAY02_BothWarnAfterTwoSecondsAndStopTogether`,
+`TestLED13_TieFollowedByDisconnectEndsFault`,
+`TestLED13_DisconnectReleaseAndStopEndTheFault` and
+`TestLED13_AnUnplugErrorOpensNoFault` in
+`internal/service/led_fault_test.go` (`make check`).
+
+No manual case exists: the tray line needs a detected LED write fault, and we
+know no safe way for a person to make a connected controller refuse LED writes.
+See [TC-LED-004](led.md#tc-led-004--a-detected-led-write-fault-warns-after-2-seconds-on-both-surfaces-and-clears-on-recovery)
+for the fault itself and
+[Testing](../testing.md#led-write-fault-and-microphone-open-gate) for the full
+list of automated coverage.

@@ -672,6 +672,20 @@ log file through the running service without a restart or reload.
 lists the tests that reject a log path leading to the configuration or saved-state file,
 or a configuration file at one of the log's archive names (#298).
 
+## LED write fault and microphone open gate
+
+The LED write fault and microphone open gate (LED-13, LED-14, OSD-31,
+[ADR 0054](adr/0054-led-write-fault-warning-and-tray-line.md), #371) have no manual
+hardware case: we know no safe way for a person to make a connected controller refuse LED
+writes, and nobody has seen it on real hardware. Unplugging does not cause it, and neither
+does the LED mode "Internal". Automated tests cover every layer: `TestLED13_…` in
+`internal/controller/rawmidi` and `internal/leds`; `TestLED14_…` in `internal/leds`
+(`Driver.WriteOn`) and `internal/mixer/micopen_test.go` (`MicOpens` and
+`HandleRejectedMicOpens`); `internal/service/led_fault_test.go` and
+`internal/service/led_mic_gate_test.go` (including random plays against state oracles in
+simulated time); and `TestOSD31_RejectedMicrophone`, `internal/desktop/osd_random_test.go`
+and `TestIntegration_OSD31_LEDFaultAndRejectedMicRepeat` in `internal/desktop`.
+
 ## Manual test cases
 
 The release is tested with the manual test cases in [docs/testing/cases/](testing/cases/README.md),

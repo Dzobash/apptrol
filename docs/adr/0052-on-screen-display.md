@@ -1039,10 +1039,11 @@ GNOME lock-screen behaviour on versions other than 47.0.
   limitation: a genuinely fast player report received while `GoWithContext` is still
   executing can be ignored for on-screen feedback (playback state and LEDs still
   update normally).
-- 2026-12-27: the service is connected to the sender. Two things are left out.
+- 2026-12-27: the service is connected to the sender.
   - A microphone always shows "muting…", because the confirmation of ADR 0051 §3.1 comes
     in a later version (OSD-15).
-  - The LED warning waits for the detection of ADR 0054 (#371).
+  - The LED warning waited for the detection of ADR 0054; both the 2 s warning and its
+    single repeat on a rejected microphone open were connected on 2026-12-28 (#371).
   - The owner decided where a rejected reload, no valid configuration and an unplugged
     controller are shown (OSD-20): the
     [shared fourth problem box](#2026-12-27-a-fourth-box-for-the-other-problems-owners-decision).

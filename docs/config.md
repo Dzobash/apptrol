@@ -843,7 +843,7 @@ enabled = true     # ordinary on-screen feedback on/off
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | boolean | `true` | `false` switches off the ordinary feedback only — volume, mute, solo, transport, button and launcher results. Problem notifications for an unreachable audio server (LED-12), failing controller LED output (planned, #371), a rejected reload, no valid configuration, and an unplugged controller are never switched off (OSD-05, OSD-20). The audio warning has a notification of its own; a rejected reload, no valid configuration and an unplugged controller share one, which shows the most important of them. |
+| `enabled` | boolean | `true` | `false` switches off the ordinary feedback only — volume, mute, solo, transport, button and launcher results. Problem notifications for an unreachable audio server (LED-12), failing controller LED output (LED-13), a rejected reload, no valid configuration, and an unplugged controller are never switched off (OSD-05, OSD-20). The audio warning and the LED write-fault warning each have a notification of their own; a rejected reload, no valid configuration and an unplugged controller share one, which shows the most important of them. |
 
 A change of `enabled` works on the next reload, without a restart. Examples of what is
 shown:

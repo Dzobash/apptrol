@@ -529,3 +529,58 @@ func TestIntegration_OSD25_Quit(t *testing.T) {
 	<-h.done
 	d.waitFor(h)
 }
+
+// The LED fault warning comes as a normal-urgency notification with the
+// daemon's default expiry; once it was shown and dismissed, the first rejected
+// microphone open repeats it once (Replaces: 0), a second rejected open sends
+// nothing, and the end of the fault closes the repeat (OSD-31, LED-13, LED-14,
+// ADR 0054 sections 2 and 4).
+func TestIntegration_OSD31_LEDFaultAndRejectedMicRepeat(t *testing.T) {
+	bus := newOSDPrivateBus(t)
+	d := newOSDDaemon(t, connectAt(t, bus.address), 0, nil)
+	h := runOSDBus(t, bus.address)
+	o := h.bus.OSD()
+	d.waitSeen(h)
+
+	// The fault becomes due: one notification, normal urgency (no hints),
+	// the daemon's default expiry, as a new notification (Replaces: 0).
+	o.LEDFault(true)
+	d.waitFor(h, ledWarningText)
+	h.waitForSent(1)
+	seen := d.all()
+	if len(seen) != 1 || seen[0].Replaces != 0 || seen[0].Summary != ledWarningText ||
+		len(seen[0].Hints) != 0 || seen[0].Expire != -1 {
+		t.Errorf("Notify = %+v, want %q with no hints, default expiry, Replaces 0", seen, ledWarningText)
+	}
+
+	// The user dismisses the warning; the fault lasts.
+	d.close(d.idOf(ledWarningText), closedDismissed)
+	h.waitForLog("notification closed; replaces id forgotten", "apptrol.osd.close_reason=dismissed")
+	d.waitFor(h)
+
+	// The first rejected microphone open repeats the warning once, as a new
+	// notification (Replaces: 0).
+	o.MicOpenRejected()
+	d.waitFor(h, ledWarningText)
+	h.waitForSent(2)
+	seen = d.all()
+	if len(seen) != 2 || seen[1].Replaces != 0 || seen[1].Summary != ledWarningText ||
+		len(seen[1].Hints) != 0 || seen[1].Expire != -1 {
+		t.Errorf("repeat Notify = %+v, want a new %q with no hints and default expiry", seen[1], ledWarningText)
+	}
+
+	// A second rejected open in the same fault sends nothing: at most one
+	// repeat per fault.
+	o.MicOpenRejected()
+	time.Sleep(200 * time.Millisecond)
+	if n := len(d.all()); n != 2 {
+		t.Errorf("%d notifications after the second MicOpenRejected, want 2: %+v", n, d.all())
+	}
+	if n := h.count("on-screen event sent"); n != 2 {
+		t.Errorf("%d sent records after the second MicOpenRejected, want 2", n)
+	}
+
+	// The end of the fault closes the repeat.
+	o.LEDFault(false)
+	d.waitFor(h)
+}

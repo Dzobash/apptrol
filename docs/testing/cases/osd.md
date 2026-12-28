@@ -248,6 +248,25 @@ notification appears before you go on.
 **Result:** Pass / Fail / Blocked
 **Notes:**
 
+### TC-OSD-005 — The LED write-fault warning has its own box, normal urgency, and one repeat on a rejected microphone open
+
+Covers: OSD-20, OSD-31 · Phase 1.7
+Config: none (Go test)
+Type: Automated
+Scope: release
+
+Test: `TestOSD31_RejectedMicrophone` in `internal/desktop/osd_test.go`;
+`TestOSD19_RandomPlays` (includes `LEDFault` calls) in
+`internal/desktop/osd_random_test.go`; and
+`TestIntegration_OSD31_LEDFaultAndRejectedMicRepeat` in
+`internal/desktop/osd_integration_test.go` (`make check`, `make test-desktop`).
+
+No manual case exists: the warning needs a detected LED write fault, and we know
+no safe way for a person to make a connected controller refuse LED writes. See
+[TC-LED-004](led.md#tc-led-004--a-detected-led-write-fault-warns-after-2-seconds-on-both-surfaces-and-clears-on-recovery)
+for the fault itself and [Testing](../testing.md#led-write-fault-and-microphone-open-gate)
+for the full list of automated coverage.
+
 ### TC-OSD-006 — Play and Pause show the reported state inside the two-second answer window
 
 Covers: OSD-12 · Phase 1.7
