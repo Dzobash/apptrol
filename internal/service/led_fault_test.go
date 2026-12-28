@@ -601,11 +601,11 @@ func TestLED13_TieFollowedByDisconnectEndsFault(t *testing.T) {
 	})
 }
 
-// An unplug error that lands together with the 2 s deadline neither publishes nor
-// clears the fault: the deadline stays readable, the event loop publishes the kept
-// deadline, and the following ControllerDisconnected ends the fault and shows the
-// missing controller (LED-13, OSD-31, TRAY-02, ADR 0054 section 1, owner's decision
-// of 2026-12-28).
+// An unplug error that lands together with the 2 s deadline does not clear the fault:
+// the kept deadline is still published (the warning shows), and the following
+// ControllerDisconnected ends the fault and shows the missing controller (LED-13,
+// OSD-31, TRAY-02, ADR 0054 section 1, owner's decision of 2026-12-28). The test
+// cannot tell which code path published the warning, only that it was published.
 func TestLED13_TieWithUnplugErrorKeepsFaultUntilDisconnect(t *testing.T) {
 	for range tieRuns {
 		withTieHook(t, func(arm func(time.Time)) {
@@ -622,9 +622,9 @@ func TestLED13_TieWithUnplugErrorKeepsFaultUntilDisconnect(t *testing.T) {
 				arm(deadline)
 				f.wait(600 * time.Millisecond) // retry at 1.5 s ties with deadline at 2 s
 
-				// The unplug error neither published nor cleared the fault: the deadline
-				// stayed readable and the event loop published it. Which select arm won
-				// in writeLED is random; both leave the deadline for the loop.
+				// The unplug error did not clear the fault: the kept deadline was still
+				// published. Which select arm won in writeLED is random; both leave the
+				// deadline readable.
 				f.want("tie with unplug error, deadline kept", "led_output_failing", "led fault true")
 				if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
 					f.t.Errorf("tray = %+v, want the LED warning", st)

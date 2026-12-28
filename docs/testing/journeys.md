@@ -8,7 +8,7 @@ point 7). This file is an index only: the steps of each case live in its
 ```text
 Pass 0  pre-flight, zero hardware     ─► Pass 1  controller, core audio, state, mic
                                         ─► Pass 2  outputs (virtual, then real)
-                                        ─► Pass 3  media players & Phase 1.7 LEDs
+                                        ─► Pass 3  media players & Phase 1.7 LEDs and on-screen display
                                         ─► Pass 4  one combined session pass
                                         ─► Pass 5  exploratory session + --restore
 ```
@@ -96,9 +96,9 @@ last, with its hearing-safety setup.
 
 ## Pass 3 — Media players & Phase 1.7 LEDs and on-screen display
 
-The media-player cases need real players only: a browser, a music app, VLC/Elisa for volume
-steps (not Spotify, #67). The Phase 1.7 LED and on-screen-display cases need no media player;
-they run on their fixtures as listed.
+The media-player cases and TC-OSD-006 need real players: a browser, a music app, VLC/Elisa
+for volume steps (not Spotify, #67). TC-LED-002, TC-LED-003 and TC-OSD-001 to TC-OSD-004
+need no media player; they run on their fixtures as listed.
 
 | Order | Case | Fixture |
 |---|---|---|

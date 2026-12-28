@@ -29,12 +29,14 @@ import (
 // again. A call that starts a service can reach the second one instead of the first, and
 // strangers answer Apptrol's calls.
 //
-// What the model does not check: the occurrence number of a shared-problem copy is read when
-// the message is collected, not when Apptrol sent it (the number is not in the D-Bus message),
-// so a Notify that Apptrol sent for an older occurrence can be recorded under a newer one.
-// And the final count check of the shared notification is skipped while any problem is
-// unsure, so an unclear problem hides a wrong copy count of the clear ones. Both would need
-// the occurrence history across changeProblems calls, which the model does not keep.
+// What the model does not check: the occurrence number of a shared-problem copy is read
+// from the current problem state when the message is collected, not when Apptrol sent it
+// (the number is not in the D-Bus message). The harness prevents a drift here: beforeCall
+// gates every call and collect runs after each step, with no model action in between;
+// checking without that gate would need tracking the occurrence at send time. And the
+// final count check rejects more than one copy always, but skips the "none or one" check
+// while any problem is unsure, so an unclear problem can hide a missing copy of a clear
+// one.
 type osdWorld struct {
 	*osdHarness
 	test *testing.T
