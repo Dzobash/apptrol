@@ -9,6 +9,13 @@ import (
 	"github.com/Dzobash/apptrol/internal/mixer"
 )
 
+func launcherLabelText(b Button) string {
+	if b.Label == nil {
+		return ""
+	}
+	return *b.Label
+}
+
 // OSD-05: the [osd] table (ADR 0052). These tests pin the parsing and the defaults.
 
 func TestOSD05_Defaults(t *testing.T) {
@@ -132,10 +139,10 @@ record = { app = "com.obsproject.Studio", name = "Studio" }
 r2     = { app = "discord", name = "  Chat  " }
 `))
 	buttons := cfg.Layout().Buttons
-	if got := buttons["record"].Label; got != "Studio" {
+	if got := launcherLabelText(buttons["record"]); got != "Studio" {
 		t.Errorf("record label = %q, want %q", got, "Studio")
 	}
-	if got := buttons["r2"].Label; got != "Chat" { // trimmed, like a target's name
+	if got := launcherLabelText(buttons["r2"]); got != "Chat" { // trimmed, like a target's name
 		t.Errorf("r2 label = %q, want %q", got, "Chat")
 	}
 	// Shown text only (OSD-06): the app and the launcher's running are
@@ -150,8 +157,10 @@ r2     = { app = "discord" }
 	setup := cfg.Setup()
 	names := map[string]string{}
 	for b, l := range setup.Launchers {
-		names[b.String()] = l.Name
-		l.Name = ""
+		if l.Name != nil {
+			names[b.String()] = *l.Name
+		}
+		l.Name = nil
 		setup.Launchers[b] = l
 	}
 	if len(names) != 2 || names[mixer.LED{Transport: mixer.Record}.String()] != "Studio" || names["R2"] != "Chat" {
@@ -167,8 +176,8 @@ func TestOSD06_LauncherNameCommand(t *testing.T) {
 marker_prev = { command = ["konsole", "-e", "htop"], name = "Htop" }
 `))
 	b := cfg.Layout().Buttons["marker_prev"]
-	if b.Label != "Htop" {
-		t.Errorf("label = %q, want %q", b.Label, "Htop")
+	if got := launcherLabelText(b); got != "Htop" {
+		t.Errorf("label = %q, want %q", got, "Htop")
 	}
 	if !reflect.DeepEqual(b.Command, []string{"konsole", "-e", "htop"}) || !b.Launcher() {
 		t.Errorf("marker_prev = %+v", b)
@@ -179,29 +188,40 @@ func TestOSD06_InvalidNames(t *testing.T) {
 	// A wrong type is refused like any other key.
 	requireProblem(t, problemsOf(t, withButtons(`record = { app = "discord", name = 3 }`)),
 		"buttons.record.name: expected text in quotes, found a number")
-	// An empty or whitespace-only name means no override, like a target's
-	// empty name falling back to the id: valid, and the label stays empty.
+	// An explicitly empty or whitespace-only name is valid but cannot be
+	// shown. Its presence stays distinct from an omitted name so the launcher
+	// warns and uses generic feedback instead of the default label (OSD-06,
+	// OSD-08, ADR 0052).
 	for _, src := range []string{
 		`record = { app = "discord", name = "" }`,
 		`record = { app = "discord", name = "   " }`,
 	} {
 		cfg, _ := mustParse(t, withButtons(src))
-		if b := cfg.Layout().Buttons["record"]; b.Label != "" {
-			t.Errorf("%s: label = %q, want empty", src, b.Label)
+		b := cfg.Layout().Buttons["record"]
+		if b.Label == nil {
+			t.Errorf("%s: label is omitted, want an explicit blank override", src)
+			continue
 		}
+		if *b.Label != "" {
+			t.Errorf("%s: label = %q, want empty", src, *b.Label)
+		}
+	}
+	cfg, _ := mustParse(t, withButtons(`record = { app = "discord" }`))
+	if b := cfg.Layout().Buttons["record"]; b.Label != nil {
+		t.Errorf("omitted name: label = %q, want none", *b.Label)
 	}
 	// As with a target's name there is no length limit, and control
 	// characters stay; the sender handles them where the text is shown.
 	long := strings.Repeat("x", 200)
-	cfg, _ := mustParse(t, withButtons(`record = { app = "discord", name = "`+long+`" }`))
-	if b := cfg.Layout().Buttons["record"]; b.Label != long {
-		t.Errorf("long label kept %d characters, want %d", len(b.Label), len(long))
+	cfg, _ = mustParse(t, withButtons(`record = { app = "discord", name = "`+long+`" }`))
+	if got := launcherLabelText(cfg.Layout().Buttons["record"]); got != long {
+		t.Errorf("long label kept %d characters, want %d", len(got), len(long))
 	}
 	// Also at the ends, where trimming would hide them from that check.
 	for _, name := range []string{"Line\nBreak", "Chat\n", "\n", "\t"} {
 		cfg, _ = mustParse(t, withButtons(fmt.Sprintf("record = { app = \"discord\", name = %q }", name)))
-		if b := cfg.Layout().Buttons["record"]; b.Label != name {
-			t.Errorf("label = %q, want %q", b.Label, name)
+		if got := launcherLabelText(cfg.Layout().Buttons["record"]); got != name {
+			t.Errorf("label = %q, want %q", got, name)
 		}
 	}
 }

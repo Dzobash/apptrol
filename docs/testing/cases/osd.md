@@ -117,8 +117,9 @@ repeat:
 4. `docs/testing/apply-fixture.sh --restore`, which also brings your configuration back
 
 **Do**
-- [ ] Apply `docs/testing/apply-fixture.sh two-apps`, add `[osd]` with `enabled = false`
-  to the configuration, and save
+- [ ] Apply `docs/testing/apply-fixture.sh two-apps`, then run
+  `docs/testing/release-helper.sh mark`
+- [ ] Add `[osd]` with `enabled = false` to the configuration and save
 - [ ] Run `docs/testing/release-helper.sh check --expect-log 'configuration reloaded'` until
   it finds the message, then move a fader
 - [ ] Run `systemctl --user stop pipewire-pulse.socket pipewire-pulse.service` and wait
@@ -160,7 +161,7 @@ repeat:
 
 ### TC-OSD-004 — A rejected reload, an invalid configuration and an unplugged controller share one notification that closes when the problem ends
 
-Covers: OSD-05, OSD-20, OSD-26, OSD-27, OSD-28 · Phase 1.7
+Covers: OSD-05, OSD-17, OSD-20, OSD-26, OSD-27, OSD-28 · Phase 1.7
 Config: two-apps, broken
 Type: Manual + Automated
 Scope: release
@@ -205,10 +206,12 @@ notification appears before you go on.
 - [ ] Remove the line and save; wait until the notification has closed, then plug the controller back in
 - [ ] Run the first auto-check now, before the next mark overwrites the cursor:
   `journalctl --user -u apptrol --after-cursor "$(cat "$XDG_RUNTIME_DIR/apptrol-test/cursor")" -o short-precise | grep -E 'the changed configuration is invalid|configuration reloaded|controller disconnected|controller connected|tray icon level changed'`
-- [ ] Run `systemctl --user stop apptrol`
-- [ ] Apply `docs/testing/apply-fixture.sh broken` (invalid on purpose)
-- [ ] Run `docs/testing/release-helper.sh mark` (second mark) — between the two services, so the check below reads only the restarted one
-- [ ] Run `systemctl --user start apptrol`; wait until the notification `No valid configuration` appears
+- [ ] Apply `docs/testing/apply-fixture.sh broken` (invalid on purpose) and wait until
+  `No valid configuration` appears; applying the fixture already starts Apptrol
+- [ ] Run `systemctl --user stop apptrol`; the notification closes
+- [ ] Run `docs/testing/release-helper.sh mark` (second mark) — after that stop and before
+  the explicit start, so the check below reads only the restarted service
+- [ ] Run `systemctl --user start apptrol`; wait until `No valid configuration` appears again
 - [ ] Correct the file in place without a restart, while Apptrol runs (the running service reloads the file on save; `apply-fixture.sh` cannot be used here because it stops and starts the service):
   `cp docs/testing/fixtures/two-apps.toml "${XDG_CONFIG_HOME:-$HOME/.config}/apptrol/config.toml"`; wait until the notification has closed
 - [ ] Run the second auto-check now, before the next mark overwrites the cursor, with this pattern instead:
@@ -231,13 +234,15 @@ notification appears before you go on.
 - [ ] Each unplug: `Controller not connected` within about a second; after replugging it closes
 - [ ] After you closed the notification by hand it does not come back while the controller stays unplugged (30 seconds)
 - [ ] Rejected reload while unplugged: the notification appears again with the rejected-reload text; the valid save closes it, and replugging shows nothing new
-- [ ] Start with the broken configuration: `No valid configuration`; the in-place correction closes it
+- [ ] Applying the broken fixture already starts Apptrol and shows `No valid configuration`
+- [ ] The explicit stop closes it; the start after the second mark shows it again, and the
+  in-place correction closes it
 - [ ] With `enabled = false`: unplugging still shows `Controller not connected`, and replugging closes it
 - [ ] Stopping Apptrol while the notification is up: it closes
 
 **Auto-check** — each check is a step in **Do** above, run where it says:
 - [ ] First check, before the second mark: the configuration records appear in this order: `the changed configuration is invalid; keeping the current settings`, again the same, `configuration reloaded`, again `the changed configuration is invalid; keeping the current settings`, `configuration reloaded`; `controller disconnected` and `controller connected` alternate, twice each, in that order; the level records are in this order: `apptrol.tray.level=warning` with `apptrol.tray.reason=reload_rejected`, `ok`/`none`, `warning`/`controller_missing`, `ok`/`none`, `warning`/`controller_missing`, `ok`/`none`
-- [ ] Second check, before the third mark: `Apptrol starting`, then the records `invalid configuration; waiting for a valid one (run `apptrol check`)` (one per problem of the broken fixture), then `configuration reloaded` after the in-place correction, then exactly one level record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `configuration reloaded` (the problem level at startup is the first level, so it is never logged); the `Apptrol stopping` record of the stop before the broken start lies before the cursor and is not read
+- [ ] Second check, before the third mark: exactly one `Apptrol starting`, from the explicit start after the second mark, then the records `invalid configuration; waiting for a valid one (run `apptrol check`)` (one per problem of the broken fixture), then `configuration reloaded` after the in-place correction, then exactly one level record: `apptrol.tray.level=ok` with `apptrol.tray.reason=none` after `configuration reloaded` (the problem level at startup is the first level, so it is never logged); the fixture application's own stop/start and the explicit stop are before the second mark, so their `Apptrol stopping` records and the fixture's `Apptrol starting` record are outside this check
 - [ ] Third check, at the end: one `configuration reloaded` (the `enabled = false` save), then `controller disconnected`, `controller connected`, `controller disconnected`, with the level records `warning`/`controller_missing`, `ok`/`none`, `warning`/`controller_missing` in that order; the `Apptrol stopping` record of that stop is inside the range but is not matched by the pattern, and the restart's records come after this check
 
 **Result:** Pass / Fail / Blocked
@@ -261,3 +266,45 @@ no safe way for a person to make a connected controller refuse LED writes. See
 [TC-LED-004](led.md#tc-led-004--a-detected-led-write-fault-warns-after-2-seconds-on-both-surfaces-and-clears-on-recovery)
 for the fault itself and [Testing](../testing.md#led-write-fault-and-microphone-open-gate)
 for the full list of automated coverage.
+
+### TC-OSD-006 — Play and Pause show the reported state inside the two-second answer window
+
+Covers: OSD-12 · Phase 1.7
+Config: browser-player
+Type: Manual + Automated
+Scope: release
+
+Test: `TestOSD12_PlayersShowWhatTheyReport` and
+`TestOSD12_WindowBoundsAreInclusiveThenExclusive` in `internal/mixer/feedback_test.go`,
+and `TestOSD12_PreQueuedPlayerReportDoesNotConsumeWait` and
+`TestOSD12_DelayedSubmissionAndSlowDiscoveryOrdering` in
+`internal/service/display_test.go`.
+
+The exact start and end of the window and the ordering of delayed reports are automated;
+do not try to time them by hand. This case checks a real player and the desktop's
+notification.
+
+**Do**
+- [ ] Apply `docs/testing/apply-fixture.sh browser-player`, then run
+  `docs/testing/release-helper.sh mark`
+- [ ] Play a video in the browser on slider 1
+- [ ] Press R1 to pause the video, then R1 again to play it
+- [ ] Press ▶ to pause the video, then ▶ again to play it
+- [ ] Pause the video in the browser's own window, then press R1 to play it
+- [ ] Close the browser's player, then press R1 and ▶
+
+**See & Hear**
+- [ ] R1 shows `Browser: paused` when the player reports the pause, and `Browser: playing`
+  when it reports playback; the text does not appear merely because the command was sent
+- [ ] ▶ shows the same two texts, and each new notification replaces the previous one
+- [ ] After pausing in the browser, R1 shows `Browser: playing` when playback starts
+- [ ] The texts name the configured `Browser` target, never a media title or the player's
+  own identity
+- [ ] With no player, R1 and ▶ show no Play/Pause notification
+
+**Auto-check**
+- [ ] `docs/testing/release-helper.sh check --expect-log 'playback status changed'` → the
+  player's reports are logged and no error is logged
+
+**Result:** Pass / Fail / Blocked
+**Notes:**

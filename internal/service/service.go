@@ -180,9 +180,12 @@ type service struct {
 	leds  *leds.Driver[mixer.LED]
 	saver *state.Saver
 	// Wait timers hand Elapsed events back to the loop until actx ends with
-	// the adapters (ADR 0051).
-	events chan<- mixer.Event
-	actx   context.Context
+	// the adapters (ADR 0051). answerDeadlines hands the absolute deadline of
+	// a sent Play/Pause command from do(PlayerCommand) to the immediately
+	// following after(WaitAnswer) in the same service turn (OSD-12, #396).
+	events          chan<- mixer.Event
+	actx            context.Context
+	answerDeadlines map[string]time.Time
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
@@ -295,6 +298,9 @@ func Run(ctx context.Context, o Options) error {
 		},
 	}
 	if o.Desktop != nil {
+		// Hand the service event queue directly to the desktop adapter so its
+		// own sendLive sees a full queue and drops queued player reports when
+		// the session bus connection ends (DESK-02, OSD-12, ADR 0018).
 		runs = append(runs, func() { _ = o.Desktop.Run(actx, events) })
 	}
 	if o.Session != nil {
@@ -564,14 +570,14 @@ func (s *service) configChanged(ch config.Change) {
 	switch {
 	case ch.Removed:
 		s.rejectReload()
-		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		log.Warn("the configuration file was removed; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigRemoved, nil))
 		s.updateTray()
 		return
 	case ch.Err != nil:
 		s.rejectReload()
-		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		log.Error("cannot read the changed configuration; keeping the current settings",
 			logattr.KeyFilePath, path, logattr.Error(logattr.ErrConfigUnreadable, ch.Err))
 		s.updateTray()
@@ -580,7 +586,7 @@ func (s *service) configChanged(ch config.Change) {
 	cfg, warnings, err := s.parseConfig(ch.Data)
 	if err != nil {
 		s.rejectReload()
-		s.sendProblems() // before the log, which can hang (OSD-20, OSD-28)
+		s.sendProblems(s.trayFacts()) // before the log, which can hang (OSD-20, OSD-28)
 		s.invalidConfig("the changed configuration is invalid; keeping the current settings", path, err)
 		s.updateTray()
 		return
@@ -589,7 +595,7 @@ func (s *service) configChanged(ch config.Change) {
 	// A successful reload ends the rejected-reload warning (TRAY-02); close its
 	// notification before logging, which can hang (OSD-20, OSD-28).
 	s.reloadRejected = false
-	s.sendProblems()
+	s.sendProblems(s.trayFacts())
 	log.Info("configuration reloaded", logattr.KeyFilePath, path, logattr.KeyControls, len(cfg.Layout().Assignments))
 	s.applyLogging(cfg)
 	s.configWarnings(path, warnings)
@@ -736,12 +742,12 @@ func (s *service) trayFacts() trayFacts {
 }
 
 // sendProblems hands the shared notification's current problems to the display whenever
-// they changed, from the tray's own facts and table (OSD-20, OSD-27).
-func (s *service) sendProblems() {
+// they changed, from these tray facts and table (OSD-20, OSD-27).
+func (s *service) sendProblems(facts trayFacts) {
 	if s.stopping {
 		return
 	}
-	if problems := sharedProblems(s.trayFacts()); !slices.Equal(problems, s.problems) {
+	if problems := sharedProblems(facts); !slices.Equal(problems, s.problems) {
 		s.problems = problems
 		s.o.Display.Problems(problems)
 	}
@@ -761,10 +767,7 @@ func (s *service) updateTray() {
 		return
 	}
 	facts := s.trayFacts()
-	if problems := sharedProblems(facts); !slices.Equal(problems, s.problems) {
-		s.problems = problems
-		s.o.Display.Problems(problems)
-	}
+	s.sendProblems(facts)
 	if s.o.Desktop == nil {
 		return
 	}
@@ -1124,6 +1127,10 @@ func (s *service) after(a mixer.After) {
 		delay = audioOutageDelay
 	case mixer.WaitAnswer:
 		delay = playerAnswerDelay
+		if deadline, ok := s.answerDeadlines[a.Key]; ok {
+			delete(s.answerDeadlines, a.Key)
+			delay = max(time.Until(deadline), 0)
+		}
 	default:
 		return
 	}
@@ -1165,13 +1172,36 @@ func (s *service) do(a mixer.Action) {
 	case mixer.After:
 		s.after(a)
 	case mixer.PlayerCommand:
+		var sentAt time.Time
 		err := desktop.ErrCommandDropped // without a desktop, nothing is sent
 		if s.o.Desktop != nil {
 			// Refusals are logged by the adapter when the answer arrives.
-			err = s.o.Desktop.Apply(a)
+			if d, ok := s.o.Desktop.(interface {
+				ApplyWithSendTime(mixer.Action) (time.Time, error)
+			}); ok {
+				sentAt, err = d.ApplyWithSendTime(a)
+			} else {
+				err = s.o.Desktop.Apply(a)
+			}
+		}
+		key := a.Connection
+		if key == "" {
+			key = a.BusName
 		}
 		if err != nil {
+			delete(s.answerDeadlines, key)
 			s.actionFailed(a, err)
+		} else if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
+			if !sentAt.IsZero() {
+				deadline := sentAt.Add(playerAnswerDelay)
+				s.m.PlayerCommandWindow(a, sentAt, deadline)
+				if s.answerDeadlines == nil {
+					s.answerDeadlines = map[string]time.Time{}
+				}
+				s.answerDeadlines[key] = deadline
+			} else {
+				delete(s.answerDeadlines, key)
+			}
 		}
 		if err != nil && !errors.Is(err, desktop.ErrCommandDropped) { // a drop is in the log already
 			s.logFor(logattr.Desktop).Debug("media player command not sent", logattr.KeyPlayerBusName, a.BusName,

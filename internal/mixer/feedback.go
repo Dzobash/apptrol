@@ -3,6 +3,7 @@ package mixer
 import (
 	"math"
 	"slices"
+	"time"
 )
 
 // FeedbackKind is the kind of an outcome for the on-screen display (OSD-11, OSD-12).
@@ -118,6 +119,55 @@ func (m *Mixer) recheck(last *told) {
 	m.told = nil
 }
 
+// contradictMute marks a waiting mute outcome for id as disproved by a read of
+// muted, so the service withdraws it before any corrective audio write runs
+// (OSD-12). An unconfirmed mute ("muting…") is not disproved by a live read:
+// it never claimed that the target was muted.
+func (m *Mixer) contradictMute(id string, muted bool) {
+	t := m.told
+	if t == nil || t.TargetID != id {
+		return
+	}
+	if (t.Kind == FeedbackMute || t.Kind == FeedbackHeld) && t.Muted != muted && (!t.Muted || t.Confirmed) {
+		t.refused = true
+	}
+}
+
+// invalidatePendingMute marks a waiting settled mute outcome for id as
+// unconfirmed whenever a new mute write is queued for that target, so the
+// service withdraws it before Audio.Apply runs (OSD-12).
+func (m *Mixer) invalidatePendingMute(id string) {
+	t := m.told
+	if t == nil || t.TargetID != id {
+		return
+	}
+	if (t.Kind == FeedbackMute || t.Kind == FeedbackHeld) && (!t.Muted || t.Confirmed) {
+		t.refused = true
+	}
+}
+
+// invalidatePendingDeviceMute is invalidatePendingMute for a device target of
+// the given kind (Input or Output), so a microphone and an output that share
+// a device name never invalidate each other's outcomes (OSD-12).
+func (m *Mixer) invalidatePendingDeviceMute(kind TargetKind, dev string) {
+	t := m.told
+	if t == nil || t.device != dev || m.setup.Targets[t.TargetID].Kind != kind {
+		return
+	}
+	if (t.Kind == FeedbackMute || t.Kind == FeedbackHeld) && (!t.Muted || t.Confirmed) {
+		t.refused = true
+	}
+}
+
+// invalidatePendingVolume marks a waiting volume outcome for id as unconfirmed
+// whenever a new stream volume write is queued for that target, so the service
+// withdraws it before Audio.Apply runs (OSD-12).
+func (m *Mixer) invalidatePendingVolume(id string) {
+	if t := m.told; t != nil && t.Kind == FeedbackVolume && t.TargetID == id {
+		t.refused = true
+	}
+}
+
 // holds reports whether t is still true. A command and a blocked press are over when they
 // are told, so nothing later makes them untrue.
 func (m *Mixer) holds(t *told) bool {
@@ -141,6 +191,9 @@ func (m *Mixer) holds(t *told) bool {
 			}
 		}
 	case FeedbackMute, FeedbackHeld:
+		if t.device != m.deviceFor[id]+m.outputFor[id] {
+			return false
+		}
 		return m.effectiveMute(id) == t.Muted && (t.Muted && !t.Confirmed || m.muteSettled(id))
 	case FeedbackTalkOver:
 		return m.talkingOver() == t.On
@@ -262,7 +315,8 @@ func (m *Mixer) actionFailed(e ActionFailed) {
 			// outcome of a Play or a Pause is never told before its answer,
 			// so nothing on the screen changes because of this failure.
 			if p := m.players[act.BusName]; p != nil {
-				p.state.asked = nil
+				clearAsked(p.state)
+				m.endWait(waitKey{WaitAnswer, holdKeyOf(p)})
 			}
 		default:
 			// A Stop, Next or Previous that was not sent refuses only the
@@ -293,6 +347,11 @@ func (m *Mixer) heldFeedback(a *actions, b LED) {
 	}
 }
 
+func clearAsked(st *playerState) {
+	st.asked = nil
+	st.askedFrom, st.askedUntil = time.Time{}, time.Time{}
+}
+
 // askPlayer remembers that Apptrol asked a player to play or pause, so that the player's
 // own report is what the screen shows (OSD-11, OSD-12). c is the control of its target, if
 // it has one. A newer question replaces an older one and its wait, and the timer of a wait
@@ -300,16 +359,56 @@ func (m *Mixer) heldFeedback(a *actions, b LED) {
 func (m *Mixer) askPlayer(a *actions, p *playerInfo, c Control, button string) {
 	f := m.feedback(FeedbackPlayer, c, button)
 	p.state.asked = &f
+	p.state.askedFrom, p.state.askedUntil = time.Time{}, time.Time{}
 	m.after(a, waitKey{WaitAnswer, holdKeyOf(p)})
 }
 
-// answerElapsed ends the wait for the answer of the program with key: what it does
-// from now on is not an answer.
+// PlayerCommandWindow arms the timestamped answer window of the pending wait
+// started by cmd's Play or Pause: sentAt is the timestamp (carrying Go's
+// monotonic clock reading) recorded when the D-Bus send call returned, and
+// deadline is the exclusive cutoff (OSD-12, #396). A report whose ReceivedAt
+// falls in [sentAt, deadline) answers regardless of event delivery order; an
+// untimestamped report, a report received before sentAt (including during the
+// send call), or a report received at or after deadline never answers. A zero
+// sentAt, zero deadline, or non-positive window leaves the wait untimestamped.
+func (m *Mixer) PlayerCommandWindow(cmd PlayerCommand, sentAt, deadline time.Time) {
+	if cmd.Command != CommandPlay && cmd.Command != CommandPause {
+		return
+	}
+	if sentAt.IsZero() || deadline.IsZero() || !deadline.After(sentAt) {
+		return
+	}
+	if p := m.players[cmd.BusName]; p != nil && p.state.asked != nil {
+		p.state.askedFrom, p.state.askedUntil = sentAt, deadline
+	}
+}
+
+// canAnswer reports whether e is eligible to answer st's pending Play or Pause
+// wait. With a timestamped window (PlayerCommandWindow), only a report with a
+// non-zero ReceivedAt in [askedFrom, askedUntil) answers; without one (e.g. a
+// Desktop that only implements Apply or a mixer-only unit test), any status
+// report before Elapsed answers (OSD-12, #396).
+func (m *Mixer) canAnswer(st *playerState, e PlayerStatusChanged) bool {
+	if !st.askedFrom.IsZero() {
+		return !e.ReceivedAt.IsZero() &&
+			!e.ReceivedAt.Before(st.askedFrom) && e.ReceivedAt.Before(st.askedUntil)
+	}
+	return true
+}
+
+// answerElapsed ends an untimestamped wait for the program with key. A
+// timestamped window does not end here: its own deadline rejects late reports
+// even before Elapsed arrives, and timely reports delayed behind unrelated
+// discovery still answer after Elapsed (OSD-12, #396).
 func (m *Mixer) answerElapsed(key string) {
 	for _, p := range m.players {
-		if holdKeyOf(p) == key {
-			p.state.asked = nil
+		if holdKeyOf(p) != key {
+			continue
 		}
+		if !p.state.askedFrom.IsZero() {
+			continue
+		}
+		clearAsked(p.state)
 	}
 }
 
@@ -317,7 +416,7 @@ func (m *Mixer) answerElapsed(key string) {
 // may have another target (CFG-06).
 func (m *Mixer) forgetAnswers() {
 	for _, p := range m.players {
-		p.state.asked = nil
+		clearAsked(p.state)
 	}
 }
 
@@ -329,7 +428,7 @@ func (m *Mixer) playerAnswered(a *actions, st *playerState) {
 		return
 	}
 	f := *st.asked
-	st.asked = nil
+	clearAsked(st)
 	f.On = st.status == StatusPlaying
 	m.tell(a, f)
 	m.told.player = st

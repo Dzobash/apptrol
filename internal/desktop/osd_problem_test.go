@@ -205,7 +205,7 @@ func TestOSD23_ReportsAboutAnEarlierReload(t *testing.T) {
 			h.answer(0, missingText, 5)
 			h.problems(noConfig(1))
 			h.answer(5, noConfigText, 5)
-			h.closed(serviceA, 5, closedDismissed) // late report from before the replacement
+			h.closed(serviceA, 5, closedDismissed) // a close reported after the replacement's answer
 			synctest.Wait()
 			h.problems()
 			h.expect(closeCall(serviceA, 5))

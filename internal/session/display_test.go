@@ -127,12 +127,18 @@ func TestOSD09_TheDisplayKnowsTheScreenBeforeTheLogAndTheQueue(t *testing.T) {
 			out := make(chan mixer.Event)
 			go func() { _ = w.Run(ctx, out) }()
 			seat := false
+			timeout := time.After(5 * time.Second)
 			for unlocked := false; !unlocked || !seat; {
-				switch ev := (<-out).(type) {
-				case mixer.ScreenChanged:
-					unlocked = ev.State == mixer.ScreenUnlocked
-				case mixer.SeatChanged:
-					seat = ev.Front == mixer.FrontThisUser
+				select {
+				case ev := <-out:
+					switch ev := ev.(type) {
+					case mixer.ScreenChanged:
+						unlocked = ev.State == mixer.ScreenUnlocked
+					case mixer.SeatChanged:
+						seat = ev.Front == mixer.FrontThisUser
+					}
+				case <-timeout:
+					t.Fatalf("waited 5 s for startup screen/seat events (unlocked=%v, seat=%v)", unlocked, seat)
 				}
 			}
 			if !tc.full {
@@ -255,11 +261,15 @@ func TestOSD09_TheDisplayDoesNotWaitForASlowRead(t *testing.T) {
 }
 
 // A started context.AfterFunc callback from a lost connection must finish before
-// session() returns, so it cannot mark the screen unknown after a reconnect (OSD-09).
+// session() returns, so it cannot mark the screen unknown after a reconnect
+// (OSD-09, ADR 0052). The session may also stop the callback before it starts.
+// Both orders are safe; a callback that outlives the session is not.
 func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 	bus := newFakeSystemBus(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
 	var holdUnknown sync.Once
 	w := New(slog.New(slog.DiscardHandler), bus.address, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -270,6 +280,7 @@ func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(releaseCallback)
 
 	out := make(chan mixer.Event, 16)
 	scr := &screen{
@@ -296,26 +307,38 @@ func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 		t.Fatal("session did not establish")
 	}
 
+	// Both 50 ms waits below are best effort: they can miss a very late callback.
+	// The guarantee that a started callback finishes before session() returns comes
+	// from the wait in session.go (OSD-09, ADR 0052), not from these time limits.
 	bus.dropClient()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("AfterFunc did not call scr.doubt()")
-	}
-	select {
-	case err := <-done:
-		close(release)
-		t.Fatalf("session returned (%v) while AfterFunc was still running", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
+		select {
+		case err := <-done:
+			t.Fatalf("session returned (%v) while AfterFunc was still running", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		releaseCallback()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("session returned nil after connection drop")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("session did not return after AfterFunc finished")
+		}
 	case err := <-done:
 		if err == nil {
 			t.Fatal("session returned nil after connection drop")
 		}
+		releaseCallback()
+		select {
+		case <-entered:
+			t.Fatal("AfterFunc called scr.doubt() after session returned")
+		case <-time.After(50 * time.Millisecond):
+		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("session did not return after AfterFunc finished")
+		t.Fatal("neither the callback nor the session reacted to the connection drop")
 	}
 }
 
@@ -417,6 +440,39 @@ type slowLauncher chan func(launcher.Outcome)
 
 func (l slowLauncher) Launch(_ mixer.LaunchApp, report func(launcher.Outcome)) { l <- report }
 
+// watchedSession forwards events from inner to the service and closes unlocked
+// once ScreenChanged{State: ScreenUnlocked} has been handed into the service's
+// event channel, so tests can synchronize with mixer readiness rather than only
+// the display's direct screen callback (OSD-09).
+type watchedSession struct {
+	inner    service.Session
+	unlocked chan struct{}
+	once     sync.Once
+}
+
+func (w *watchedSession) Run(ctx context.Context, out chan<- mixer.Event) error {
+	mid := make(chan mixer.Event)
+	done := make(chan error, 1)
+	go func() { done <- w.inner.Run(ctx, mid) }()
+	for {
+		select {
+		case ev := <-mid:
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return <-done
+			}
+			if sc, ok := ev.(mixer.ScreenChanged); ok && sc.State == mixer.ScreenUnlocked {
+				w.once.Do(func() { close(w.unlocked) })
+			}
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return <-done
+		}
+	}
+}
+
 type realPath struct {
 	logind  *fakeLogind
 	screen  *notifications
@@ -473,6 +529,10 @@ record = { app = "chat", name = "Chat" }
 	p.log = hanging
 	bus := desktop.New(log, addr)
 	osd := bus.OSD()
+	sess := &watchedSession{
+		inner:    New(log, addr, func(s mixer.ScreenState) { osd.SetScreen(s); p.states <- s }),
+		unlocked: make(chan struct{}),
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.stop = cancel
 	done := make(chan struct{})
@@ -481,7 +541,7 @@ record = { app = "chat", name = "Chat" }
 		_ = service.Run(ctx, service.Options{
 			ConfigPath: cfg, StatePath: filepath.Join(dir, "state.json"), Log: log,
 			Audio: p.audio, Desktop: bus, Display: osd, Launcher: p.reports,
-			Session:       New(log, addr, func(s mixer.ScreenState) { osd.SetScreen(s); p.states <- s }),
+			Session:       sess,
 			NewController: func(string) service.Controller { return p.ctl },
 			InstalledApps: func() launcher.Apps { return launcher.Apps{"chat": {ID: "chat", Name: "Chat"}} },
 		})
@@ -493,6 +553,11 @@ record = { app = "chat", name = "Chat" }
 	})
 
 	waitState(t, p.states, mixer.ScreenUnlocked)
+	select {
+	case <-sess.unlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the mixer was not sent ScreenUnlocked")
+	}
 	p.audio.in <- mixer.AudioSnapshot{Streams: []mixer.Stream{{ID: 1, AppName: "music"}}}
 	value := 0
 	eventually(t, "a name on the unlocked screen", func() bool { // until everything is connected
@@ -509,7 +574,12 @@ record = { app = "chat", name = "Chat" }
 func TestIntegration_OSD09_ALauncherThatFinishesAfterTheLockShowsNoName(t *testing.T) {
 	p := startRealPath(t)
 	p.ctl.in <- mixer.TransportPressed{Button: mixer.Record}
-	report := <-p.reports
+	var report func(launcher.Outcome)
+	select {
+	case report = <-p.reports:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the launcher was not started")
+	}
 
 	p.audio.busy.Lock()
 	release := sync.OnceFunc(p.audio.busy.Unlock)
@@ -518,7 +588,11 @@ func TestIntegration_OSD09_ALauncherThatFinishesAfterTheLockShowsNoName(t *testi
 		<-p.audio.applies
 	}
 	p.slider(64)
-	<-p.audio.applies // the event loop waits in Apply
+	select {
+	case <-p.audio.applies: // the event loop waits in Apply
+	case <-time.After(5 * time.Second):
+		t.Fatal("the event loop did not enter Audio.Apply")
+	}
 	p.logind.lock(true)
 	waitState(t, p.states, mixer.ScreenLocked)
 	report(launcher.Outcome{Result: launcher.Started, Name: launcher.ShownName{Text: "Chat", Source: launcher.NameFromConfig}})

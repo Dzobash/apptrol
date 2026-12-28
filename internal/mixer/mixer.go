@@ -704,6 +704,7 @@ func (m *Mixer) streamMuteChanged(a *actions, e StreamMuteChanged) {
 		return // not ours (CTRL-06)
 	}
 	s.muteFailed, s.gone = false, false // a read says what it is (OSD-12)
+	m.contradictMute(s.target, e.Muted)
 	if s.muteKnown && s.muteSent == e.Muted {
 		return // already so
 	}
@@ -755,6 +756,7 @@ func (m *Mixer) deviceMuteChanged(a *actions, e DeviceMuteChanged) {
 			a.add(MicrophoneLive{TargetID: id}) // whatever follows from it (OSD-15)
 		}
 		delete(m.deviceMuteFailed, e.Name)
+		m.contradictMute(id, e.Muted)
 		if sent, ok := m.deviceMuteSent[e.Name]; ok && sent == e.Muted {
 			return
 		}
@@ -850,6 +852,7 @@ func (m *Mixer) applyStreamMute(a *actions, s *streamInfo) {
 	if s.muteKnown && s.muteSent == want {
 		return
 	}
+	m.invalidatePendingMute(s.target)
 	s.muteSent, s.muteKnown, s.muteFailed, s.gone = want, true, false, false
 	a.add(SetStreamMute{StreamID: s.ID, Muted: want})
 }
@@ -858,6 +861,7 @@ func (m *Mixer) applyDeviceMute(a *actions, dev string, want bool) {
 	if sent, ok := m.deviceMuteSent[dev]; ok && sent == want {
 		return
 	}
+	m.invalidatePendingDeviceMute(Input, dev)
 	m.deviceMuteSent[dev] = want
 	delete(m.deviceMuteFailed, dev)
 	a.add(SetDeviceMute{Device: dev, Muted: want})
@@ -1198,6 +1202,7 @@ const levelSlack = 1e-4
 func (m *Mixer) setStreamVolume(a *actions, s *streamInfo, vol float64) {
 	// The service applies each action in order, even during an outage.
 	// Count exactly the same actions as Backend.Apply (SVC-04, ADR 0015).
+	m.invalidatePendingVolume(s.target)
 	m.volumeSeq++
 	s.volumeSeq = m.volumeSeq
 	s.level, s.levelKnown = vol, true

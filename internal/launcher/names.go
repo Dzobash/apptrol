@@ -50,7 +50,9 @@ type ShownName struct {
 }
 
 // DisplayName answers which name the screen may show for a launcher press
-// (OSD-08, OSD-13, ADR 0052), in this order:
+// (OSD-08, OSD-13, ADR 0052), in this order. A nil configured name means the
+// key was omitted; a non-nil name is an explicit override, including an empty
+// or blank one:
 //
 //   - the launcher's own `name` from config.toml, when it is set: the owner
 //     chose it, and it is the safe override when even a file name says too much.
@@ -87,9 +89,9 @@ type ShownName struct {
 // It is pure: it reads the installed apps it is given and nothing else, so a
 // press whose desktop file was already read (startup, reload or press) shows
 // the same name without touching the disk again.
-func DisplayName(l mixer.Launch, configured string, apps Apps) ShownName {
-	if strings.Trim(configured, " ") != "" {
-		if name := shownName(configured); name != "" {
+func DisplayName(l mixer.Launch, configured *string, apps Apps) ShownName {
+	if configured != nil {
+		if name := shownName(*configured); name != "" {
 			return ShownName{Text: name, Source: NameFromConfig}
 		}
 		return ShownName{}
@@ -123,7 +125,7 @@ func HiddenNames(cfg *config.Config) []HiddenName {
 	var out []HiddenName
 	for layout, l := range cfg.Layouts {
 		for button, b := range l.Buttons {
-			if b.Launcher() && strings.Trim(b.Label, " ") != "" && shownName(b.Label) == "" {
+			if b.Launcher() && b.Label != nil && shownName(*b.Label) == "" {
 				out = append(out, HiddenName{layout, button})
 			}
 		}

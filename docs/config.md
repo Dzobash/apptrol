@@ -663,8 +663,9 @@ Set `app` or `command`, not both.
 [ADR 0052](adr/0052-on-screen-display.md)). Without it, the default label applies: an
 `app` launcher shows the app's name from its desktop file, a `command` launcher the
 program's file name (the last part of `command[0]`, never the folder or the
-arguments), or "Command started" when the program is a wrapper (OSD-08). A `name` that
-cannot be shown, such as one with a line break (also at its end), gives a text without any name
+arguments), or "Command started" when the program is a wrapper (OSD-08). Only an omitted
+`name` uses that default. An explicitly empty or whitespace-only `name`, like one with a line
+break (also at its end), is an override that cannot be shown: it gives a text without any name
 (`Launcher started`), never the default label. The log and `apptrol check` then warn about
 the button, and the configuration still works. An app whose own name looks like a path or
 a command line gets that text too. Apptrol can miss some, for example `ssh example.com`,
@@ -853,8 +854,13 @@ shown:
 | press M | `Spotify: muted`, then `Spotify: unmuted` | `Muted`, `Unmuted` |
 | mute a microphone | `Microphone: muting…` | `Muting…` |
 | press S | `Solo: Spotify`, then `Solo off` | `Solo on`, `Solo off` |
-| press R or ▶ | `Spotify: paused`, once the player says so (within 2 seconds) | `Player: paused` |
+| press R or ▶ | `Spotify: paused`, once the player says so (answer window below) | `Player: paused` |
 | press a launcher | `Starting OBS` | `Launcher blocked`, or `Launcher started` with `when_locked` |
+
+For Play and Pause, the answer window starts when Apptrol's D-Bus call that sends the
+command returns. It includes that starting moment and ends two seconds later, excluding
+that exact final moment. A player report received in this window answers even if Apptrol
+processes it later.
 
 A microphone shows `muting…` and not `muted`, because Apptrol cannot yet confirm that it
 is silent (OSD-15). An app without a stream shows `muting…` too: there is nothing yet that
