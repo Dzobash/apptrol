@@ -132,6 +132,84 @@ func TestLED13_RecoveryBeforeTwoSecondsShowsNothing(t *testing.T) {
 	})
 }
 
+// The other side of the same edge: a retry that begins before the 2 s and only finishes
+// after them. When its frame starts, no complete frame has been delivered for 2 s, so at
+// that moment the fault is due and both surfaces owe the warning; the frame that then
+// completes is the recovery, and that is what takes the warning away. A frame in flight
+// therefore keeps the warning it was due instead of erasing it (LED-13, OSD-31, TRAY-02,
+// ADR 0054 section 1: "a controller that recovers after the fourth retry (e.g. at 1.6 s
+// or 1.9 s) still triggers the warning at 2 s until a later retry delivers a complete
+// frame and clears it").
+//
+// The service draws inside its event loop, so a write that answers late holds the loop
+// where the due fault lives. That is exactly the window this test pins: both surfaces
+// have to show the due warning while the write is still out, and clear it only when the
+// frame completes, so the warning is really sent rather than lost.
+func TestLED13_OSD31_AFrameCrossingTwoSecondsKeepsItsWarning(t *testing.T) {
+	ledFaultTest(t, func(f *faultTest) {
+		// The loop goroutine stamps what the other goroutines must not read bare, so the
+		// test can show that the frame really crosses the 2 s.
+		stamps := make(chan time.Time, 3)
+		stamped := false // only the service goroutine writes this
+		f.ctl.failWrites(func(mixer.LED) error {
+			if !stamped {
+				stamped = true
+				stamps <- time.Now() // the instant the fault's 2 s starts
+			}
+			return errRefused
+		})
+		f.draw()                        // the first frame fails at once: the fault opens and gets its 2 s
+		f.wait(1499 * time.Millisecond) // the retries at 0.1, 0.3 and 0.7 s have failed too
+		f.want("before the retry at 1.5 s", "none")
+
+		// The retry at 1.5 s takes the first write and then stalls on it, as a controller
+		// that accepts writes but answers very late does.
+		began, release := make(chan struct{}, 1), make(chan struct{})
+		first := true // only the writing goroutine of that write touches this
+		f.ctl.failWrites(func(mixer.LED) error {
+			if first {
+				first = false
+				stamps <- time.Now() // the frame begins, still before the 2 s
+				began <- struct{}{}
+				<-release
+				stamps <- time.Now() // the write answers, after them
+			}
+			return nil
+		})
+		f.wait(time.Millisecond) // the retry begins
+		select {
+		case <-began:
+		default:
+			f.t.Fatalf("the retry at 1.5 s did not begin, so no frame crosses the 2 s")
+		}
+		f.wait(600 * time.Millisecond) // now 2.1 s: the deadline passes while that write is out
+
+		// Both surfaces are due now, although no frame has completed: the one moment is
+		// the fault's, not the frame's (LED-13, OSD-31, TRAY-02).
+		f.want("due while the frame is still out", "led_output_failing", "led fault true")
+		if st := f.tray(); st.Level != desktop.TrayWarning || st.Text != trayLineLEDs {
+			f.t.Errorf("tray = %+v, want the LED warning while the frame is still out", st)
+		}
+
+		close(release)  // the controller answers at last
+		synctest.Wait() // the frame completes: this is the recovery
+		start, beganAt, answeredAt := <-stamps, <-stamps, <-stamps
+		if beganAt.Sub(start) >= 2*time.Second {
+			f.t.Fatalf("the frame began %v after the first failure, want it within the 2 s", beganAt.Sub(start))
+		}
+		if answeredAt.Sub(start) < 2*time.Second {
+			f.t.Fatalf("the write answered %v after the first failure, want it across the 2 s", answeredAt.Sub(start))
+		}
+		// The complete frame is the recovery, and only that takes the warning away.
+		f.want("the frame that crossed the 2 s", "none", "led fault false")
+		if st := f.tray(); st.Level != desktop.TrayOK || st.Text != "Running" {
+			f.t.Errorf("tray = %+v, want OK: the recovered fault leaves no line behind", st)
+		}
+		f.wait(time.Minute) // no second warning, and nothing comes back
+		f.want("afterwards", "none")
+	})
+}
+
 // While the driver waits for its next retry, an event draws nothing. That is no sign of
 // recovery: neither before the 2 s nor after them (LED-13).
 func TestLED13_ASkippedDrawClearsNothing(t *testing.T) {

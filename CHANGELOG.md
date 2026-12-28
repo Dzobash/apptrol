@@ -120,6 +120,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- An LED write fault that has lasted two seconds now shows its tray line and desktop
+  warning even when the controller is slow to answer the retry that is already running:
+  the warning is sent while that frame is still incomplete and goes only when a full
+  frame succeeds, instead of being swallowed by the write that crossed the deadline. A
+  retry that succeeds exactly at the deadline is no fault and warns nothing (LED-13,
+  OSD-31, TRAY-02,
+  [ADR 0054](docs/adr/0054-led-write-fault-warning-and-tray-line.md), #371).
 - While the controller is connected and owned, a gated configuration reload now
   mutes the microphones it must mute before it waits on another column's direct
   M-on write, so a slow or blocked write on one microphone column no longer delays
