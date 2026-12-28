@@ -213,8 +213,8 @@ func (m *Mixer) wasMutedMic(newID, newDev string, sim *Mixer, oldDevMuted map[st
 
 // wasUnavailableMutedMic matches a newly named target with no attached device
 // back to a previously muted, unavailable input target selecting the same input
-// (same FollowsDefault or identical normalized fragments), on the same or
-// another slider column.
+// (same FollowsDefault or the same normalized fragments in any selector
+// order), on the same or another slider column.
 func (m *Mixer) wasUnavailableMutedMic(newTarget Target, newFrags []string) bool {
 	for oldID, oldTarget := range m.setup.Targets {
 		if oldTarget.Kind != Input || m.deviceFor[oldID] != "" {
@@ -226,11 +226,30 @@ func (m *Mixer) wasUnavailableMutedMic(newTarget Target, newFrags []string) bool
 		if oldTarget.FollowsDefault != newTarget.FollowsDefault {
 			continue
 		}
-		if newTarget.FollowsDefault || (len(newFrags) > 0 && slices.Equal(m.fragments[oldID], newFrags)) {
+		if newTarget.FollowsDefault || sameMatchFragments(m.fragments[oldID], newFrags) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameMatchFragments reports whether two normalized fragment lists select the
+// same devices: the selector order does not matter and a repeated fragment
+// adds nothing, because deviceMatches ORs the fragments (CFG-05).
+func sameMatchFragments(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	return containsEveryFragment(a, b) && containsEveryFragment(b, a)
+}
+
+func containsEveryFragment(in, want []string) bool {
+	for _, f := range want {
+		if !slices.Contains(in, f) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Mixer) heldModes() map[LED]Mode {

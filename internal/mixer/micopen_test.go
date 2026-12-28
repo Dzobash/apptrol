@@ -803,6 +803,42 @@ func TestLED14_MicOpensConfigChangedRenamed(t *testing.T) {
 			t.Errorf("MicOpens = %v, want [M7]", got)
 		}
 	})
+	t.Run("disconnected muted target renamed with reordered match opens", func(t *testing.T) {
+		setup := testSetup()
+		mic := setup.Targets["mic"]
+		mic.Match = []string{"GoXLR", "Mini"}
+		setup.Targets["mic"] = mic
+		w := newWorld(t, setup, State{})
+		w.do(ControllerConnected{})
+		w.do(AudioSnapshot{Streams: []Stream{spotify, firefox, discord, steam, viber}, Devices: []Device{goxlr, webcam}})
+		w.press(ButtonM, 8)
+		w.do(DeviceRemoved{Name: goxlr.Name})
+		next := testSetup()
+		next.Targets["voice"] = Target{ID: "voice", Name: "Voice", Kind: Input, Match: []string{"Mini", "GoXLR"}, TalkOverVolume: DefaultTalkOverVolume}
+		delete(next.Targets, "mic")
+		next.Assignments[Control{Slider, 8}] = "voice"
+		if got := w.m.MicOpens(ConfigChanged{next}); !slices.Equal(got, []LED{m8}) {
+			t.Errorf("MicOpens = %v, want [M8] for a rename that only reorders the match", got)
+		}
+	})
+	t.Run("disconnected muted target renamed with a different match does not open", func(t *testing.T) {
+		setup := testSetup()
+		mic := setup.Targets["mic"]
+		mic.Match = []string{"GoXLR", "Mini"}
+		setup.Targets["mic"] = mic
+		w := newWorld(t, setup, State{})
+		w.do(ControllerConnected{})
+		w.do(AudioSnapshot{Streams: []Stream{spotify, firefox, discord, steam, viber}, Devices: []Device{goxlr, webcam}})
+		w.press(ButtonM, 8)
+		w.do(DeviceRemoved{Name: goxlr.Name})
+		next := testSetup()
+		next.Targets["voice"] = Target{ID: "voice", Name: "Voice", Kind: Input, Match: []string{"GoXLR", "Headset"}, TalkOverVolume: DefaultTalkOverVolume}
+		delete(next.Targets, "mic")
+		next.Assignments[Control{Slider, 8}] = "voice"
+		if got := w.m.MicOpens(ConfigChanged{next}); len(got) != 0 {
+			t.Errorf("MicOpens = %v, want nothing for a genuinely different match", got)
+		}
+	})
 	t.Run("disconnected muted target replaced by unrelated unavailable input does not open", func(t *testing.T) {
 		w := started(t)
 		w.press(ButtonM, 8)
@@ -1346,6 +1382,50 @@ func TestLED14_RejectedConfigChangedMultiColumn(t *testing.T) {
 	}
 	if !w.led(ButtonM, 8) {
 		t.Error("M8 is dark although its open was accepted")
+	}
+}
+
+// TestLED14_RejectedConfigChangedRenamedUnavailable covers the LED-14 gate for
+// a reload that renames a muted input while its device is unavailable and
+// reorders the match selectors (ADR 0054 section 4): reordered selectors still
+// select the same input, so the open is reported and a rejected one latches
+// the mute; when the device returns, the microphone stays muted and dark.
+func TestLED14_RejectedConfigChangedRenamedUnavailable(t *testing.T) {
+	rename := func() Setup {
+		next := testSetup()
+		next.Targets["voice"] = Target{ID: "voice", Name: "Voice", Kind: Input, Match: []string{"Mini", "GoXLR"}, TalkOverVolume: DefaultTalkOverVolume}
+		delete(next.Targets, "mic")
+		next.Assignments[Control{Slider, 8}] = "voice"
+		return next
+	}
+	setup := testSetup()
+	mic := setup.Targets["mic"]
+	mic.Match = []string{"GoXLR", "Mini"}
+	setup.Targets["mic"] = mic
+	w := newWorld(t, setup, State{})
+	w.do(ControllerConnected{})
+	w.do(AudioSnapshot{Streams: []Stream{spotify, firefox, discord, steam, viber}, Devices: []Device{goxlr, webcam}})
+	w.press(ButtonM, 8)
+	w.do(DeviceRemoved{Name: goxlr.Name})
+	if got := w.m.MicOpens(ConfigChanged{rename()}); !slices.Equal(got, []LED{m8}) {
+		t.Fatalf("test setup: MicOpens = %v, want [M8] for a rename that only reorders the match", got)
+	}
+	w.doRejected(ConfigChanged{rename()}, []LED{m8})
+	if !w.m.muted[Control{Slider, 8}] {
+		t.Error("the rejected column did not latch the mute")
+	}
+	if !w.m.Snapshot().Muted[Control{Slider, 8}] {
+		t.Error("the latched mute is not saved")
+	}
+	noOpenWrites(t, w.last, m8)
+	// The device returns: the rejected open stays suppressed.
+	w.do(DeviceAdded{Device: goxlr})
+	noOpenWrites(t, w.last, m8)
+	if !w.micMuted() {
+		t.Error("the microphone went live when its device returned although the open was rejected")
+	}
+	if w.led(ButtonM, 8) {
+		t.Error("M8 lit when the device returned although the open was rejected")
 	}
 }
 
