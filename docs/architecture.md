@@ -1175,8 +1175,10 @@ M pressed ──► mixer ──► SetStreamMute, Feedback{muted, confirmed}
   connected`, `Configuration reload rejected; previous configuration active`) comes from
   the tray's own table and facts (`trayConditions`, `sharedProblems`) in the same
   `updateTray()` pass, before the level-change log, and even without a tray icon
-  (OSD-20, OSD-27, OSD-28). On every configuration reload, changed problems are sent to
-  the display before the reload's result is logged, so a hanging log cannot delay them.
+  (OSD-20, OSD-27, OSD-28). A rejected reload reaches the display before its log record,
+  and a valid reload clears a rejected reload before `configuration reloaded`. One exception
+  is `No valid configuration` on the first valid reload after a start without one: it clears
+  only when the mixer handles `ConfigChanged`, so its closing leaves after that record.
   Each rejected reload increments a counter so the display sees it as a new occurrence
   even when the tray status stays unchanged.
 
@@ -1190,10 +1192,11 @@ Not connected:
 
 - **State:** `osdState` has four boxes: feedback, audio warning, LED warning, and the
   shared problem box. Each holds what it should show, what it shows, and at most one open
-  `Notify`. The shared problem box tracks each active problem by occurrence number so a
-  late close or answer about an earlier occurrence never suppresses a newer one with the
-  same text. `next` compares them and returns one command: show, replace or close. It does
-  no I/O (OSD-19, OSD-23, OSD-27).
+  `Notify`. The shared problem box tracks each active problem by occurrence number. While a
+  replacement is open, a close of the replaced id counts for the occurrence that was shown;
+  after the answer, a close of that id counts for the new occurrence, because D-Bus delivers
+  one sender's messages in order. `next` compares them and returns one command: show, replace
+  or close. It does no I/O (OSD-19, OSD-23, OSD-27).
 - **Checked twice:** the session chooses a command, prepares the whole call, and then
   chooses again. If the command is no longer the same, the call is not sent. After this
   check nothing but the call follows. A lock or a live microphone in between therefore

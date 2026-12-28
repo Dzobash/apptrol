@@ -307,6 +307,9 @@ func TestOSD09_SessionWaitsForAfterFuncBeforeReturning(t *testing.T) {
 		t.Fatal("session did not establish")
 	}
 
+	// Both 50 ms waits below are best effort: they can miss a very late callback.
+	// The guarantee that a started callback finishes before session() returns comes
+	// from the wait in session.go (OSD-09, ADR 0052), not from these time limits.
 	bus.dropClient()
 	select {
 	case <-entered:

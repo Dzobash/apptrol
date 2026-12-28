@@ -177,7 +177,9 @@ func (s *osdState) next(now time.Time) (osdCommand, bool) {
 			continue
 		}
 		if i != feedbackBox && b.visible && b.shown == *b.want {
-			continue // on screen already; the same feedback is shown again
+			// Any close was handled above. This non-feedback box already shows the
+			// wanted content, so skip only a duplicate Notify and leave it visible.
+			continue
 		}
 		cmd := osdCommand{box: i, owner: s.owner, content: *b.want}
 		if b.visible {
@@ -556,7 +558,7 @@ func (s *osdState) problemOver(now time.Time) bool {
 		return false
 	}
 	current := slices.ContainsFunc(s.problems, func(o osdOccurrence) bool { return o.Text == b.shown.text })
-	return b.want == nil && (b.visible || !current) || now.Before(b.retryAt) && !current
+	return (b.want == nil && (b.visible || !current)) || (now.Before(b.retryAt) && !current)
 }
 
 // quit takes all four boxes off the screen (OSD-28).
