@@ -794,14 +794,31 @@ type rejectedOpen struct {
 // rejections collected before it are kept — the caller drops a deliberate opening
 // M press, while a cough S release and the unplugged columns of a reload proceed
 // as for a disconnected controller.
-func (s *service) gateMicOpens(ev mixer.Event) (rejected []rejectedOpen, unplug bool) {
+//
+// For a gated reload it first issues the reload's closing device mutes, from the
+// same MicOpensAndReloadMutes answer as the opens, before the first direct M-on
+// write can block the event loop on another column (#371, LED-14, ADR 0054
+// section 4), and reports per device which of those early writes succeeded so
+// the reload's own pass does not write the same mute twice. Only closing mutes
+// are ever early: the answer carries no unmute, and no removed or unmanaged
+// device, because it keeps only the mutes of devices still bound to an input.
+func (s *service) gateMicOpens(ev mixer.Event) (earlyMuted map[string]bool, rejected []rejectedOpen, unplug bool) {
 	if !s.connected || s.released {
-		return nil, false
+		return nil, nil, false
 	}
-	opens := s.m.MicOpens(ev)
+	opens, mutes := s.m.MicOpensAndReloadMutes(ev)
 	if len(opens) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
+	earlyMuted = s.applyReloadMutesEarly(mutes)
+	rejected, unplug = s.gateMicOpenLEDs(opens)
+	return earlyMuted, rejected, unplug
+}
+
+// gateMicOpenLEDs writes the direct M-on LED of every open, ahead of the frame
+// (LED-14, ADR 0054 section 4), and reports the columns whose write failed with
+// an ordinary error and whether a write reported the controller unplugged.
+func (s *service) gateMicOpenLEDs(opens []mixer.LED) (rejected []rejectedOpen, unplug bool) {
 	for _, led := range opens {
 		err := s.leds.WriteOn(led)
 		switch {
@@ -814,6 +831,27 @@ func (s *service) gateMicOpens(ev mixer.Event) (rejected []rejectedOpen, unplug 
 		}
 	}
 	return rejected, false
+}
+
+// applyReloadMutesEarly issues a reload's closing device mutes ahead of the
+// gate's first direct M-on write, so a write that blocks the single-threaded
+// event loop on one column does not delay the mute another column needs
+// (#371, LED-14, ADR 0054 section 4). It reports per device whether the write
+// succeeded. A failed early write is not booked here: the reload's own action
+// for the device follows in the same turn and carries the normal error
+// bookkeeping and retry (SVC-04), so only a successful early mute is one the
+// reload's pass must not write again.
+func (s *service) applyReloadMutesEarly(mutes []mixer.SetDeviceMute) map[string]bool {
+	applied := map[string]bool{}
+	for _, mute := range mutes {
+		if !mute.Muted || applied[mute.Device] {
+			continue // never an early unmute; one write per device is enough
+		}
+		if err := s.o.Audio.Apply(mute); err == nil {
+			applied[mute.Device] = true
+		}
+	}
+	return applied
 }
 
 // logRejectedMicOpen logs one warning for a microphone open that was rejected because
@@ -850,7 +888,7 @@ func (s *service) handle(ev mixer.Event) bool {
 	if _, disconnected := ev.(mixer.ControllerDisconnected); disconnected {
 		s.suspendLEDs()
 	}
-	rejected, unplug := s.gateMicOpens(ev)
+	earlyMuted, rejected, unplug := s.gateMicOpens(ev)
 	// An unplug error on the direct M-on write of a deliberate opening M press
 	// drops the press and keeps the microphone muted: the controller is gone, so
 	// the press must not reach the mixer — no saved mute, no LED write fault, no
@@ -900,6 +938,21 @@ func (s *service) handle(ev mixer.Event) bool {
 			} else {
 				s.leds.EndAnswerOn(func(l mixer.LED) bool { return l.Transport == 0 && l.Column == a.Column })
 			}
+		case mixer.SetDeviceMute:
+			if a.Muted && earlyMuted[a.Device] {
+				// The same closing mute was already applied before the
+				// gate's first direct M-on write, so write it once
+				// (#371, LED-14, ADR 0054 section 4).
+				continue
+			}
+			if !a.Muted {
+				// An unmute of the device makes any early mute stale:
+				// a later mute of the same batch is written again, never
+				// suppressed by the early write.
+				delete(earlyMuted, a.Device)
+			}
+			s.do(a)
+			continue
 		default:
 			s.do(a)
 			continue

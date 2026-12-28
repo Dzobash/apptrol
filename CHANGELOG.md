@@ -120,6 +120,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apptrol sets after a track change (tested with the deb package, #67).
 
 ### Fixed
+- While the controller is connected and owned, a gated configuration reload now
+  mutes the microphones it must mute before it waits on another column's direct
+  M-on write, so a slow or blocked write on one microphone column no longer delays
+  the mute another column needs. The reload still applies once: a mute already
+  written early is not written again, a failed early write is written again by
+  the reload's own pass with its normal error bookkeeping, and an intervening
+  unmute of the same device is never
+  suppressed (LED-14,
+  [ADR 0054](docs/adr/0054-led-write-fault-warning-and-tray-line.md), #371).
 - When a reload or a change to an app's stream ends its assignment, Apptrol
   stops defending the old volume and mute when the audio adapter receives
   the mixer's release. A stream moved to a

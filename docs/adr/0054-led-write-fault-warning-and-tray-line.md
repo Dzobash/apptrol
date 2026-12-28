@@ -328,6 +328,20 @@ mic.
    (no latch and no `LED output is failing` record). A microphone removed from the
    layout or moved to a knob by the reload has no M LED and follows INPUT-09 as today.
 
+- **A gated reload's closing mutes go before the direct M-on writes.** The event
+  loop is single-threaded, so a blocked direct M-on write of rule 1 would also
+  hold back every other write of the same reload. For a gated reload the service
+  therefore issues the reload's closing device mutes — the `SetDeviceMute{Muted:
+  true}` writes the reload itself would issue for devices still bound to an input
+  after it — before the first direct M-on write, so a slow or blocked write on one
+  microphone column cannot delay the mute another column needs. Only closing
+  mutes are written early: never an unmute, and never a device the reload removes
+  or no longer manages. The reload itself still runs once, unchanged: a mute
+  whose early write succeeded is not written a second time, a failed early write
+  is left to the reload's own normal error bookkeeping and retry (SVC-04), and an
+  intervening unmute of the same device always goes through, so a later mute of
+  the same batch is never suppressed by the early write.
+
 - **No queued unmute and no lingering intent.** The direct write per gated column (and
   the follow-up `Draw()` of rule 2 on failure) finish within the same event-loop turn,
   so no open intent outlives that event. Clearing the
