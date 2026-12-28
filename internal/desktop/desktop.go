@@ -136,12 +136,6 @@ type Bus struct {
 	// MEDIA-04, ADR 0018, #278).
 	sessionNum uint64
 	osd        *OSD // nil until OSD is called
-
-	// playerEpoch, when set by the service before Run, holds the monotonic
-	// Play/Pause dispatch epoch sampled on wire arrival in DeliverSignal so
-	// status reports carry their original arrival epoch through delivery
-	// (OSD-12).
-	playerEpoch atomic.Pointer[atomic.Uint64]
 }
 
 // ErrNotConnected is returned by Apply while there is no session bus.
@@ -158,13 +152,6 @@ func (b *Bus) startSession(c *dbus.Conn) {
 	b.conn = c
 	b.sessionNum++
 	b.mu.Unlock()
-}
-
-// SetPlayerEpoch attaches the service's Play/Pause dispatch epoch counter so
-// incoming MPRIS status signals record their arrival epoch on wire delivery
-// before any channel queueing (OSD-12). Call before Run.
-func (b *Bus) SetPlayerEpoch(epoch *atomic.Uint64) {
-	b.playerEpoch.Store(epoch)
 }
 
 // endSession forgets the current connection; Apply refuses every command
@@ -210,41 +197,47 @@ func commandDest(cmd mixer.PlayerCommand) string {
 //	bus 1: player P is :1.5  ── restart ──  bus 2: another program is :1.5
 //	R pressed, chosen for P on bus 1 → dropped, not sent to bus 2's :1.5
 func (b *Bus) Apply(a mixer.Action) error {
-	_, err := b.ApplyWithEpoch(a)
+	_, err := b.ApplyWithSendTime(a)
 	return err
 }
 
-// ApplyWithEpoch carries out a mixer action and, for Play or Pause commands
-// when SetPlayerEpoch was called, advances the dispatch epoch right before
-// submitting the D-Bus call (after acquiring the connection mutex, verifying
-// the session, and preparing the call) and returns that epoch (OSD-12).
-func (b *Bus) ApplyWithEpoch(a mixer.Action) (uint64, error) {
+// ApplyWithSendTime carries out a mixer action like Apply and returns the
+// timestamp (carrying Go's monotonic clock reading) recorded immediately after
+// GoWithContext returns, before inspecting or logging any synchronous named
+// refusal (OSD-12, #396). A genuinely fast player report received while
+// GoWithContext is still executing can therefore be ignored for on-screen
+// feedback; a delayed synchronous refusal log does not shift the returned send
+// timestamp. Unsent, dropped, and closed-connection errors return a zero time.
+func (b *Bus) ApplyWithSendTime(a mixer.Action) (time.Time, error) {
 	cmd, ok := a.(mixer.PlayerCommand)
 	if !ok {
-		return 0, fmt.Errorf("desktop: unsupported action %T", a)
+		return time.Time{}, fmt.Errorf("desktop: unsupported action %T", a)
 	}
 	conn, session := b.current()
 	if conn == nil {
-		return 0, ErrNotConnected
+		return time.Time{}, ErrNotConnected
 	}
 	if cmd.BusSession != session {
 		b.log.Debug("media player command dropped; the player was found before the session bus reconnected",
 			logattr.KeyPlayerBusName, cmd.BusName, logattr.KeyPlayerCommand, cmd.Command)
-		return 0, ErrCommandDropped
+		return time.Time{}, ErrCommandDropped
 	}
 	ctx, cancel := context.WithTimeout(conn.Context(), callTimeout)
 	done := make(chan *dbus.Call, 1)
 	obj := conn.Object(commandDest(cmd), mprisPath)
 	method := ifacePlayer + "." + cmd.Command
-	var after uint64
-	if cmd.Command == mixer.CommandPlay || cmd.Command == mixer.CommandPause {
-		if ep := b.playerEpoch.Load(); ep != nil {
-			after = ep.Add(1)
-		}
-	}
 	// FlagNoAutoStart: a player that has just gone is not started (DESK-03).
 	obj.GoWithContext(ctx, method, dbus.FlagNoAutoStart, done)
-	return after, b.followCommand(cmd, done, cancel)
+	var sentAt time.Time
+	if b.now != nil {
+		sentAt = b.now()
+	} else {
+		sentAt = time.Now()
+	}
+	if err := b.followCommand(cmd, done, cancel); err != nil {
+		return time.Time{}, err
+	}
+	return sentAt, nil
 }
 
 // followCommand returns the error of a command that could not be sent, which is
@@ -341,7 +334,7 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 				// between a signal and a later call reply (MEDIA-01, MEDIA-07,
 				// ADR 0018, #254, #277, #278).
 				signals = newSignalQueue()
-				signals.epoch = b.playerEpoch.Load()
+				signals.now = now
 				options := []dbus.ConnOption{dbus.WithContext(ctx), dbus.WithSignalHandler(signals)}
 				if osd = b.osdSession(signals); osd != nil {
 					options = append(options, osd.options()...)
@@ -448,12 +441,12 @@ func (b *Bus) Run(ctx context.Context, out chan<- mixer.Event) error {
 // as an older one no longer matters, so it never grows. It is filled under
 // q.mu on inWorker too, so the ordering above holds for it as well.
 type signalQueue struct {
-	mu     sync.Mutex
-	buf    []*dbus.Signal
-	epochs []uint64 // dispatch epoch of each entry in buf at arrival (OSD-12)
-	head   int
-	ready  chan struct{}  // buffered 1; signaled whenever head < len(buf)
-	epoch  *atomic.Uint64 // nil in tests that do not track dispatch epochs
+	mu          sync.Mutex
+	buf         []*dbus.Signal
+	receivedAts []time.Time // arrival timestamp (with Go's monotonic reading) per entry in buf (OSD-12)
+	head        int
+	ready       chan struct{}    // buffered 1; signaled whenever head < len(buf)
+	now         func() time.Time // nil defaults to time.Now
 
 	watcher      watcherOwner  // newest unread owner change of the tray watcher; zero = none
 	watcherReady chan struct{} // buffered 1; signaled whenever watcher is set
@@ -466,9 +459,16 @@ func newSignalQueue() *signalQueue {
 // DeliverSignal implements dbus.SignalHandler.
 func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
 	watcher, isWatcher := watcherChange(sig)
-	var epoch uint64
-	if !isWatcher && q.epoch != nil && sig.Path == mprisPath && sig.Name == ifaceProps+".PropertiesChanged" {
-		epoch = q.epoch.Load()
+	var receivedAt time.Time
+	if !isWatcher {
+		// Record the arrival timestamp (carrying Go's monotonic clock reading)
+		// before the signal can queue behind player discovery or channel
+		// backpressure (OSD-12, #396).
+		if q.now != nil {
+			receivedAt = q.now()
+		} else {
+			receivedAt = time.Now()
+		}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -477,7 +477,7 @@ func (q *signalQueue) DeliverSignal(_, _ string, sig *dbus.Signal) {
 		q.watcher, ready = watcher, q.watcherReady
 	} else {
 		q.buf = append(q.buf, sig)
-		q.epochs = append(q.epochs, epoch)
+		q.receivedAts = append(q.receivedAts, receivedAt)
 	}
 	select {
 	case ready <- struct{}{}:
@@ -497,35 +497,36 @@ func (q *signalQueue) takeWatcher() watcherOwner {
 
 // pop removes and returns the oldest queued signal, or (nil, false) if empty.
 func (q *signalQueue) pop() (*dbus.Signal, bool) {
-	sig, _, ok := q.popWithEpoch()
+	sig, _, ok := q.popWithTime()
 	return sig, ok
 }
 
-// popWithEpoch removes and returns the oldest queued signal and the command
-// dispatch epoch observed when it arrived (OSD-12).
-func (q *signalQueue) popWithEpoch() (*dbus.Signal, uint64, bool) {
+// popWithTime removes and returns the oldest queued signal and the arrival
+// timestamp (carrying Go's monotonic clock reading) recorded when DeliverSignal
+// received it (OSD-12, #396).
+func (q *signalQueue) popWithTime() (*dbus.Signal, time.Time, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.head >= len(q.buf) {
-		return nil, 0, false
+		return nil, time.Time{}, false
 	}
 	sig := q.buf[q.head]
-	var epoch uint64
-	if q.head < len(q.epochs) {
-		epoch = q.epochs[q.head]
+	var receivedAt time.Time
+	if q.head < len(q.receivedAts) {
+		receivedAt = q.receivedAts[q.head]
 	}
 	q.buf[q.head] = nil
 	q.head++
 	if q.head == len(q.buf) {
 		q.buf = nil
-		q.epochs = nil
+		q.receivedAts = nil
 		q.head = 0
 	} else if q.head >= 64 && q.head*2 >= len(q.buf) {
 		q.buf = append([]*dbus.Signal(nil), q.buf[q.head:]...)
-		if q.head < len(q.epochs) {
-			q.epochs = append([]uint64(nil), q.epochs[q.head:]...)
+		if q.head < len(q.receivedAts) {
+			q.receivedAts = append([]time.Time(nil), q.receivedAts[q.head:]...)
 		} else {
-			q.epochs = nil
+			q.receivedAts = nil
 		}
 		q.head = 0
 	}
@@ -535,7 +536,7 @@ func (q *signalQueue) popWithEpoch() (*dbus.Signal, uint64, bool) {
 		default:
 		}
 	}
-	return sig, epoch, true
+	return sig, receivedAt, true
 }
 
 // snapshot returns a shallow copy of the signals currently queued, in arrival
@@ -635,11 +636,11 @@ func (t *tracker) follow(ctx context.Context, closed <-chan struct{}, signals *s
 		case <-closed:
 			return errors.New("the session bus closed the connection")
 		case <-ready:
-			sig, sigEpoch, ok := signals.popWithEpoch()
+			sig, receivedAt, ok := signals.popWithTime()
 			if !ok {
 				continue
 			}
-			sent = t.signalAt(sig, sigEpoch, emit)
+			sent = t.signalAt(sig, receivedAt, emit)
 		case <-due:
 			sent = emit(t.retry(next)...)
 		}
@@ -1330,10 +1331,10 @@ func (t *tracker) follows(name, oldOwner string, seq dbus.Sequence) bool {
 // (2.25 s) (MEDIA-01, MEDIA-07, ADR 0018, #278). It returns false when emit
 // does, as the session ends.
 func (t *tracker) signal(sig *dbus.Signal, emit func(...mixer.Event) bool) bool {
-	return t.signalAt(sig, 0, emit)
+	return t.signalAt(sig, time.Time{}, emit)
 }
 
-func (t *tracker) signalAt(sig *dbus.Signal, sigEpoch uint64, emit func(...mixer.Event) bool) bool {
+func (t *tracker) signalAt(sig *dbus.Signal, receivedAt time.Time, emit func(...mixer.Event) bool) bool {
 	switch sig.Name {
 	case busName + ".NameOwnerChanged":
 		var name, oldOwner, newOwner string
@@ -1410,7 +1411,7 @@ func (t *tracker) signalAt(sig *dbus.Signal, sigEpoch uint64, emit func(...mixer
 		// Every name of the sender shares the object that sent the change
 		// (MEDIA-01, ADR 0018, #254); sorted, so the events keep one order.
 		// Each emitted PlayerStatusChanged carries the signal's original
-		// arrival epoch (sigEpoch) unchanged through delivery (OSD-12).
+		// arrival timestamp (receivedAt) unchanged through delivery (OSD-12).
 		var evs []mixer.Event
 		repeated := false
 		for _, name := range slices.Sorted(maps.Keys(owned)) {
@@ -1429,14 +1430,14 @@ func (t *tracker) signalAt(sig *dbus.Signal, sigEpoch uint64, emit func(...mixer
 					continue
 				}
 				repeated = true
-				evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status, Arrived: sigEpoch})
+				evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status, ReceivedAt: receivedAt})
 				continue
 			}
 			p.Status = status
 			t.players[name] = p
 			t.b.log.Debug("playback status changed", logattr.KeyPlayerBusName, name,
 				logattr.KeyPlayerIdentity, p.Identity, logattr.KeyPlayerStatus, status)
-			evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status, Arrived: sigEpoch})
+			evs = append(evs, mixer.PlayerStatusChanged{BusName: name, Status: status, ReceivedAt: receivedAt})
 		}
 		return emit(evs...)
 	}

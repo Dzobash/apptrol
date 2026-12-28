@@ -63,8 +63,13 @@ func (c *Config) Setup() mixer.Setup {
 	for _, b := range c.Layout().Buttons {
 		if b.Launcher() {
 			if l, ok := launcherLED(b.Name); ok {
+				var name *string
+				if b.Label != nil {
+					label := *b.Label
+					name = &label
+				}
 				s.Launchers[l] = mixer.Launch{DesktopID: b.App, Command: append([]string(nil), b.Command...),
-					SkipIfRunning: b.IfRunning == IfRunningSkip, WhenLocked: b.WhenLocked, Name: b.Label}
+					SkipIfRunning: b.IfRunning == IfRunningSkip, WhenLocked: b.WhenLocked, Name: name}
 			}
 		}
 		letter, col, ok := b.Column()

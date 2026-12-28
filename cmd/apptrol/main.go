@@ -249,11 +249,11 @@ func printButtons(w io.Writer, l config.Layout) error {
 		if b.Launcher() && b.IfRunning == config.IfRunningSkip {
 			what += ", unless it runs"
 		}
-		if b.Label != "" {
+		if b.Label != nil {
 			// The launcher's optional name, shown in its on-screen feedback
 			// (OSD-06, ADR 0052). %q keeps one button on one line even when
 			// the name carries control characters.
-			what += fmt.Sprintf(", name %q", b.Label)
+			what += fmt.Sprintf(", name %q", *b.Label)
 		}
 		if b.TalkOver {
 			what += ", talk_over"

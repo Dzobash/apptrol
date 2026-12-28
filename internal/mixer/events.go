@@ -2,6 +2,7 @@ package mixer
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/Dzobash/apptrol/internal/leds"
 )
@@ -240,14 +241,16 @@ type PlayerRemoved struct{ BusName string }
 
 // PlayerStatusChanged reports a player's new PlaybackStatus.
 //
-// Arrived, when non-zero, is the monotonic Play/Pause dispatch epoch observed
-// when the report arrived. Reports with Arrived < the command's dispatch epoch
-// still update playback state and LEDs, but do not answer the wait started by
-// that later command (OSD-12).
+// ReceivedAt is a timestamp carrying Go's monotonic clock reading recorded when
+// the adapter received this report, before it could queue behind player
+// discovery or channel backpressure. Once the mixer has a timestamped answer
+// window for a Play or Pause command (PlayerCommandWindow), only a report with
+// a non-zero ReceivedAt in [sentAt, deadline) answers that wait; an
+// untimestamped report cannot answer a timestamped wait (OSD-12, #396).
 type PlayerStatusChanged struct {
-	BusName string
-	Status  string
-	Arrived uint64
+	BusName    string
+	Status     string
+	ReceivedAt time.Time
 }
 
 // ActionFailed reports that the audio server did not take Action, or that a player's
@@ -353,13 +356,10 @@ const (
 
 // After asks the service to return Elapsed after the delay for Reason
 // (ADR 0051, ADR 0015). Key identifies the subject within that reason.
-// At, when non-zero on Elapsed for WaitAnswer, is the dispatch epoch recorded
-// when the deadline expired, so reports stamped earlier still answer (OSD-12).
 type After struct {
 	Reason WaitReason
 	Key    string
 	Seq    uint64
-	At     uint64
 }
 
 // Player commands (MPRIS method names).

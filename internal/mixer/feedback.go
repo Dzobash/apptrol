@@ -3,6 +3,7 @@ package mixer
 import (
 	"math"
 	"slices"
+	"time"
 )
 
 // FeedbackKind is the kind of an outcome for the on-screen display (OSD-11, OSD-12).
@@ -348,8 +349,7 @@ func (m *Mixer) heldFeedback(a *actions, b LED) {
 
 func clearAsked(st *playerState) {
 	st.asked = nil
-	st.askedAfter = 0
-	st.askedBefore = 0
+	st.askedFrom, st.askedUntil = time.Time{}, time.Time{}
 }
 
 // askPlayer remembers that Apptrol asked a player to play or pause, so that the player's
@@ -359,48 +359,56 @@ func clearAsked(st *playerState) {
 func (m *Mixer) askPlayer(a *actions, p *playerInfo, c Control, button string) {
 	f := m.feedback(FeedbackPlayer, c, button)
 	p.state.asked = &f
-	p.state.askedAfter = 0
-	p.state.askedBefore = 0
+	p.state.askedFrom, p.state.askedUntil = time.Time{}, time.Time{}
 	m.after(a, waitKey{WaitAnswer, holdKeyOf(p)})
 }
 
-// PlayerCommandSent records the dispatch epoch of a Play or Pause command so that
-// status reports already queued before it was sent cannot consume the wait (OSD-12).
-func (m *Mixer) PlayerCommandSent(cmd PlayerCommand, after uint64) {
+// PlayerCommandWindow arms the timestamped answer window of the pending wait
+// started by cmd's Play or Pause: sentAt is the timestamp (carrying Go's
+// monotonic clock reading) recorded when the D-Bus send call returned, and
+// deadline is the exclusive cutoff (OSD-12, #396). A report whose ReceivedAt
+// falls in [sentAt, deadline) answers regardless of event delivery order; an
+// untimestamped report, a report received before sentAt (including during the
+// send call), or a report received at or after deadline never answers. A zero
+// sentAt, zero deadline, or non-positive window leaves the wait untimestamped.
+func (m *Mixer) PlayerCommandWindow(cmd PlayerCommand, sentAt, deadline time.Time) {
 	if cmd.Command != CommandPlay && cmd.Command != CommandPause {
 		return
 	}
+	if sentAt.IsZero() || deadline.IsZero() || !deadline.After(sentAt) {
+		return
+	}
 	if p := m.players[cmd.BusName]; p != nil && p.state.asked != nil {
-		p.state.askedAfter = after
+		p.state.askedFrom, p.state.askedUntil = sentAt, deadline
 	}
 }
 
-// canAnswer reports whether e arrived after the Play or Pause command that started
-// st's wait and before its deadline epoch, if the deadline has fired (OSD-12).
+// canAnswer reports whether e is eligible to answer st's pending Play or Pause
+// wait. With a timestamped window (PlayerCommandWindow), only a report with a
+// non-zero ReceivedAt in [askedFrom, askedUntil) answers; without one (e.g. a
+// Desktop that only implements Apply or a mixer-only unit test), any status
+// report before Elapsed answers (OSD-12, #396).
 func (m *Mixer) canAnswer(st *playerState, e PlayerStatusChanged) bool {
-	if e.Arrived == 0 {
-		return st.askedBefore == 0
+	if !st.askedFrom.IsZero() {
+		return !e.ReceivedAt.IsZero() &&
+			!e.ReceivedAt.Before(st.askedFrom) && e.ReceivedAt.Before(st.askedUntil)
 	}
-	if e.Arrived < st.askedAfter {
-		return false
-	}
-	return st.askedBefore == 0 || e.Arrived < st.askedBefore
+	return true
 }
 
-// answerElapsed ends the wait for the answer of the program with key: what
-// arrives from now on is not an answer. When at is non-zero, reports already
-// stamped before at (e.g. queued behind a slow unrelated player discovery)
-// remain eligible until delivered (OSD-12).
-func (m *Mixer) answerElapsed(key string, at uint64) {
+// answerElapsed ends an untimestamped wait for the program with key. A
+// timestamped window does not end here: its own deadline rejects late reports
+// even before Elapsed arrives, and timely reports delayed behind unrelated
+// discovery still answer after Elapsed (OSD-12, #396).
+func (m *Mixer) answerElapsed(key string) {
 	for _, p := range m.players {
 		if holdKeyOf(p) != key {
 			continue
 		}
-		if at == 0 || p.state.asked == nil {
-			clearAsked(p.state)
-		} else {
-			p.state.askedBefore = at
+		if !p.state.askedFrom.IsZero() {
+			continue
 		}
+		clearAsked(p.state)
 	}
 }
 

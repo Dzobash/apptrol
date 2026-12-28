@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
@@ -37,15 +38,16 @@ type playerState struct {
 	// real and shows at once for every name of this program (ADR 0033, #278).
 	pauseCommanded bool
 	// asked is the feedback to show once the player reports the state that
-	// Apptrol asked for, nil when it asked for none (OSD-12). askedAfter is
-	// the dispatch epoch from which a report counts as arriving after that
-	// command was sent (0 when unstamped, e.g. in mixer-only tests).
-	// askedBefore, when non-zero, is the epoch recorded when the answer
-	// deadline expired: reports stamped strictly before it still answer even
-	// if delivered behind a slow unrelated player discovery read.
-	asked       *Feedback
-	askedAfter  uint64
-	askedBefore uint64
+	// Apptrol asked for, nil when it asked for none (OSD-12). askedFrom and
+	// askedUntil, when askedFrom is non-zero, are timestamps carrying Go's
+	// monotonic clock readings that define the pending answer window
+	// [askedFrom, askedUntil): askedFrom is when the D-Bus send call returned,
+	// and askedUntil is its deadline. Only a report whose ReceivedAt falls in
+	// that window answers, regardless of delivery order; Elapsed does not end
+	// a timestamped window because askedUntil bounds it directly (OSD-12, #396).
+	asked      *Feedback
+	askedFrom  time.Time
+	askedUntil time.Time
 }
 
 // playerInfo is a player name and the target it belongs to ("" if none).
@@ -339,11 +341,7 @@ func (m *Mixer) playersChanged(a *actions, ev Event) {
 		}
 	case PlayerStatusChanged:
 		if p, ok := m.players[e.BusName]; ok {
-			can := m.canAnswer(p.state, e)
-			m.statusChanged(a, p, e.Status, can)
-			if !can && p.state.asked != nil && p.state.askedBefore != 0 && e.Arrived >= p.state.askedBefore {
-				clearAsked(p.state)
-			}
+			m.statusChanged(a, p, e.Status, m.canAnswer(p.state, e))
 		}
 	}
 	m.updateSoloFeedback(a)

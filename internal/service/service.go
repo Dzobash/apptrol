@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -175,12 +174,12 @@ type service struct {
 	leds  *leds.Driver[mixer.LED]
 	saver *state.Saver
 	// Wait timers hand Elapsed events back to the loop until actx ends with
-	// the adapters (ADR 0051). playerEpoch starts at 1 and increments right
-	// before each Play or Pause dispatch so incoming status reports carry
-	// their arrival epoch relative to dispatch (OSD-12).
-	events      chan<- mixer.Event
-	actx        context.Context
-	playerEpoch atomic.Uint64
+	// the adapters (ADR 0051). answerDeadlines hands the absolute deadline of
+	// a sent Play/Pause command from do(PlayerCommand) to the immediately
+	// following after(WaitAnswer) in the same service turn (OSD-12, #396).
+	events          chan<- mixer.Event
+	actx            context.Context
+	answerDeadlines map[string]time.Time
 	// The parts of the Status line (SVC-13): what the controller is doing, how
 	// many controls the configuration assigns, whether Apptrol is stopping, and
 	// the text sent last, so only a change is sent.
@@ -223,7 +222,6 @@ func Run(ctx context.Context, o Options) error {
 		o.ControllerGrace = controllerGraceDelay
 	}
 	s := &service{o: o, logs: map[string]*slog.Logger{}}
-	s.playerEpoch.Store(1)
 	s.log = s.logFor(logattr.Service)
 	ver, _, _ := version.Info()
 	start := []any{logattr.KeyServiceName, "apptrol", logattr.KeyServiceVersion, ver}
@@ -282,10 +280,10 @@ func Run(ctx context.Context, o Options) error {
 		},
 	}
 	if o.Desktop != nil {
-		if ep, ok := o.Desktop.(interface{ SetPlayerEpoch(*atomic.Uint64) }); ok {
-			ep.SetPlayerEpoch(&s.playerEpoch)
-		}
-		runs = append(runs, func() { s.runDesktop(actx, o.Desktop, events) })
+		// Hand the service event queue directly to the desktop adapter so its
+		// own sendLive sees a full queue and drops queued player reports when
+		// the session bus connection ends (DESK-02, OSD-12, ADR 0018).
+		runs = append(runs, func() { _ = o.Desktop.Run(actx, events) })
 	}
 	if o.Session != nil {
 		runs = append(runs, func() { _ = o.Session.Run(actx, events) })
@@ -807,16 +805,16 @@ func (s *service) after(a mixer.After) {
 		delay = audioOutageDelay
 	case mixer.WaitAnswer:
 		delay = playerAnswerDelay
+		if deadline, ok := s.answerDeadlines[a.Key]; ok {
+			delete(s.answerDeadlines, a.Key)
+			delay = max(time.Until(deadline), 0)
+		}
 	default:
 		return
 	}
 	time.AfterFunc(delay, func() {
-		ev := mixer.Elapsed(a)
-		if a.Reason == mixer.WaitAnswer && s.playerEpoch.Load() > 0 {
-			ev.At = s.playerEpoch.Add(1)
-		}
 		select {
-		case s.events <- ev:
+		case s.events <- mixer.Elapsed(a):
 		case <-s.actx.Done():
 		}
 	})
@@ -852,25 +850,36 @@ func (s *service) do(a mixer.Action) {
 	case mixer.After:
 		s.after(a)
 	case mixer.PlayerCommand:
-		var after uint64
+		var sentAt time.Time
 		err := desktop.ErrCommandDropped // without a desktop, nothing is sent
 		if s.o.Desktop != nil {
 			// Refusals are logged by the adapter when the answer arrives.
 			if d, ok := s.o.Desktop.(interface {
-				ApplyWithEpoch(mixer.Action) (uint64, error)
+				ApplyWithSendTime(mixer.Action) (time.Time, error)
 			}); ok {
-				after, err = d.ApplyWithEpoch(a)
+				sentAt, err = d.ApplyWithSendTime(a)
 			} else {
-				if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
-					after = s.playerEpoch.Add(1)
-				}
 				err = s.o.Desktop.Apply(a)
 			}
 		}
+		key := a.Connection
+		if key == "" {
+			key = a.BusName
+		}
 		if err != nil {
+			delete(s.answerDeadlines, key)
 			s.actionFailed(a, err)
 		} else if a.Command == mixer.CommandPlay || a.Command == mixer.CommandPause {
-			s.m.PlayerCommandSent(a, after)
+			if !sentAt.IsZero() {
+				deadline := sentAt.Add(playerAnswerDelay)
+				s.m.PlayerCommandWindow(a, sentAt, deadline)
+				if s.answerDeadlines == nil {
+					s.answerDeadlines = map[string]time.Time{}
+				}
+				s.answerDeadlines[key] = deadline
+			} else {
+				delete(s.answerDeadlines, key)
+			}
 		}
 		if err != nil && !errors.Is(err, desktop.ErrCommandDropped) { // a drop is in the log already
 			s.logFor(logattr.Desktop).Debug("media player command not sent", logattr.KeyPlayerBusName, a.BusName,
@@ -908,43 +917,6 @@ func (s *service) do(a mixer.Action) {
 		s.o.Display.WithdrawMute(a.TargetID) // OSD-15
 	case mixer.Notice:
 		s.logFor(logattr.Mixer).Log(context.Background(), a.Level, a.Msg, a.Attrs...)
-	}
-}
-
-// runDesktop runs the desktop adapter and stamps PlayerStatusChanged events
-// that did not already record an arrival epoch (such as test fakes without
-// SetPlayerEpoch) right before they can block on a full event channel (OSD-12).
-func (s *service) runDesktop(ctx context.Context, d Desktop, out chan<- mixer.Event) {
-	in := make(chan mixer.Event)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = d.Run(ctx, in)
-	}()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ctx.Done():
-			// Drain any final send from a Desktop.Run that does not select on
-			// ctx.Done() while writing to in, so it exits cleanly before returning.
-			for {
-				select {
-				case <-done:
-					return
-				case <-in:
-				}
-			}
-		case ev := <-in:
-			if p, ok := ev.(mixer.PlayerStatusChanged); ok && p.Arrived == 0 {
-				p.Arrived = s.playerEpoch.Load()
-				ev = p
-			}
-			select {
-			case out <- ev:
-			case <-ctx.Done():
-			}
-		}
 	}
 }
 

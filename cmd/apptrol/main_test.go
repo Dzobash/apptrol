@@ -509,12 +509,25 @@ func TestCFG10_ListCanceledExitsQuietlyWith130(t *testing.T) {
 func TestOSD06_CheckNamesTheButtonOfAHiddenName(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir()) // not the desktop files of this computer
 	t.Setenv("XDG_DATA_DIRS", t.TempDir())
-	path := writeConfig(t, "[layouts.default.buttons]\nr1 = { command = [\"konsole\"], name = \"name\\n\" }\n")
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 { // still valid
-		t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
-	}
-	if want := "warning: layouts.default.buttons.r1: the name cannot be shown on screen"; strings.Count(stdout.String(), want) != 1 {
-		t.Errorf("stdout = %q; want %q once", stdout.String(), want)
+	for _, tc := range []struct {
+		name, setting string
+		wantWarnings  int
+	}{
+		{"line break", `, name = "name\n"`, 1},
+		{"empty", `, name = ""`, 1},
+		{"spaces only", `, name = "   "`, 1},
+		{"omitted", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, "[layouts.default.buttons]\nr1 = { command = [\"konsole\"] "+tc.setting+"}\n")
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"--config", path, "check"}, &stdout, &stderr); code != 0 { // still valid
+				t.Fatalf("code = %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
+			}
+			want := "warning: layouts.default.buttons.r1: the name cannot be shown on screen"
+			if got := strings.Count(stdout.String(), want); got != tc.wantWarnings {
+				t.Errorf("stdout = %q; want warning count %d, got %d", stdout.String(), tc.wantWarnings, got)
+			}
+		})
 	}
 }

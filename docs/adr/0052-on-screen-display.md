@@ -917,6 +917,16 @@ GNOME lock-screen behaviour on versions other than 47.0.
 
 ## Notes
 
+- 2026-12-28: **Play/Pause answer window boundary (decided 2026-12-28, #396).**
+  The two-second answer window for a Play or Pause command starts when the D-Bus
+  `GoWithContext` send call returns (`[sentAt, sentAt + 2 s)`), comparing timestamps
+  carrying Go's monotonic clock reading recorded on send return and on signal arrival
+  in `DeliverSignal`. Reports queued before submission or arriving behind unrelated
+  player discovery are ordered by those arrival timestamps rather than queue delivery
+  order, and untimestamped reports cannot answer a timestamped wait. Accepted
+  limitation: a genuinely fast player report received while `GoWithContext` is still
+  executing can be ignored for on-screen feedback (playback state and LEDs still
+  update normally).
 - 2026-12-27: the service is connected to the sender. Three things are left out.
   - A microphone always shows "muting…", because the confirmation of ADR 0051 §3.1 comes
     in a later version (OSD-15).

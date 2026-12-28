@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/Dzobash/apptrol/internal/logattr"
 )
@@ -782,10 +783,12 @@ func TestOSD12_AFailedVolumeEndsOnlyItsOwnKindOfDevice(t *testing.T) {
 	w.wantOutcome("the output's own failed volume withdraws it", nil)
 }
 
-// A status report queued before Play or Pause was sent must not consume the
-// wait: only the first report arriving after command dispatch answers it,
-// including across shared bus names on one D-Bus connection (OSD-12).
+// A status report received before Play or Pause's send call returned must not
+// consume the wait: only the first report received within [sentAt, deadline)
+// answers it, including across shared bus names on one D-Bus connection
+// (OSD-12, #396).
 func TestOSD12_PreQueuedStatusReportDoesNotConsumeWait(t *testing.T) {
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	w := started(t)
 	sp := player("spotify", "Spotify", "spotify")
 	sp.Connection, sp.Status = ":1.7", StatusPlaying
@@ -794,17 +797,17 @@ func TestOSD12_PreQueuedStatusReportDoesNotConsumeWait(t *testing.T) {
 
 	w.press(ButtonR, 1)
 	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
-	w.m.PlayerCommandSent(pause, 2)
-	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 1})
-	w.wantShown("a repeated report queued before dispatch")
-	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, Arrived: 2})
-	w.wantShown("the first report after dispatch answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
-	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 2})
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(-time.Millisecond)})
+	w.wantShown("a repeated report received before send returned")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Millisecond)})
+	w.wantShown("the first report received after send returned answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(2 * time.Millisecond)})
 	w.wantShown("the wait is over")
 
-	// Shared player names on one D-Bus connection share one wait: a pre-queued
+	// Shared player names on one D-Bus connection share one wait: a pre-send
 	// Playing report for a second bus name must not answer the Pause sent to
-	// the first, while a post-dispatch Paused report on either name does.
+	// the first, while an in-window Paused report on either name does.
 	w = started(t)
 	a := player("spotify", "Spotify", "spotify")
 	b := player("spotify.alias", "Spotify", "spotify")
@@ -815,11 +818,11 @@ func TestOSD12_PreQueuedStatusReportDoesNotConsumeWait(t *testing.T) {
 	w.shows()
 
 	w.press(ButtonR, 1)
-	w.m.PlayerCommandSent(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause}, 2)
-	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPlaying, Arrived: 1})
-	w.wantShown("pre-queued peer name report does not consume wait")
-	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused, Arrived: 2})
-	w.wantShown("post-dispatch peer name report answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+	w.m.PlayerCommandWindow(PlayerCommand{BusName: a.BusName, Connection: a.Connection, Command: CommandPause}, sent, sent.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(-time.Millisecond)})
+	w.wantShown("pre-send peer name report does not consume wait")
+	w.do(PlayerStatusChanged{BusName: b.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Millisecond)})
+	w.wantShown("in-window peer name report answers", Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
 }
 
 // During hold-to-talk, an outside mute disproves a waiting "live" outcome even
@@ -936,34 +939,161 @@ func TestOSD12_NewAppStreamInvalidatesQueuedVolumeOutcome(t *testing.T) {
 	w.wantOutcome("queued volume cleared until new stream write succeeds", nil)
 }
 
-// A status report stamped before the WaitAnswer deadline epoch (e.g. queued
-// behind a slow unrelated player discovery) still answers even after Elapsed
-// arrives, while a report stamped at or after the deadline epoch is rejected
-// (OSD-12, ADR 0052).
-func TestOSD12_TimelyReportBeforeDeadlineEpochAnswersAfterTimeout(t *testing.T) {
+// The timestamped answer window of a Play or Pause runs from when the D-Bus
+// send call returned (OSD-12, #396): a report the adapter received while that
+// call was still in progress does not answer the wait, and the first report
+// received after it does, in whatever order the events reach the mixer.
+func TestOSD12_WindowReportReceivedDuringTheSendDoesNotAnswer(t *testing.T) {
 	w := started(t)
 	sp := player("spotify", "Spotify", "spotify")
-	sp.Connection, sp.Status = ":1.7", StatusPlaying
+	sp.Connection = ":1.7"
 	w.do(PlayerSnapshot{Players: []Player{sp}})
 	w.shows()
 
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	w.press(ButtonR, 1)
 	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
-	w.m.PlayerCommandSent(pause, 2)
-	timeout := Elapsed(w.answers[0])
-	timeout.At = 3
-	w.do(timeout) // deadline expired at epoch 3 while report was delayed in transit
-	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, Arrived: 2})
-	w.wantShown("timely report stamped before deadline still answers",
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(-time.Millisecond)})
+	w.wantShown("a report received during the send call does not answer")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Millisecond)})
+	w.wantShown("the first report received after the send returned answers",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+}
+
+// The window is inclusive of the time the send returned and exclusive of its
+// deadline (OSD-12, #396).
+func TestOSD12_WindowBoundsAreInclusiveThenExclusive(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	sp.Connection = ":1.7"
+	w.do(PlayerSnapshot{Players: []Player{sp}})
+	w.shows()
+
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	w.press(ButtonR, 1)
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent})
+	w.wantShown("a report received exactly when the send returned answers",
 		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
 
-	// A report stamped at or after the deadline epoch does not answer.
-	w.press(ButtonR, 1)
+	w.press(ButtonR, 1) // paused now: Play resumes it
 	play := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPlay}
-	w.m.PlayerCommandSent(play, 4)
-	timeout = Elapsed(w.answers[1])
-	timeout.At = 5
-	w.do(timeout)
-	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, Arrived: 5})
-	w.wantShown("late report at deadline epoch is ignored")
+	w.m.PlayerCommandWindow(play, sent, sent.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(2 * time.Second)})
+	w.wantShown("a report received at the deadline does not answer")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(2*time.Second - time.Millisecond)})
+	w.wantShown("a report received before the deadline still answers",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify", On: true})
+}
+
+// A report without a timestamp cannot answer a timestamped wait; the first
+// report received within the window still can (OSD-12, #396).
+func TestOSD12_WindowNeedsATimestampedReport(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	sp.Connection = ":1.7"
+	w.do(PlayerSnapshot{Players: []Player{sp}})
+	w.shows()
+
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	w.press(ButtonR, 1)
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused})
+	w.wantShown("a report without a timestamp cannot answer the timestamped wait")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(time.Millisecond)})
+	w.wantShown("the first timestamped in-window report answers",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify", On: true})
+}
+
+// A report received at or after the deadline cannot answer, also when it is
+// delivered before Elapsed, and a report received within the window still
+// answers once Elapsed has come and gone: the window ends only at its own
+// deadline, never at the timer (OSD-12, #396).
+func TestOSD12_WindowTimelyReportAnswersAfterElapsedAndLateReportDoesNot(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	sp.Connection = ":1.7"
+	w.do(PlayerSnapshot{Players: []Player{sp}})
+	w.shows()
+
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	w.press(ButtonR, 1)
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	// Late, but delivered before the service's timer fires.
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent.Add(2*time.Second + time.Millisecond)})
+	w.wantShown("a late report does not answer before Elapsed")
+	w.do(Elapsed(w.answers[0]))
+	w.wantShown("Elapsed alone shows nothing")
+	// Received within the window, but delivered only after Elapsed.
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Millisecond)})
+	w.wantShown("a timely report received in the window still answers after Elapsed",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+}
+
+// A newer question replaces the window of the older one with its wait: a
+// report stamped in the replaced window does not answer the new wait
+// (OSD-12, #396).
+func TestOSD12_WindowIsReplacedByANewQuestion(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	sp.Connection = ":1.7"
+	w.do(PlayerSnapshot{Players: []Player{sp}})
+	w.shows()
+
+	first := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	w.press(ButtonR, 1)
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandWindow(pause, first, first.Add(2*time.Second))
+	w.press(ButtonR, 1) // still playing: Pause again replaces the wait and its window
+	second := first.Add(time.Second)
+	w.m.PlayerCommandWindow(pause, second, second.Add(2*time.Second))
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: first.Add(500 * time.Millisecond)})
+	w.wantShown("a report of the replaced window does not answer")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: second.Add(time.Millisecond)})
+	w.wantShown("a report of the new window answers",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+}
+
+// The window answers only its own player and lifecycle: another player's
+// report in between neither consumes it nor answers it, and a reload or a
+// command that was not sent ends it (OSD-12, #396).
+func TestOSD12_WindowAnswersOnlyItsOwnPlayerAndLifecycle(t *testing.T) {
+	w := started(t)
+	sp := player("spotify", "Spotify", "spotify")
+	vi := player("vivaldi", "Vivaldi", "vivaldi")
+	sp.Connection = ":1.7"
+	vi.Connection = ":1.8"
+	w.do(PlayerSnapshot{Players: []Player{sp, vi}})
+	w.shows()
+
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	w.press(ButtonR, 1) // pauses Spotify
+	pause := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPause}
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	// The browser's player reports in between, received within Spotify's
+	// window: it is not Spotify's answer.
+	w.do(PlayerStatusChanged{BusName: vi.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Millisecond)})
+	w.wantShown("another player's report does not answer")
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Second)})
+	w.wantShown("the player's own timely report answers after another player's",
+		Feedback{Kind: FeedbackPlayer, Button: "R1", Name: "Spotify"})
+
+	// A reload ends the wait; a report of the old lifecycle cannot answer.
+	w.press(ButtonR, 1) // paused now: Play resumes it
+	play := PlayerCommand{BusName: sp.BusName, Connection: sp.Connection, Command: CommandPlay}
+	w.m.PlayerCommandWindow(play, sent, sent.Add(2*time.Second))
+	w.do(ConfigChanged{Setup: testSetup()})
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPlaying, ReceivedAt: sent.Add(time.Second)})
+	w.wantShown("a report after the reload does not answer")
+
+	// A command that was not sent ends the wait as well.
+	w.press(ButtonR, 1) // playing again: Pause
+	w.m.PlayerCommandWindow(pause, sent, sent.Add(2*time.Second))
+	w.do(ActionFailed{Action: pause})
+	w.do(PlayerStatusChanged{BusName: sp.BusName, Status: StatusPaused, ReceivedAt: sent.Add(time.Second)})
+	w.wantShown("a report after the command was not sent does not answer")
 }

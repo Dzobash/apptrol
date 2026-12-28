@@ -42,8 +42,9 @@ type Button struct {
 	// Label is the optional `name` key of a launcher button: the text its
 	// on-screen feedback shows instead of the default label (OSD-06,
 	// ADR 0052). Shown text only; it changes nothing about how the launcher
-	// runs or is matched. Empty means no override.
-	Label string
+	// runs or is matched. Nil means no override; a non-nil empty or blank
+	// label is an explicit override that cannot be shown.
+	Label *string
 }
 
 // Launcher reports whether the button starts an app.
@@ -180,10 +181,12 @@ func parseButtons(layout string, raw map[string]rawButton, l Layout, apps map[st
 			}
 		}
 		if rb.Name != nil {
-			// Shown text only (OSD-06, ADR 0052). Plain spaces around it are cut, and an
-			// empty value means no override. A line break or a tab stays, also at the
-			// end: such a name is not shown, and `check` and the log say so.
-			b.Label = strings.Trim(*rb.Name, " ")
+			// Shown text only (OSD-06, ADR 0052). Plain spaces around it are cut. An
+			// empty or blank value stays present as an override that cannot be shown.
+			// A line break or a tab stays, also at the end: such a name is not shown,
+			// and `check` and the log say so.
+			label := strings.Trim(*rb.Name, " ")
+			b.Label = &label
 			if !launcher {
 				errs.add("%s.name: only a launcher (app or command) has it", at(name))
 			}
