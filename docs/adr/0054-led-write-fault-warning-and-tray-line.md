@@ -153,8 +153,19 @@ The service — which owns the LED driver, clocks and I/O (ADR 0015) — disting
   `internal/leds/driver.go` resets its whole-frame backoff — ends the fault (cancelling
   the 2 s timer if not yet due, or ending the due state if already due). **Cannot clear
   the fault:** a retry wake that skips work during backoff, a partial frame (some LEDs
-  accepted, then a later LED fails), a single successful LED write (including a direct
-  M-on write), or time merely elapsing.
+  accepted, then a later LED fails), a single successful LED write on its own, or time
+  merely elapsing.
+  - **A direct write alone never clears the fault, but the next `Draw()` that finds
+    every light's wanted state accepted is a complete frame and does** *(owner's
+    decision of 2026-12-28)*: when a frame fails on M, the fault opens, a direct M-on
+    write succeeds (caching M's state in the driver), and the next `Draw()` after the
+    backoff finds every light already accepted, writes nothing and returns
+    `Complete` — that clears the fault. The reason: a warning would be wrong once every
+    light has its right state. *Accepted cost:* with a controller that fails only
+    sometimes, the warning can come later than the recovery. *Rejected alternative:*
+    ending the fault only after a frame that wrote something — that could keep the
+    warning on screen for minutes although all lights are right. A later failed frame
+    opens a new fault with a new 2 s timer.
 - **Superseded:**
   - `ControllerDisconnected`: clears the fault (cancelling the 2 s timer or ending the
     due state) and supersedes it with `"Controller not connected"` (`controller_missing`)
@@ -296,11 +307,16 @@ a deliberate microphone open is rejected when that column's M-on cannot be sent;
 mic stays muted and recovery never opens it by itself. **This gate is immediate and
 per-press:** it is **not** delayed by section 1's 2 s timer, and the open goes ahead
 exactly when that action's own direct M-on write succeeds — never because an earlier
-fault cleared. **Unplug errors on direct M-on:** if the direct M-on write returns an
-unplug error (`rawmidi.ErrNotConnected`, `ENODEV` or `EOF`, section 1's classification),
-it is **not** an LED write fault — do not latch `m.muted[c] = true` and do not log
-`microphone open rejected; LED output is failing`; the cough or open ends as it does
-today for a disconnected controller.
+fault cleared. **Unplug errors on direct M-on (owner's decision of 2026-12-28):** if the
+direct M-on write returns an unplug error (`rawmidi.ErrNotConnected`, `ENODEV` or `EOF`,
+section 1's classification), it is **not** an LED write fault — do not latch
+`m.muted[c] = true` and do not log `microphone open rejected; LED output is failing`.
+An opening M press met by an unplug error is **dropped entirely**: the microphone stays
+muted, with no saved mute, no warning, no rejection feedback and no LED fault, and the
+press never reaches the mixer. A cough S release, and the columns of a reload that have
+no ordinary rejection, go on as for a disconnected controller. After an unplug error no
+further direct write is made in that attempt, and ordinary rejections collected before
+it are kept.
 
 **Cough model A1 (decided).** When releasing S at the end of a cough cannot get M-on,
 the cough still ends (`held[S]` clears) and the column is latched muted as a saved user
@@ -454,7 +470,10 @@ Applied with acceptance on 2026-12-25:
   urgency, daemon default `expire_timeout`, dismissible; tray `Warning` / `Active` with
   `led_output_failing`).
 - **Recovery and partial frames:** a complete active `Draw()` frame after 2 s clears
-  the tray line and closes the notification, also one whose answer comes later. A partial frame, a backoff retry skip or a single successful LED write
+  the tray line and closes the notification, also one whose answer comes later —
+  including one that finds every light already accepted (e.g. after a direct M-on write
+  supplied the missing light) and writes nothing. A partial frame, a backoff retry skip
+  or a single successful LED write on its own
   neither clears the fault nor restarts the 2 s timer nor sends another popup. An
   unrelated failed LED earlier in the frame opens the fault (not only M).
 - **Lock screen:** entering or leaving `locked`/`inactive`/`unknown` leaves the
@@ -478,7 +497,11 @@ Applied with acceptance on 2026-12-25:
   latches `m.muted[c] = true` (saved); a cough ended by disconnect, release, device
   switch or stop stays ungated (INPUT-07). An unplug error (`ErrNotConnected`,
   `ENODEV`, `EOF`) on the direct M-on write is not an LED fault (no latch, no
-  `LED output is failing` log; ends as for a disconnected controller). Gated
+  `LED output is failing` log): an opening M press is dropped entirely (the microphone
+  stays muted, no saved mute, no warning, no rejection feedback, the press never
+  reaches the mixer); a cough S release and reload columns with no ordinary rejection
+  go on as for a disconnected controller; no further direct write is made in that
+  attempt, and ordinary rejections collected before it are kept. Gated
   config-reload opens latch `m.muted[c] = true` only while connected and owned and only
   for microphones on a slider column after the reload (disconnected/released reloads
   and microphones removed or moved to a knob behave as today). Mute, `hold_to_talk`

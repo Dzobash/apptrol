@@ -406,6 +406,66 @@ func TestLED13_TieCompletingFullFrameShowsNoWarning(t *testing.T) {
 	}
 }
 
+// A direct M-on write that supplies the missing light lets the next Draw() find every
+// light already accepted: it writes nothing, returns Complete and clears the fault
+// before 2 s, so no warning appears. A later failed frame starts a new full 2 s
+// (LED-13, ADR 0054 section 1, owner's decision of 2026-12-28).
+func TestLED13_DirectWriteSuppliesMissingLightThenEmptyDrawClearsFault(t *testing.T) {
+	ledFaultTest(t, func(f *faultTest) {
+		// The microphone starts live on slider 8; M8 mutes it (a mute is never gated).
+		f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		synctest.Wait()
+		f.d.take()
+
+		// Make writes fail and press M8 to open the microphone: the gate's direct
+		// M-on write fails with an ordinary error, and the follow-up Draw() fails on
+		// M8 too, opening the fault. Every other LED stays cached from the first
+		// frames, so M8 is the only light missing from the driver's cache.
+		f.ctl.failWrites(refuse)
+		f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		synctest.Wait()
+		f.d.take() // drop "mic rejected" and the feedback
+		f.want("fault opens, not yet due", "none")
+
+		// Wait in backoff; the retries at 0.1, 0.3, 0.7 and 1.5 s all fail.
+		f.wait(1400 * time.Millisecond)
+		f.want("in backoff before 2 s", "none")
+
+		// Let writes succeed and press M8 again: the gate's direct M-on write
+		// succeeds and caches M8 as lit. The driver is still in backoff until its
+		// retry at 1.5 s, so the Draw() of this turn is skipped.
+		f.ctl.failWrites(nil)
+		f.send(mixer.ButtonPressed{Button: mixer.ButtonM, Column: 8})
+		synctest.Wait()
+		f.d.take() // drop "Microphone: unmuted"
+		if muted, seen := micMuteState(f.env); !seen || muted {
+			f.t.Errorf("mic muted = %v (seen %v), want live after the open", muted, seen)
+		}
+		f.want("direct M-on write cached M8, Draw() skipped in backoff", "none")
+
+		// The driver's retry at 1.5 s draws: every light is already accepted (M8
+		// from the direct write, the rest from the first frames), so it writes
+		// nothing, returns Complete and clears the fault before 2 s. The fault never
+		// became due, so no display call is made.
+		f.wait(200 * time.Millisecond) // now at 1.6 s, past the retry at 1.5 s
+		f.want("empty Draw() cleared the fault", "none")
+
+		// At 2 s from the first failure no warning appears: the fault is long gone.
+		f.wait(500 * time.Millisecond) // now at 2.1 s
+		f.want("no warning at 2 s", "none")
+		f.wait(10 * time.Second)
+		f.want("still nothing", "none")
+
+		// A later failed frame opens a new fault with a new full 2 s.
+		f.ctl.failWrites(refuse)
+		f.draw()
+		f.wait(1999 * time.Millisecond)
+		f.want("new fault before 2 s", "none")
+		f.wait(time.Millisecond)
+		f.want("new fault at 2 s", "led_output_failing", "led fault true")
+	})
+}
+
 // A direct M-on write before a microphone opens (LED-14) is not a full frame: whether it
 // succeeds or fails on a tie with the 2 s deadline, the warning is still published on
 // both surfaces (LED-13, LED-14, OSD-31, TRAY-02, ADR 0054).

@@ -163,6 +163,7 @@ Test: `TestLED13_IsUnplug` in `internal/controller/rawmidi/rawmidi_test.go`;
 `TestLED13_TieSuccessThenStalledWriteKeepsWarning`,
 `TestLED13_TieSuccessThenFailedWriteKeepsWarning`,
 `TestLED13_TieCompletingFullFrameShowsNoWarning`,
+`TestLED13_DirectWriteSuppliesMissingLightThenEmptyDrawClearsFault`,
 `TestLED13_LED14_TieOnDirectMicOpenWriteKeepsWarning`,
 `TestLED13_TieFollowedByDisconnectEndsFault`,
 `TestLED13_ASkippedDrawClearsNothing`, `TestLED13_APartialFrameClearsNothing`,

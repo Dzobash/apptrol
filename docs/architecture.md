@@ -1270,7 +1270,11 @@ no fault ── a frame fails ──▶ open ── 2 s ──▶ due: tray line
 ```
 
 - One timer channel in the event loop measures the 2 s. More failures do not restart it.
-- A skipped frame, a frame that fails halfway or a single good write changes nothing.
+- A skipped frame, a frame that fails halfway or a single good write on its own changes
+  nothing. A `Draw()` that finds every light's wanted state already accepted — e.g.
+  after a direct M-on write supplied the missing light — is a complete frame and clears
+  the fault even when it writes nothing (owner's decision of 2026-12-28, ADR 0054
+  section 1).
 - An error that means "unplugged" (`rawmidi.IsUnplug`) opens no fault, because
   `ControllerDisconnected` follows. A disconnect ends a fault at once, so the tray changes
   from one warning to the other without the 5 s grace.
@@ -1284,17 +1288,31 @@ would make a muted or previously unowned microphone live on a slider column) are
 immediately before `Mixer.Handle` (LED-14, ADR 0054 section 4):
 
 ```text
-event ──► Mixer.MicOpens(ev) ──► Driver.WriteOn(M) per column
-                                      ├── nil       ──► Mixer.Handle(ev)
-                                      ├── IsUnplug  ──► Mixer.Handle(ev) (no latch/warn)
-                                      └── error     ──► Mixer.HandleRejectedMicOpens
-                                                        + Display.MicOpenRejected
-                                                        + WARN log + one Draw()
+event ──► Mixer.MicOpensAndReloadMutes(ev) ──► (reload: early closing mutes first)
+                    │                          ──► Driver.WriteOn(M) per column
+                    │                                ├── nil       ──► Mixer.Handle(ev)
+                    │                                ├── IsUnplug  ──► stop direct writes;
+                    │                                │     opening M press: dropped entirely
+                    │                                │     (mic stays muted, no latch/warn/fault,
+                    │                                │      press never reaches the mixer)
+                    │                                │     cough S release / reload columns
+                    │                                │     without rejection: as for disconnected
+                    │                                └── error     ──► Mixer.HandleRejectedMicOpens
+                    │                                                  + Display.MicOpenRejected
+                    │                                                  + WARN log + one Draw()
+                    └── no opens ──► Mixer.Handle(ev)
 ```
 
+- For a gated reload the service issues the reload's closing device mutes before the
+  first direct M-on write, so a blocked write on one column cannot delay the mute another
+  column needs (ADR 0054 section 4). Only closing mutes go early: never an unmute, never
+  a removed or unmanaged device.
 - `Driver.WriteOn` writes M-on directly ahead of the frame (even during backoff), caches a
   success, deletes the cache entry on failure so the follow-up `Draw()` writes M again and
   opens the LED-13 fault on an idle controller, and leaves the retry schedule unchanged.
+- After an unplug error no further direct write is made in that attempt, and ordinary
+  rejections collected before it are kept (owner's decision of 2026-12-28, ADR 0054
+  section 4).
 - Rejected M presses leave no held state; rejected cough S releases (model A1) and
   reloads latch a saved user mute (`m.muted[c] = true`) without transiently unmuting or
   starting talk-over.
