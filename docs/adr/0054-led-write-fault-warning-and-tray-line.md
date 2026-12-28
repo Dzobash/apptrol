@@ -34,8 +34,9 @@ hardware; desktop and hardware trials remain open.
 it was due. While the fault's deadline is pending, the one raw MIDI write leaves the
 service's event loop and the service publishes the due moment for both surfaces before
 that write answers; a write that lands together with the deadline suppresses the warning
-only when it completes the full frame — otherwise the elapsed deadline is kept so any
-following write, an incomplete frame, or a direct M-on write still publishes it (section 1,
+only when it completes the full frame — otherwise the elapsed deadline is kept so a
+following write, an incomplete frame, a direct M-on write or the event loop itself still
+publishes it (section 1,
 LED-13, LED-14, OSD-31, TRAY-02,
 [#371](https://github.com/Dzobash/apptrol/issues/371)).
 
@@ -143,8 +144,20 @@ The service — which owns the LED driver, clocks and I/O (ADR 0015) — disting
     result and the deadline are both ready together, the service does not publish yet —
     because that write might be the last one of a complete frame — and keeps the elapsed
     deadline pending: a complete active `Draw()` frame still clears it without a warning,
-    while any following write in the same frame, an incomplete non-unplug frame, or a
-    direct M-on write still publishes it.
+    while a following write in the same frame, an incomplete non-unplug frame, a direct
+    M-on write or the event loop itself still publishes it.
+  - **An unplug error at the deadline neither publishes nor clears the fault**
+    *(owner's decision of 2026-12-28)*: a fault is already open and its 2 s timer is
+    running. A later frame ends in an unplug error at about the moment the deadline
+    arrives. The unplug error neither publishes nor clears the fault, so the deadline
+    stays readable, and the event loop may handle it before `ControllerDisconnected`.
+    Then `Controller LED output is failing` shows for a moment, until the disconnect
+    clears the fault and `Controller not connected` replaces it. *Reason:* the warning
+    is true, because no complete frame was written for 2 s, and it goes away with the
+    disconnect. *Rejected alternative:* ending the fault on the unplug error itself.
+    Which errors a pulled cable causes has not been checked on real hardware, so a
+    controller that is still connected but reports such an error could hide a real LED
+    problem. An unplug error alone still never **opens** a fault (see above).
   - *Rejected alternative (D3 B):* warn at the first failed write. *Cost:* warns and
     pops up on tiny transient hiccups that `driver.go`'s first four retries (within 2 s:
     ~0.1–1.5 s on immediate errors, or ~0.1–1.8 s on 100 ms timeouts) resolve.
@@ -161,8 +174,9 @@ The service — which owns the LED driver, clocks and I/O (ADR 0015) — disting
     write succeeds (caching M's state in the driver), and the next `Draw()` after the
     backoff finds every light already accepted, writes nothing and returns
     `Complete` — that clears the fault. The reason: a warning would be wrong once every
-    light has its right state. *Accepted cost:* with a controller that fails only
-    sometimes, the warning can come later than the recovery. *Rejected alternative:*
+    light has its right state. *Accepted cost:* with a controller that fails only now
+    and then, the warning can come later, because each recovery ends the fault and the
+    next failed frame starts a new 2 s timer. *Rejected alternative:*
     ending the fault only after a frame that wrote something — that could keep the
     warning on screen for minutes although all lights are right. A later failed frame
     opens a new fault with a new 2 s timer.
